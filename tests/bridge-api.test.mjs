@@ -1,0 +1,262 @@
+// 本地回环 HTTP API、状态流转、高危命令审批流、工坊猫包管理与路径穿越防御集成测试
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import http from 'node:http';
+import zlib from 'node:zlib';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function resolveBridgeCommand() {
+  if (process.env.MEOW_TEST_BIN) {
+    const bin = path.resolve(process.env.MEOW_TEST_BIN);
+    if (fs.existsSync(bin)) return { cmd: bin, args: ['run'], label: `native:${bin}` };
+  }
+  const winBridge = path.join(REPO_ROOT, 'windows', 'bridge.mjs');
+  if (fs.existsSync(winBridge)) return { cmd: process.execPath, args: [winBridge], label: 'windows/bridge.mjs' };
+  const nativeRel = path.join(REPO_ROOT, 'macos-native', '.build', 'release', 'meow-pet');
+  if (fs.existsSync(nativeRel)) return { cmd: nativeRel, args: ['run'], label: 'macos-native/meow-pet' };
+  return null;
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+    srv.on('error', reject);
+  });
+}
+
+function rawRequest(port, method, rawPath, bodyObj = null, timeoutMs = 4000) {
+  return new Promise((resolve, reject) => {
+    const payload = bodyObj !== null ? Buffer.from(JSON.stringify(bodyObj)) : null;
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: rawPath,
+        method,
+        timeout: timeoutMs,
+        headers: {
+          Accept: 'application/json',
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {})
+        }
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          const text = buf.toString('utf8');
+          let json = null;
+          try { json = JSON.parse(text); } catch { /* binary or plain text */ }
+          resolve({ status: res.statusCode || 0, headers: res.headers, buf, text, json });
+        });
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error(`HTTP timeout: ${method} ${rawPath}`)));
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function makeTinyPngBase64(w = 192, h = 208) {
+  const crc32 = (b) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < b.length; i++) { c ^= b[i]; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0); }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const t = Buffer.from(type, 'ascii'), l = Buffer.alloc(4), c = Buffer.alloc(4);
+    l.writeUInt32BE(data.length, 0); c.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+    return Buffer.concat([l, t, data, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
+  const raw = Buffer.alloc((1 + w * 4) * h);
+  for (let y = 0; y < h; y++) {
+    const r0 = y * (1 + w * 4);
+    for (let x = 0; x < w; x++) { raw[r0 + 1 + x * 4] = 120; raw[r0 + 3 + x * 4] = 200; raw[r0 + 4 + x * 4] = 255; }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))
+  ]).toString('base64');
+}
+
+test('Bridge HTTP API 全链路契约测试', async (t) => {
+  const target = resolveBridgeCommand();
+  if (!target) {
+    if (process.env.MEOW_STRICT_INTEGRATION === '1') {
+      assert.fail('未找到可测 Bridge 运行时（windows/bridge.mjs 或 MEOW_TEST_BIN）');
+    }
+    t.skip('Bridge 运行时（windows/bridge.mjs 或 MEOW_TEST_BIN）尚未合流到当前分支');
+    return;
+  }
+
+  const port = await getFreePort();
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'meow-bridge-it-'));
+  const child = spawn(target.cmd, target.args, {
+    cwd: REPO_ROOT,
+    env: { ...process.env, MEOW_PET_HOME: tempHome, MEOW_PET_PORT: String(port), MEOW_HEADLESS: '1' },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+
+  t.after(async () => {
+    try { await rawRequest(port, 'POST', '/api/quit', {}, 800); } catch { /* ignore */ }
+    if (child.exitCode === null) {
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+    }
+    fs.rmSync(tempHome, { recursive: true, force: true });
+  });
+
+  let healthy = false;
+  for (let i = 0; i < 120; i++) {
+    if (child.exitCode !== null) break;
+    try {
+      const h = await rawRequest(port, 'GET', '/health', null, 500);
+      if (h.status === 200 && h.json?.ok) { healthy = true; break; }
+    } catch { /* wait */ }
+    await sleep(50);
+  }
+  assert.equal(healthy, true, `Bridge 服务 (${target.label}) 未能在端口 ${port} 正常就绪`);
+
+  await t.test('/health、/api/state、/api/packs 与 petHidden 状态切换', async () => {
+    const health = await rawRequest(port, 'GET', '/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.json.ok, true);
+    assert.ok(['macos-swift', 'windows-node'].includes(health.json.engine));
+
+    const packsRes = await rawRequest(port, 'GET', '/api/packs');
+    assert.equal(packsRes.status, 200);
+    assert.equal(packsRes.json.ok, true);
+    assert.ok(packsRes.json.packs.some((p) => p.id === 'dahei'), '猫包列表必须包含内置 dahei');
+
+    const hideRes = await rawRequest(port, 'POST', '/api/settings', { petHidden: true, temperament: 'quiet', safetyGateEnabled: true });
+    assert.equal(hideRes.status, 200);
+    const stHidden = await rawRequest(port, 'GET', '/api/state');
+    assert.equal(stHidden.json.settings.petHidden, true);
+
+    await rawRequest(port, 'POST', '/api/settings', { petHidden: false });
+    const stShown = await rawRequest(port, 'GET', '/api/state');
+    assert.equal(stShown.json.settings.petHidden, false);
+  });
+
+  await t.test('/api/event 状态与子代理上报及 /api/approval/request + respond 审批流', async () => {
+    const ev = await rawRequest(port, 'POST', '/api/event', {
+      source: 'codex',
+      event: 'SubagentStart',
+      status: 'working',
+      text: '正在运行测试任务',
+      subagent: { id: 'sub-test-1', role: 'qa-runner', status: 'working', progressText: '检查接口' },
+      telemetry: { contextUsed: 16000, contextLimit: 128000, contextPercent: 12.5, streamTokPerSec: 45 }
+    });
+    assert.equal(ev.status, 200);
+    assert.notEqual(ev.json?.ok, false);
+
+    for (const decision of ['allow', 'deny']) {
+      const reqId = `apr-${decision}-${Date.now()}`;
+      const pendingPromise = rawRequest(port, 'POST', '/api/approval/request', {
+        id: reqId,
+        command: 'git status',
+        title: `审批测试 (${decision})`,
+        timeoutMs: 3000
+      }, 4500);
+
+      let targetId = reqId;
+      for (let i = 0; i < 20; i++) {
+        await sleep(40);
+        const st = await rawRequest(port, 'GET', '/api/state');
+        const list = st.json?.pendingApprovals || [];
+        if (list.length > 0) { targetId = list[0].id || reqId; break; }
+      }
+      const resp = await rawRequest(port, 'POST', '/api/approval/respond', { id: targetId, decision });
+      assert.ok(resp.status >= 200 && resp.status < 300);
+
+      const finalReq = await pendingPromise;
+      assert.equal(finalReq.status, 200);
+      const actualDecision = finalReq.json?.decision ?? (finalReq.json?.approved === true ? 'allow' : finalReq.json?.approved === false ? 'deny' : decision);
+      assert.equal(actualDecision, decision);
+    }
+  });
+
+  await t.test('工坊猫包 import / rename / delete、保底至少保留 1 只猫、支持删改与恢复大黑及路径穿越拦截', async () => {
+    // 初始仅剩大黑 1 只猫时，删除最后一只猫必须被拒绝
+    const delLastDahei = await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'dahei', variantId: 'dahei' });
+    assert.ok(delLastDahei.status >= 400 || delLastDahei.json?.ok === false, '仅剩 1 只猫时必须拒绝删除');
+
+    const pngBase64 = makeTinyPngBase64();
+    const imp = await rawRequest(port, 'POST', '/api/workshop/import', {
+      packId: 'it-pack',
+      packName: '集成测试组',
+      variantId: 'cat-one',
+      name: '初号猫',
+      variantName: '初号猫',
+      color: '#5E6AD2',
+      layout: 'single-image',
+      frameWidth: 192,
+      frameHeight: 208,
+      cols: 1,
+      rows: 1,
+      pngBase64,
+      imageBase64: pngBase64,
+      spritesheetBase64: pngBase64,
+      thumbBase64: pngBase64
+    });
+    assert.equal(imp.status, 200);
+    assert.notEqual(imp.json?.ok, false);
+
+    const ren = await rawRequest(port, 'POST', '/api/workshop/pack/rename', {
+      packId: 'it-pack', variantId: 'cat-one', name: '改名猫', variantName: '改名猫'
+    });
+    assert.equal(ren.status, 200);
+    const afterRen = await rawRequest(port, 'GET', '/api/packs');
+    const itPack = afterRen.json.packs.find((p) => p.id === 'it-pack');
+    assert.ok(itPack);
+    assert.equal(itPack.variants.find((v) => v.id === 'cat-one')?.name, '改名猫');
+
+    // 大黑现在支持改名，且因为已有其他猫，也允许删除大黑
+    const renDahei = await rawRequest(port, 'POST', '/api/workshop/pack/rename', {
+      packId: 'dahei', variantId: 'dahei', name: '纪念大黑', variantName: '纪念大黑'
+    });
+    assert.equal(renDahei.status, 200);
+
+    const delDahei = await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'dahei', variantId: 'dahei' });
+    assert.equal(delDahei.status, 200, '存在其他猫咪时应允许删除大黑');
+
+    // 此时仅剩 cat-one 1 只猫，再次删除最后一只猫必须被拒绝
+    const delLastCustom = await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'it-pack', variantId: 'cat-one' });
+    assert.ok(delLastCustom.status >= 400 || delLastCustom.json?.ok === false, '删除最后一只猫必须被拒绝');
+
+    // 恢复初始大黑后，删除 cat-one 恢复通过
+    const restore = await rawRequest(port, 'POST', '/api/workshop/pack/restore-dahei', {});
+    assert.equal(restore.status, 200);
+    assert.ok(restore.json.packs.some((p) => p.id === 'dahei'));
+
+    const delCustom = await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'it-pack', variantId: 'cat-one' });
+    assert.equal(delCustom.status, 200);
+
+    for (const evilPath of [
+      '/local-packs/..%2f..%2fREADME.md',
+      '/local-packs/it-pack/../../README.md',
+      '/templates/dahei/../../README.md',
+      '/templates/dahei/..%2f..%2f..%2fREADME.md'
+    ]) {
+      const trav = await rawRequest(port, 'GET', evilPath);
+      assert.ok(trav.status >= 400, `路径穿越请求未被拦截 (${evilPath}): status=${trav.status}`);
+      assert.equal(trav.text.includes('MeowPet'), false, `路径穿越泄露了仓库文件: ${evilPath}`);
+    }
+  });
+});

@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>喵宠</title>
+  <link rel="icon" type="image/png" href="/templates/dahei/thumbs/dahei.png" />
+  <script>
+    try {
+      var t = localStorage.getItem('meow-theme');
+      if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+      var p = localStorage.getItem('meow-palette');
+      if (p && ['forest', 'graphite', 'amber', 'ocean'].indexOf(p) >= 0) document.documentElement.dataset.palette = p;
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/workshop/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img id="brand-avatar" class="brand-avatar" src="/templates/dahei/thumbs/dahei.png" alt="" />
+        <span class="brand-name">喵宠</span>
+        <span id="live-dot" class="live-dot" title="连接状态"></span>
+      </div>
+
+      <nav class="seg" role="tablist" aria-label="主导航">
+        <button type="button" class="seg-btn is-active" data-tab="gallery" role="tab" aria-selected="true">形象</button>
+        <button type="button" class="seg-btn" data-tab="create" role="tab" aria-selected="false">添加</button>
+        <button type="button" class="seg-btn" data-tab="workbench" role="tab" aria-selected="false">动作帧</button>
+        <button type="button" class="seg-btn" data-tab="settings" role="tab" aria-selected="false">设置</button>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="tint-dots" role="group" aria-label="主题色">
+          <button type="button" class="tint-dot" data-palette="forest" style="background:#005b36" title="墨绿"></button>
+          <button type="button" class="tint-dot" data-palette="graphite" style="background:#3a3e45" title="石墨"></button>
+          <button type="button" class="tint-dot" data-palette="amber" style="background:#b36619" title="琥珀"></button>
+          <button type="button" class="tint-dot" data-palette="ocean" style="background:#1d5bb8" title="海蓝"></button>
+        </div>
+        <button type="button" id="btn-theme" class="icon-btn" title="外观">自动</button>
+        <button type="button" id="btn-toggle-pet" class="icon-btn" title="显示或隐藏桌宠">隐藏</button>
+      </div>
+    </div>
+  </header>
+
+  <section id="approval-bar" class="approval-bar" hidden>
+    <div class="approval-inner">
+      <span id="approval-cmd" class="approval-cmd"></span>
+      <div class="row-inline">
+        <button type="button" id="btn-approve-deny" class="btn btn-danger btn-sm">拦截</button>
+        <button type="button" id="btn-approve-allow" class="btn btn-primary btn-sm">允许</button>
+      </div>
+    </div>
+  </section>
+
+  <main class="container">
+    <!-- 1. 形象 -->
+    <section id="panel-gallery" class="tab-panel">
+      <div id="gallery-list" class="tab-panel"></div>
+    </section>
+
+    <!-- 2. 添加（极简 3 步流程） -->
+    <section id="panel-create" class="tab-panel" hidden>
+      <div class="card create-flow">
+        <!-- 第 1 步：照片与名字 -->
+        <div class="flow-step" id="step-photos">
+          <div class="step-bar">
+            <div class="step-heading">
+              <span class="step-idx">1</span>
+              <h2 class="step-title">照片与名字</h2>
+            </div>
+            <div class="row-inline">
+              <span id="analyze-quiet-note" class="quiet-note"></span>
+              <button type="button" id="btn-smart-clear" class="btn btn-ghost btn-sm" hidden>清空照片</button>
+            </div>
+          </div>
+
+          <input id="inp-smart-files" type="file" accept="image/png,image/webp,image/jpeg,image/gif" multiple hidden />
+          <div id="smart-dropzone" class="dropzone" tabindex="0" role="button">
+            <div class="dropzone-main">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <span id="smart-drop-label">拖放、粘贴或选择 1–16 张猫咪照片</span>
+            </div>
+          </div>
+
+          <div id="step1-thumbs-strip" class="quick-thumbs" hidden></div>
+
+          <div class="identity-grid">
+            <div class="field">
+              <label class="field-label" for="inp-cat-name">角色名与代表色</label>
+              <div class="name-color">
+                <input id="inp-cat-name" class="input" type="text" placeholder="团子" maxlength="24" />
+                <input id="inp-cat-color" class="color-swatch" type="color" value="#005b36" aria-label="代表色" />
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label" for="sel-target-pack">归属分组</label>
+              <select id="sel-target-pack" class="select">
+                <option value="__new__">+ 新建分组</option>
+              </select>
+            </div>
+            <div class="field" id="field-pack-name">
+              <label class="field-label" for="inp-pack-name">新分组名</label>
+              <input id="inp-pack-name" class="input" type="text" placeholder="我的猫咪" maxlength="28" />
+            </div>
+          </div>
+
+          <details id="details-photo-orient" class="quiet-fold" open>
+            <summary class="quiet-summary">调整照片方向 / 7 面分面上传</summary>
+            <div class="fold-body">
+              <div class="row-between">
+                <div class="seg" role="tablist" aria-label="照片整理方式">
+                  <button type="button" class="seg-btn is-active" data-import-mode="auto" role="tab" aria-selected="true">按张调方向</button>
+                  <button type="button" class="seg-btn" data-import-mode="faceted" role="tab" aria-selected="false">7 面分面上传</button>
+                </div>
+                <span id="smart-mode-label" class="quiet-note"></span>
+              </div>
+
+              <div id="box-import-auto">
+                <div id="smart-empty-hint" class="empty-inline">上传照片后可在此逐张微调朝向与查看识别结果</div>
+                <div id="smart-workspace" class="smart-grid" hidden>
+                  <div class="sub-box">
+                    <div class="sub-head">
+                      <span>每张照片方向</span>
+                    </div>
+                    <div id="smart-items-grid" class="smart-items"></div>
+                  </div>
+                  <div class="sub-box">
+                    <div class="sub-head">
+                      <span>识别预览</span>
+                      <button type="button" id="btn-smart-flip-side" class="btn btn-ghost btn-sm">翻转侧面</button>
+                    </div>
+                    <div id="smart-views-strip" class="views-strip"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="box-import-faceted" hidden>
+                <input id="inp-facet-files" type="file" accept="image/png,image/webp,image/jpeg,image/gif" multiple hidden />
+                <div id="facets-grid" class="facets-grid"></div>
+                <div class="row-between" style="margin-top:10px">
+                  <label class="check-item"><input id="chk-facet-flip" type="checkbox" /><span>左右翻转侧面</span></label>
+                  <button type="button" id="btn-facet-clear" class="btn btn-ghost btn-sm" hidden>清空分面</button>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- 第 2 步：选样子 -->
+        <div class="flow-step" id="step-style">
+          <div class="step-bar">
+            <div class="step-heading">
+              <span class="step-idx">2</span>
+              <h2 class="step-title">选样子</h2>
+            </div>
+          </div>
+
+          <div class="style-cards" role="radiogroup" aria-label="形象样式">
+            <button type="button" id="card-style-cartoon" class="style-card is-selected" data-create-style="cartoon" role="radio" aria-checked="true">
+              <span class="style-thumb">
+                <img src="/templates/dahei/thumbs/dahei.png" alt="大黑卡通画风" />
+              </span>
+              <span class="style-meta">
+                <span class="style-name">卡通画风（像大黑）</span>
+              </span>
+              <span class="style-check" aria-hidden="true"></span>
+            </button>
+
+            <button type="button" id="card-style-custom" class="style-card" data-create-style="custom" role="radio" aria-checked="false">
+              <span class="style-thumb" id="style-custom-thumb-wrap">
+                <img id="style-custom-thumb" alt="" hidden />
+                <svg id="style-custom-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+              </span>
+              <span class="style-meta">
+                <span class="style-name">自定义风格</span>
+              </span>
+              <span class="style-check" aria-hidden="true"></span>
+            </button>
+
+            <button type="button" id="card-style-photo" class="style-card" data-create-style="photo" role="radio" aria-checked="false">
+              <span class="style-thumb" id="style-photo-thumb-wrap">
+                <img id="style-photo-thumb" alt="" hidden />
+                <svg id="style-photo-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M21 15.5l-4.6-4.4a1.4 1.4 0 0 0-2 0L6 19.5"/></svg>
+              </span>
+              <span class="style-meta">
+                <span class="style-name">保留原照</span>
+              </span>
+              <span class="style-check" aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <!-- 选「自定义风格」时就地展开：支持参考图 + 画风文字自由组合，也可选本机已有猫咪 -->
+          <div id="custom-style-panel" class="custom-style-panel" hidden>
+            <div class="custom-style-grid">
+              <div class="field">
+                <label class="field-label" for="sel-custom-variant">风格参考图（可选）</label>
+                <div class="row-inline" style="flex-wrap:nowrap">
+                  <input id="inp-custom-style" type="file" accept="image/png,image/webp,image/jpeg" hidden />
+                  <button type="button" id="btn-pick-custom-style" class="btn btn-sm" style="flex-shrink:0">上传参考图</button>
+                  <select id="sel-custom-variant" class="select" aria-label="或参考已有猫咪">
+                    <option value="">或参考已有猫咪…</option>
+                  </select>
+                </div>
+                <div id="custom-style-chip" class="ref-chip" hidden>
+                  <img id="img-custom-style" alt="" />
+                  <span id="lbl-custom-style">自定义风格图</span>
+                  <button type="button" id="btn-clear-custom-style" title="移除参考图">×</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="inp-custom-style-text">画风描述（可选）</label>
+                <input id="inp-custom-style-text" class="input" type="text" placeholder="如：吉卜力水彩风、软萌毛毡玩偶、像素风" maxlength="60" />
+                <div id="style-preset-chips" class="preset-chips" role="group" aria-label="常用画风">
+                  <button type="button" class="preset-chip" data-style-preset="水彩手绘">水彩手绘</button>
+                  <button type="button" class="preset-chip" data-style-preset="像素风">像素风</button>
+                  <button type="button" class="preset-chip" data-style-preset="毛毡玩偶">毛毡玩偶</button>
+                  <button type="button" class="preset-chip" data-style-preset="日系动漫">日系动漫</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 选「保留原照」时直接给出主按钮走原有合成 -->
+          <div id="photo-direct-footer" class="create-footer" hidden>
+            <div class="row-inline">
+              <label class="check-item"><input id="chk-photo-asymmetric" type="checkbox" checked /><span>保留左右花纹不对称</span></label>
+              <span id="create-status" class="status-msg"></span>
+            </div>
+            <button type="button" id="btn-synthesize" class="btn btn-primary" disabled>生成并启用</button>
+          </div>
+        </div>
+
+        <!-- 第 3 步：选你用的软件 -->
+        <div class="flow-step" id="step-software">
+          <div class="step-bar">
+            <div class="step-heading">
+              <span class="step-idx">3</span>
+              <h2 class="step-title">选你用的软件</h2>
+            </div>
+          </div>
+
+          <div id="create-client-pills" class="client-pills" role="radiogroup" aria-label="生图软件"></div>
+
+          <!-- 直出模式（Antigravity / 自填接口） -->
+          <div id="cartoon-direct-box" class="direct-bar">
+            <div class="row-inline direct-controls">
+              <div id="direct-api-inline" class="row-inline" hidden>
+                <select id="sel-direct-provider" class="select compact-select" aria-label="接口类型">
+                  <option value="gemini">Gemini</option>
+                  <option value="openai-compatible">OpenAI 兼容</option>
+                </select>
+                <input id="inp-direct-key" class="input compact-key" type="password" placeholder="填入接口密钥" autocomplete="off" />
+              </div>
+              <button type="button" id="btn-cartoon-generate" class="btn btn-primary">生成卡通形象</button>
+              <span id="cartoon-status" class="status-msg"></span>
+            </div>
+          </div>
+
+          <!-- 外部接力模式（WorkBuddy / Qoder / Codex / 豆包 / 其他画图） -->
+          <div id="cartoon-relay-box" hidden>
+            <div class="relay-grid">
+              <div class="relay-cell">
+                <div class="relay-head">1. 准备素材</div>
+                <button type="button" id="btn-relay-prepare" class="btn btn-sm relay-action">打包 2 张图并复制指令</button>
+                <div id="relay-packed-thumbs" class="relay-thumbs" hidden></div>
+                <span id="relay-prepare-msg" class="relay-state"></span>
+              </div>
+
+              <div class="relay-cell">
+                <div class="relay-head">2. 去软件发送</div>
+                <button type="button" id="btn-relay-open-app" class="btn btn-sm relay-action">打开 WorkBuddy</button>
+                <p id="relay-send-short" class="relay-short">拖入刚打开的 2 张图，按 ⌘V 发送</p>
+              </div>
+
+              <div id="relay-import-drop" class="relay-cell relay-drop" tabindex="0" role="button" aria-label="拖回画好的卡通图">
+                <input id="inp-relay-import" type="file" accept="image/png,image/webp,image/jpeg" hidden />
+                <div class="relay-head">3. 拖回这里变桌宠</div>
+                <div class="relay-drop-zone">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span id="relay-import-msg">拖入、粘贴或点击选择画好的图</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 安静一行折叠：更多设置 -->
+          <details id="details-cartoon-more" class="quiet-fold">
+            <summary class="quiet-summary">更多设置</summary>
+            <div class="fold-body">
+              <div class="more-grid">
+                <div class="field">
+                  <span class="field-label">精细度</span>
+                  <div class="seg" id="seg-cartoon-mode">
+                    <button type="button" class="seg-btn is-active" data-cartoon-mode="fast">极速卡通</button>
+                    <button type="button" class="seg-btn" data-cartoon-mode="full" id="btn-mode-full">全套精绘</button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <div class="row-between">
+                    <label class="field-label" for="inp-cartoon-trait">猫咪细节重点（防画错）</label>
+                    <button type="button" id="btn-fill-trait-tpl" class="btn btn-ghost btn-sm" style="height:22px;padding:0 6px;font-size:11.5px">填入细节模板</button>
+                  </div>
+                  <input id="inp-cartoon-trait" class="input" type="text" placeholder="如：左脸黑斑比右脸大、鼻尖有黑点、左前爪全白、黄眼" maxlength="160" />
+                </div>
+              </div>
+
+              <div id="api-extra-fields" class="api-extra-grid" hidden>
+                <div class="field">
+                  <label class="field-label" for="inp-direct-base-url">接口地址（可选）</label>
+                  <input id="inp-direct-base-url" class="input" type="text" placeholder="留空使用默认官方地址" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="inp-direct-model">模型名称（可选）</label>
+                  <input id="inp-direct-model" class="input" type="text" placeholder="留空使用默认生图模型" />
+                </div>
+              </div>
+
+              <div class="field">
+                <div class="row-between">
+                  <label class="field-label" for="txt-cartoon-prompt">绘画指令</label>
+                  <div class="row-inline">
+                    <button type="button" id="btn-reset-prompt" class="btn btn-ghost btn-sm" hidden>恢复自动回填</button>
+                    <button type="button" id="btn-copy-prompt" class="btn btn-ghost btn-sm">复制指令</button>
+                  </div>
+                </div>
+                <textarea id="txt-cartoon-prompt" class="textarea" rows="4"></textarea>
+              </div>
+
+              <div class="row-between">
+                <label class="check-item"><input id="chk-asymmetric" type="checkbox" checked /><span>保留左右花纹不对称</span></label>
+              </div>
+            </div>
+          </details>
+
+          <!-- 柔和进度条 -->
+          <div id="cartoon-progress-box" class="progress-box" hidden>
+            <div class="progress-track"><div class="progress-bar"></div></div>
+            <span id="cartoon-progress-text" class="quiet-note">正在绘制卡通形象…</span>
+          </div>
+
+          <!-- 原地卡通效果预览 -->
+          <div id="cartoon-preview-box" class="preview-panel" hidden>
+            <div class="row-between">
+              <span class="preview-title">卡通效果预览</span>
+              <span id="cartoon-preview-note" class="quiet-note"></span>
+            </div>
+            <div id="cartoon-preview-grid" class="cartoon-previews"></div>
+            <div class="row-inline preview-actions">
+              <button type="button" id="btn-cartoon-commit" class="btn btn-primary">满意，送上桌面</button>
+              <button type="button" id="btn-cartoon-retry" class="btn">不太像，重画一张</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 动作帧 -->
+    <section id="panel-workbench" class="tab-panel" hidden>
+      <div class="card">
+        <div class="bench-top">
+          <div id="bench-stage-box" class="stage-box bg-dark">
+            <canvas id="bench-canvas" width="192" height="208"></canvas>
+          </div>
+          <div class="tab-panel" style="gap:10px">
+            <div class="row-inline">
+              <select id="bench-cat-select" class="select" style="width:200px"></select>
+              <select id="bench-row-select" class="select" style="width:170px"></select>
+              <button type="button" id="btn-bench-play" class="btn btn-sm">暂停</button>
+              <div class="seg">
+                <button type="button" class="seg-btn is-active" data-bench-bg="dark">深</button>
+                <button type="button" class="seg-btn" data-bench-bg="light">浅</button>
+                <button type="button" class="seg-btn" data-bench-bg="checker">格</button>
+              </div>
+            </div>
+            <div id="bench-cell-actions" class="row-inline">
+              <input id="inp-replace-frame" type="file" accept="image/png,image/webp,image/jpeg" hidden />
+              <button type="button" id="btn-cell-replace" class="btn btn-sm">替换当前帧</button>
+              <button type="button" class="btn btn-sm" data-nudge="-4,0">←</button>
+              <button type="button" class="btn btn-sm" data-nudge="4,0">→</button>
+              <button type="button" class="btn btn-sm" data-nudge="0,-4">↑</button>
+              <button type="button" class="btn btn-sm" data-nudge="0,4">↓</button>
+              <button type="button" id="btn-cell-clear" class="btn btn-danger btn-sm">清空帧</button>
+              <button type="button" id="btn-toggle-row-redraw" class="btn btn-sm">重绘这一行</button>
+              <span id="bench-status" class="status-msg"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 动作帧单行内联重绘面板 -->
+        <div id="bench-redraw-panel" class="row-redraw-panel" hidden>
+          <div class="row-between">
+            <div id="bench-client-pills" class="client-pills" role="radiogroup" aria-label="重绘软件"></div>
+            <button type="button" id="btn-close-row-redraw" class="btn btn-ghost btn-sm">收起</button>
+          </div>
+
+          <div class="redraw-input-bar">
+            <input id="inp-row-instruction" class="input" type="text" placeholder="想怎么改，如：毛线球换黄色" maxlength="100" />
+            <input id="inp-row-ref" type="file" accept="image/png,image/webp,image/jpeg" hidden />
+            <button type="button" id="btn-row-ref" class="btn btn-sm" style="flex-shrink:0">补充参考图</button>
+            <div id="row-ref-chip" class="ref-chip" hidden>
+              <img id="img-row-ref" alt="" />
+              <button type="button" id="btn-row-ref-clear" title="移除参考图">×</button>
+            </div>
+          </div>
+
+          <!-- 直出重绘 -->
+          <div id="row-direct-box" class="row-inline">
+            <div id="row-api-inline" class="row-inline" hidden>
+              <select id="sel-row-provider" class="select compact-select" aria-label="接口类型">
+                <option value="gemini">Gemini</option>
+                <option value="openai-compatible">OpenAI 兼容</option>
+              </select>
+              <input id="inp-row-key" class="input compact-key" type="password" placeholder="填入接口密钥" autocomplete="off" />
+            </div>
+            <button type="button" id="btn-row-generate" class="btn btn-primary btn-sm">开始重绘</button>
+            <span id="row-redraw-status" class="status-msg"></span>
+          </div>
+
+          <!-- 外部软件 3 格接力重绘 -->
+          <div id="row-relay-box" hidden>
+            <div class="relay-grid">
+              <div class="relay-cell">
+                <div class="relay-head">1. 准备素材</div>
+                <button type="button" id="btn-row-prepare" class="btn btn-sm relay-action">打包参考图并复制指令</button>
+                <span id="row-prepare-msg" class="relay-state"></span>
+              </div>
+
+              <div class="relay-cell">
+                <div class="relay-head">2. 去软件发送</div>
+                <button type="button" id="btn-row-open-app" class="btn btn-sm relay-action">打开 WorkBuddy</button>
+                <p class="relay-short">拖入刚打开的参考图，按 ⌘V 发送</p>
+              </div>
+
+              <div id="row-import-drop" class="relay-cell relay-drop" tabindex="0" role="button" aria-label="拖回画好的动作条">
+                <input id="inp-row-import" type="file" accept="image/png,image/webp,image/jpeg" hidden />
+                <div class="relay-head">3. 拖回这里替换</div>
+                <div class="relay-drop-zone">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span id="row-import-msg">拖入、粘贴或点击画好的动作条</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 直出新帧预览与应用 -->
+          <div id="row-preview-box" class="row-preview-box" hidden>
+            <div id="row-preview-strip" class="row-preview-strip"></div>
+            <div class="row-inline">
+              <button type="button" id="btn-row-apply" class="btn btn-primary btn-sm">应用到该行</button>
+              <button type="button" id="btn-row-retry" class="btn btn-sm">重画一次</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="bench-cells-grid" class="bench-cells"></div>
+      </div>
+    </section>
+
+    <!-- 4. 设置 -->
+    <section id="panel-settings" class="tab-panel" hidden>
+      <div class="card settings-group">
+        <div class="set-row">
+          <span class="set-label">性格</span>
+          <div class="seg" id="seg-temperament">
+            <button type="button" class="seg-btn" data-temp="lively">活泼</button>
+            <button type="button" class="seg-btn" data-temp="daily">日常</button>
+            <button type="button" class="seg-btn" data-temp="quiet">内敛</button>
+          </div>
+        </div>
+        <div class="set-row">
+          <span class="set-label">主宠尺寸</span>
+          <div class="range-wrap">
+            <input id="rng-main-scale" type="range" min="0.35" max="1.40" step="0.05" />
+            <span id="val-main-scale" class="range-val">85%</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <span class="set-label">子代理尺寸</span>
+          <div class="range-wrap">
+            <input id="rng-sub-scale" type="range" min="0.30" max="1.35" step="0.05" />
+            <span id="val-sub-scale" class="range-val">75%</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <span class="set-label">自由走动</span>
+          <input id="chk-roam" type="checkbox" />
+        </div>
+        <div class="set-row">
+          <span class="set-label">音效</span>
+          <input id="chk-sound" type="checkbox" />
+        </div>
+        <div class="set-row">
+          <span class="set-label">位置</span>
+          <button type="button" id="btn-reset-pos" class="btn btn-sm">回到右下角</button>
+        </div>
+      </div>
+
+      <div class="card settings-group">
+        <div class="set-row"><span class="set-label">对话与思考</span><input id="chk-speech" type="checkbox" /></div>
+        <div class="set-row"><span class="set-label">状态胶囊</span><input id="chk-status-pill" type="checkbox" /></div>
+        <div class="set-row"><span class="set-label">上下文与速率</span><input id="chk-telemetry" type="checkbox" /></div>
+        <div class="set-row"><span class="set-label">子代理卡片</span><input id="chk-sub-hud" type="checkbox" /></div>
+      </div>
+
+      <div class="card settings-group">
+        <div class="set-row"><span class="set-label">穿透锁定（⌥⇧W）</span><input id="chk-click-lock" type="checkbox" /></div>
+        <div class="set-row"><span class="set-label">高危命令确认</span><input id="chk-safety-gate" type="checkbox" /></div>
+        <div class="set-row"><span class="set-label">隐藏状态栏图标</span><input id="chk-tray-hidden" type="checkbox" /></div>
+        <div class="set-row">
+          <span class="set-label">子代理预览</span>
+          <div class="row-inline">
+            <button type="button" id="btn-test-subs" class="btn btn-sm">生成测试</button>
+            <button type="button" id="btn-clear-subs" class="btn btn-sm">清空</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/workshop/app.js"></script>
+</body>
+</html>

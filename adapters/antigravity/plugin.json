@@ -1,0 +1,12 @@
+{
+  "name": "meow-pet",
+  "displayName": "MeowPet（喵宠）",
+  "version": "1.0.0",
+  "description": "极轻苹果纯原生桌面猫宠插件：状态跟随、多猫子代理联动、上下文环监控、高危命令门禁与免密钥传照片做猫宠",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "/meow-pet 启动喵宠或打开猫咪工坊",
+    "调用 meow_pet_notify 让桌面上的大黑跟我挥手打个招呼",
+    "把我发给你的猫咪照片参照大黑做成 4x3 桌面猫宠并一键换上桌"
+  ]
+}

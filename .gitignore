@@ -1,0 +1,14 @@
+.DS_Store
+.build/
+.swiftpm/
+bin/
+dist/
+node_modules/
+*.log
+*.tmp
+.env
+.env.*
+local-packs/
+private/
+__pycache__/
+*.pyc

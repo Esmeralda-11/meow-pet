@@ -1,0 +1,23 @@
+{
+  "id": "dahei",
+  "name": "大黑（模板）",
+  "slotLabel": "大黑",
+  "type": "sprite",
+  "isTemplate": true,
+  "defaultVariant": "dahei",
+  "variants": [
+    {
+      "id": "dahei",
+      "name": "大黑",
+      "color": "#443736",
+      "thumb": "thumbs/dahei.png",
+      "asset": "spritesheet.webp",
+      "layout": "codex-v2-8x11",
+      "frameWidth": 192,
+      "frameHeight": 208,
+      "cols": 8,
+      "rows": 11,
+      "asymmetric": true
+    }
+  ]
+}

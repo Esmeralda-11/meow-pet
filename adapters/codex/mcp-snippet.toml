@@ -1,0 +1,9 @@
+# 喵宠 (MeowPet) Codex 模型上下文协议配置片段（追加至 ~/.codex/config.toml）
+[mcp_servers.meow-pet]
+command = "node"
+args = ["${MEOW_PET_REPO}/cli/meow-mcp.mjs"]
+
+[mcp_servers.meow-pet.env]
+MEOW_PET_CLIENT = "codex"
+MEOW_PET_PORT = "17920"
+MEOW_PET_HOME = "${MEOW_PET_HOME}"

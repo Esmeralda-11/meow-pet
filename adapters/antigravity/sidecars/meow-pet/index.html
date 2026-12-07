@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>喵宠侧栏面板</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="panel">
+    <header class="head">
+      <div>
+        <h1 class="title">喵宠 MeowPet</h1>
+        <p id="status-line" class="sub">正在检测本机桌宠状态…</p>
+      </div>
+      <span id="online-dot" class="dot" aria-label="在线状态指示"></span>
+    </header>
+
+    <section class="card">
+      <div class="row">
+        <button id="btn-power-start" type="button" class="btn primary">启动桌宠</button>
+        <button id="btn-power-restart" type="button" class="btn">重启</button>
+        <button id="btn-power-stop" type="button" class="btn danger">关闭</button>
+      </div>
+    </section>
+
+    <section id="approval-box" class="card approval" hidden>
+      <div class="card-label">高危命令安全确认</div>
+      <p id="approval-cmd" class="cmd-preview"></p>
+      <div class="row">
+        <button id="btn-allow" type="button" class="btn primary">允许执行</button>
+        <button id="btn-deny" type="button" class="btn danger">拦截拒绝</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <label class="field-label" for="cat-select">当前桌面猫咪</label>
+      <select id="cat-select" class="select"></select>
+      <div class="row">
+        <button id="btn-toggle-hide" type="button" class="btn">隐藏休眠</button>
+        <button id="btn-toggle-roam" type="button" class="btn">自由散步</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row spread">
+        <label class="field-label" for="scale-range">桌面缩放比例</label>
+        <span id="scale-val" class="sub">100%</span>
+      </div>
+      <input id="scale-range" type="range" min="0.4" max="1.4" step="0.05" value="1" />
+    </section>
+
+    <footer class="foot">
+      <button id="btn-open-workshop" type="button" class="btn primary full">打开按需浏览器工坊（传照片做猫宠）</button>
+      <p id="toast" class="toast" aria-live="polite"></p>
+    </footer>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
