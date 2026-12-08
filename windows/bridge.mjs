@@ -621,6 +621,13 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, packs });
     }
 
+    if (req.method === 'POST' && pathname === '/api/packs/open-dir') {
+      fs.mkdirSync(PACKS_DIR, { recursive: true });
+      const cmd = process.platform === 'win32' ? 'explorer.exe' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
+      try { spawn(cmd, [PACKS_DIR], { detached: true, stdio: 'ignore' }).unref(); } catch {}
+      return sendJson(res, 200, { ok: true });
+    }
+
     if (req.method === 'POST' && pathname === '/api/settings') {
       const patch = await readJsonBody(req);
       settings = sanitizeSettings({ ...settings, ...patch });

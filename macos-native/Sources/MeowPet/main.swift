@@ -179,90 +179,69 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
         }
     }
 
-    // MARK: - Complete Native Tray & Right-Click Menu (Full Parity)
+    // MARK: - Minimal Apple HIG Tray & Right-Click Menu (8 Top-Level Actions)
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu(title: "喵宠 MeowPet")
 
-        // 1. 高频控场
-        let hidePet = NSMenuItem(title: "隐藏桌宠", action: #selector(menuToggleHidePet), keyEquivalent: "")
-        hidePet.state = settings.petHidden ? .on : .off
+        // 1. 即时控场
+        let hidePet = NSMenuItem(title: settings.petHidden ? "显示桌宠" : "隐藏桌宠", action: #selector(menuToggleHidePet), keyEquivalent: "")
         hidePet.target = self
         menu.addItem(hidePet)
-
-        let resetPos = NSMenuItem(title: "回到右下角", action: #selector(menuResetPosition), keyEquivalent: "")
-        resetPos.target = self
-        menu.addItem(resetPos)
 
         let lockItem = NSMenuItem(title: "穿透锁定 (⌥⇧W)", action: #selector(menuToggleClickLock), keyEquivalent: "")
         lockItem.state = settings.clickThroughLocked ? .on : .off
         lockItem.target = self
         menu.addItem(lockItem)
 
-        menu.addItem(.separator())
-
-        // 2. 形象与成员切换
-        let packRoot = NSMenuItem(title: "形象", action: nil, keyEquivalent: "")
-        let packSub = NSMenu(title: "形象")
-        for p in packStore.packs {
-            let tag = (p.isTemplate == true) ? " [模板]" : ""
-            let it = NSMenuItem(title: "\(p.slotLabel ?? p.name)\(tag)", action: #selector(menuSelectPack(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = p.id
-            it.state = (settings.packId == p.id) ? .on : .off
-            packSub.addItem(it)
-        }
-        packRoot.submenu = packSub
-        menu.addItem(packRoot)
-
-        let activePack = packStore.packs.first(where: { $0.id == settings.packId }) ?? packStore.packs.first
-        let memberRoot = NSMenuItem(title: "成员", action: nil, keyEquivalent: "")
-        let memberSub = NSMenu(title: "成员")
-        for v in activePack?.variants ?? [] {
-            let it = NSMenuItem(title: v.name, action: #selector(menuSelectCat(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = [activePack?.id ?? settings.packId, v.id]
-            it.state = (settings.variantId == v.id) ? .on : .off
-            memberSub.addItem(it)
-        }
-        memberRoot.submenu = memberSub
-        menu.addItem(memberRoot)
+        let resetPos = NSMenuItem(title: "回到右下角", action: #selector(menuResetPosition), keyEquivalent: "")
+        resetPos.target = self
+        menu.addItem(resetPos)
 
         menu.addItem(.separator())
 
-        // 3. 表现、尺寸与头顶信息
-        let tempRoot = NSMenuItem(title: "模式", action: nil, keyEquivalent: "")
-        let tempSub = NSMenu(title: "模式")
-        for (id, label) in [("lively", "活泼"), ("daily", "日常"), ("quiet", "内敛")] {
-            let it = NSMenuItem(title: label, action: #selector(menuSelectTemperament(_:)), keyEquivalent: "")
-            it.target = self; it.representedObject = id
-            it.state = settings.temperament == id ? .on : .off
-            tempSub.addItem(it)
+        // 2. 高频切换与表现
+        let switchRoot = NSMenuItem(title: "切换猫咪", action: nil, keyEquivalent: "")
+        let switchSub = NSMenu(title: "切换猫咪")
+        let totalCats = packStore.packs.reduce(0) { $0 + $1.variants.count }
+        let useFlatGroups = packStore.packs.count <= 1 || totalCats <= 18
+        for (idx, p) in packStore.packs.enumerated() {
+            let groupTitle = p.slotLabel ?? p.name
+            if useFlatGroups {
+                if packStore.packs.count > 1 {
+                    if idx > 0 { switchSub.addItem(.separator()) }
+                    if #available(macOS 14.0, *) {
+                        switchSub.addItem(.sectionHeader(title: groupTitle))
+                    } else {
+                        let hdr = NSMenuItem(title: groupTitle, action: nil, keyEquivalent: "")
+                        hdr.isEnabled = false
+                        switchSub.addItem(hdr)
+                    }
+                }
+                for v in p.variants {
+                    let it = NSMenuItem(title: v.name, action: #selector(menuSelectCat(_:)), keyEquivalent: "")
+                    it.target = self
+                    it.representedObject = [p.id, v.id]
+                    it.state = (settings.packId == p.id && settings.variantId == v.id) ? .on : .off
+                    switchSub.addItem(it)
+                }
+            } else {
+                let grpItem = NSMenuItem(title: groupTitle, action: nil, keyEquivalent: "")
+                let grpMenu = NSMenu(title: groupTitle)
+                for v in p.variants {
+                    let it = NSMenuItem(title: v.name, action: #selector(menuSelectCat(_:)), keyEquivalent: "")
+                    it.target = self
+                    it.representedObject = [p.id, v.id]
+                    it.state = (settings.packId == p.id && settings.variantId == v.id) ? .on : .off
+                    grpMenu.addItem(it)
+                }
+                grpItem.submenu = grpMenu
+                grpItem.state = (settings.packId == p.id) ? .on : .off
+                switchSub.addItem(grpItem)
+            }
         }
-        tempRoot.submenu = tempSub
-        menu.addItem(tempRoot)
-
-        let mainScaleRoot = NSMenuItem(title: "主宠尺寸", action: nil, keyEquivalent: "")
-        let mainScaleSub = NSMenu(title: "主宠尺寸")
-        for (label, val) in [("大 (110%)", 1.10), ("中 (85%)", 0.85), ("小 (65%)", 0.65)] {
-            let it = NSMenuItem(title: label, action: #selector(menuSelectMainScale(_:)), keyEquivalent: "")
-            it.target = self; it.representedObject = val
-            it.state = abs(settings.mainScale - val) < 0.03 ? .on : .off
-            mainScaleSub.addItem(it)
-        }
-        mainScaleRoot.submenu = mainScaleSub
-        menu.addItem(mainScaleRoot)
-
-        let subScaleRoot = NSMenuItem(title: "子代理尺寸", action: nil, keyEquivalent: "")
-        let subScaleSub = NSMenu(title: "子代理尺寸")
-        for (label, val) in [("大 (100%)", 1.00), ("中 (80%)", 0.80), ("小 (60%)", 0.60)] {
-            let it = NSMenuItem(title: label, action: #selector(menuSelectSubScale(_:)), keyEquivalent: "")
-            it.target = self; it.representedObject = val
-            it.state = abs(settings.subagentScale - val) < 0.03 ? .on : .off
-            subScaleSub.addItem(it)
-        }
-        subScaleRoot.submenu = subScaleSub
-        menu.addItem(subScaleRoot)
+        switchRoot.submenu = switchSub
+        menu.addItem(switchRoot)
 
         let hudRoot = NSMenuItem(title: "头顶信息", action: nil, keyEquivalent: "")
         let hudSub = NSMenu(title: "头顶信息")
@@ -294,53 +273,12 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
         roamItem.target = self
         menu.addItem(roamItem)
 
-        let soundItem = NSMenuItem(title: "音效", action: #selector(menuToggleSound), keyEquivalent: "")
-        soundItem.state = settings.soundOn ? .on : .off
-        soundItem.target = self
-        menu.addItem(soundItem)
-
         menu.addItem(.separator())
 
-        // 4. 安全与维护
-        let gateRoot = NSMenuItem(title: "命令确认", action: nil, keyEquivalent: "")
-        let gateSub = NSMenu(title: "命令确认")
-        let gateAll = NSMenuItem(title: "全部命令", action: #selector(menuGateAll), keyEquivalent: "")
-        gateAll.target = self; gateAll.state = (settings.safetyGateEnabled && settings.interceptAllCommands) ? .on : .off
-        let gateRisky = NSMenuItem(title: "仅高危命令", action: #selector(menuGateRisky), keyEquivalent: "")
-        gateRisky.target = self; gateRisky.state = (settings.safetyGateEnabled && !settings.interceptAllCommands && settings.interceptRiskyOnly) ? .on : .off
-        let gateOff = NSMenuItem(title: "关闭", action: #selector(menuGateOff), keyEquivalent: "")
-        gateOff.target = self; gateOff.state = (!settings.safetyGateEnabled || (!settings.interceptAllCommands && !settings.interceptRiskyOnly)) ? .on : .off
-        gateSub.addItem(gateAll); gateSub.addItem(gateRisky); gateSub.addItem(gateOff)
-        gateRoot.submenu = gateSub
-        menu.addItem(gateRoot)
-
-        let subPreviewRoot = NSMenuItem(title: "子代理预览", action: nil, keyEquivalent: "")
-        let subPreviewSub = NSMenu(title: "子代理预览")
-        let subTest = NSMenuItem(title: "生成测试子代理", action: #selector(menuTestSubagents), keyEquivalent: "")
-        subTest.target = self; subPreviewSub.addItem(subTest)
-        let subClear = NSMenuItem(title: "清空子代理", action: #selector(menuClearSubagents), keyEquivalent: "")
-        subClear.target = self; subPreviewSub.addItem(subClear)
-        subPreviewRoot.submenu = subPreviewSub
-        menu.addItem(subPreviewRoot)
-
-        let reload = NSMenuItem(title: "重新加载形象", action: #selector(menuReloadPacks), keyEquivalent: "")
-        reload.target = self
-        menu.addItem(reload)
-
-        let openDir = NSMenuItem(title: "打开本地私猫目录", action: #selector(menuOpenPacksDir), keyEquivalent: "")
-        openDir.target = self
-        menu.addItem(openDir)
-
-        menu.addItem(.separator())
-
-        // 5. 工坊、状态栏与退出
-        let workshop = NSMenuItem(title: "设置与猫咪工坊…", action: #selector(menuOpenWorkshop), keyEquivalent: "")
+        // 3. 设置与退出
+        let workshop = NSMenuItem(title: "设置与猫咪工坊…", action: #selector(menuOpenWorkshop), keyEquivalent: ",")
         workshop.target = self
         menu.addItem(workshop)
-
-        let trayItem = NSMenuItem(title: settings.trayHidden ? "显示状态栏" : "关闭状态栏", action: #selector(menuToggleTray), keyEquivalent: "")
-        trayItem.target = self
-        menu.addItem(trayItem)
 
         let quitItem = NSMenuItem(title: "退出", action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
@@ -364,34 +302,9 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
         var p = PetSettingsPatch(); p.clickThroughLocked = !settings.clickThroughLocked
         _ = try? applySettingsPatch(p)
     }
-    @objc private func menuSelectPack(_ sender: NSMenuItem) {
-        guard let pid = sender.representedObject as? String else { return }
-        let pack = packStore.packs.first(where: { $0.id == pid })
-        var p = PetSettingsPatch()
-        p.packId = pid
-        p.variantId = pack?.defaultVariant ?? pack?.variants.first?.id ?? pid
-        p.petHidden = false
-        _ = try? applySettingsPatch(p)
-    }
     @objc private func menuSelectCat(_ sender: NSMenuItem) {
         guard let arr = sender.representedObject as? [String], arr.count == 2 else { return }
         var p = PetSettingsPatch(); p.packId = arr[0]; p.variantId = arr[1]; p.petHidden = false
-        _ = try? applySettingsPatch(p)
-    }
-    @objc private func menuSelectTemperament(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        var p = PetSettingsPatch(); p.temperament = id
-        if id == "lively" { p.roam = "free" }
-        _ = try? applySettingsPatch(p)
-    }
-    @objc private func menuSelectMainScale(_ sender: NSMenuItem) {
-        guard let v = sender.representedObject as? Double else { return }
-        var p = PetSettingsPatch(); p.mainScale = v
-        _ = try? applySettingsPatch(p)
-    }
-    @objc private func menuSelectSubScale(_ sender: NSMenuItem) {
-        guard let v = sender.representedObject as? Double else { return }
-        var p = PetSettingsPatch(); p.subagentScale = v
         _ = try? applySettingsPatch(p)
     }
     @objc private func menuToggleRoam() {
@@ -453,38 +366,16 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
         _ = try? applySettingsPatch(p)
         stageWindow?.clearSubagentHudOverrides()
     }
-    @objc private func menuToggleSound() {
-        var p = PetSettingsPatch(); p.soundOn = !settings.soundOn
-        _ = try? applySettingsPatch(p)
-    }
-    @objc private func menuGateAll() {
-        var p = PetSettingsPatch(); p.safetyGateEnabled = true; p.interceptAllCommands = true; p.interceptRiskyOnly = true
-        _ = try? applySettingsPatch(p)
-    }
-    @objc private func menuGateRisky() {
-        var p = PetSettingsPatch(); p.safetyGateEnabled = true; p.interceptAllCommands = false; p.interceptRiskyOnly = true
-        _ = try? applySettingsPatch(p)
-    }
-    @objc private func menuGateOff() {
-        var p = PetSettingsPatch(); p.safetyGateEnabled = false; p.interceptAllCommands = false; p.interceptRiskyOnly = false
-        _ = try? applySettingsPatch(p)
-    }
-    @objc private func menuToggleTray() {
-        var p = PetSettingsPatch(); p.trayHidden = !settings.trayHidden
-        _ = try? applySettingsPatch(p)
-    }
     @objc private func menuOpenWorkshop() {
         if let url = URL(string: "http://127.0.0.1:\(listenPort)/workshop") {
             NSWorkspace.shared.open(url)
         }
     }
-    @objc private func menuOpenPacksDir() {
+    @objc private func menuQuit() { quitApplication() }
+
+    func openPacksDirectory() {
         NSWorkspace.shared.open(packStore.packsDir)
     }
-    @objc private func menuReloadPacks() { _ = reloadPacksFromDisk() }
-    @objc private func menuTestSubagents() { _ = spawnTestSubagents() }
-    @objc private func menuClearSubagents() { _ = clearSubagents() }
-    @objc private func menuQuit() { quitApplication() }
 
     // MARK: - BridgeDelegate
 

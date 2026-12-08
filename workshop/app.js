@@ -1950,7 +1950,12 @@ function renderSettings() {
   $('chk-sub-progress').checked = s.showSubagentProgress !== false;
   $('chk-sub-bar').checked = s.showSubagentBar !== false;
   $('chk-click-lock').checked = Boolean(s.clickThroughLocked);
-  $('chk-safety-gate').checked = s.safetyGateEnabled !== false;
+  const gateMode = (!s.safetyGateEnabled || (!s.interceptAllCommands && !s.interceptRiskyOnly))
+    ? 'off'
+    : (s.interceptAllCommands ? 'all' : 'risky');
+  document.querySelectorAll('#seg-safety-gate .seg-btn').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.gate === gateMode);
+  });
   $('chk-tray-hidden').checked = Boolean(s.trayHidden);
 }
 
@@ -2331,8 +2336,20 @@ function bindEvents() {
   $('chk-sub-progress').onchange = (e) => patchSubField('showSubagentProgress', e.target.checked);
   $('chk-sub-bar').onchange = (e) => patchSubField('showSubagentBar', e.target.checked);
   $('chk-click-lock').onchange = (e) => patchSettings({ clickThroughLocked: e.target.checked });
-  $('chk-safety-gate').onchange = (e) => patchSettings({ safetyGateEnabled: e.target.checked });
+  document.querySelectorAll('#seg-safety-gate .seg-btn').forEach((b) => {
+    b.onclick = () => {
+      const mode = b.dataset.gate;
+      if (mode === 'all') patchSettings({ safetyGateEnabled: true, interceptAllCommands: true, interceptRiskyOnly: true });
+      else if (mode === 'risky') patchSettings({ safetyGateEnabled: true, interceptAllCommands: false, interceptRiskyOnly: true });
+      else patchSettings({ safetyGateEnabled: false, interceptAllCommands: false, interceptRiskyOnly: false });
+    };
+  });
   $('chk-tray-hidden').onchange = (e) => patchSettings({ trayHidden: e.target.checked });
+  $('btn-reload-packs').onclick = async () => {
+    await api('/api/packs/reload', { method: 'POST', body: '{}' });
+    await syncState({ forceGallery: true });
+  };
+  $('btn-open-packs-dir').onclick = () => api('/api/packs/open-dir', { method: 'POST', body: '{}' });
   $('btn-reset-pos').onclick = () => api('/api/reset-position', { method: 'POST' });
   $('btn-test-subs').onclick = () => api('/api/subagents/test', { method: 'POST' });
   $('btn-clear-subs').onclick = () => api('/api/subagents/clear', { method: 'POST' });

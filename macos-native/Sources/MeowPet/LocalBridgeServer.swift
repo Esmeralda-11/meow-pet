@@ -16,6 +16,7 @@ public protocol BridgeDelegate: AnyObject {
     func spawnTestSubagents() -> [SubagentItem]
     func clearSubagents() -> [SubagentItem]
     func resetCornerPosition()
+    func openPacksDirectory()
     func quitApplication()
     func store() -> PackStore
     func notifyPackMutated(deletedPackId: String?, deletedVariantId: String?)
@@ -238,6 +239,9 @@ public final class LocalBridgeServer {
         case ("POST", "/api/packs/reload"):
             let packs = delegate.reloadPacksFromDisk()
             Self.sendJSONDict(["ok": true, "packs": Self.toJSONObject(packs)], respond: respond)
+        case ("POST", "/api/packs/open-dir"):
+            delegate.openPacksDirectory()
+            Self.sendJSONDict(["ok": true], respond: respond)
         case ("POST", "/api/settings"):
             do {
                 let patch = body.isEmpty ? PetSettingsPatch() : try dec.decode(PetSettingsPatch.self, from: body)

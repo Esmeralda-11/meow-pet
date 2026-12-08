@@ -517,8 +517,22 @@
 
       <div class="card settings-group">
         <div class="set-row"><span class="set-label">穿透锁定（⌥⇧W）</span><input id="chk-click-lock" type="checkbox" /></div>
-        <div class="set-row"><span class="set-label">高危命令确认</span><input id="chk-safety-gate" type="checkbox" /></div>
+        <div class="set-row">
+          <span class="set-label">命令确认</span>
+          <div id="seg-safety-gate" class="seg">
+            <button type="button" class="seg-btn" data-gate="all">全部</button>
+            <button type="button" class="seg-btn" data-gate="risky">仅高危</button>
+            <button type="button" class="seg-btn" data-gate="off">关闭</button>
+          </div>
+        </div>
         <div class="set-row"><span class="set-label">隐藏状态栏图标</span><input id="chk-tray-hidden" type="checkbox" /></div>
+        <div class="set-row">
+          <span class="set-label">本地猫包</span>
+          <div class="row-inline">
+            <button type="button" id="btn-reload-packs" class="btn btn-sm">重新加载</button>
+            <button type="button" id="btn-open-packs-dir" class="btn btn-sm">打开目录</button>
+          </div>
+        </div>
         <div class="set-row">
           <span class="set-label">子代理预览</span>
           <div class="row-inline">
