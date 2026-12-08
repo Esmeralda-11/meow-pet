@@ -286,6 +286,33 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     });
     assert.equal(moveBackCustom.status, 200);
 
+    // 非法显式 targetPackId 必须返回 400，严禁静默建随机组
+    const badMove = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
+      packId: 'it-pack', variantId: 'cat-one', targetPackId: '../evil'
+    });
+    assert.equal(badMove.status, 400, '显式非法 targetPackId 必须被 400 拒绝');
+
+    // 64 字符超长同名标识跨组冲突测试：派生后须 <= 64 字符且仍可正常删除
+    const longId = 'c'.repeat(64);
+    for (const pid of ['long-a', 'long-b']) {
+      const impLong = await rawRequest(port, 'POST', '/api/workshop/import', {
+        packId: pid, packName: pid, variantId: longId, name: pid, variantName: pid,
+        color: '#22c55e', layout: 'single-image', frameWidth: 192, frameHeight: 208, cols: 1, rows: 1,
+        pngBase64, imageBase64: pngBase64, spritesheetBase64: pngBase64, thumbBase64: pngBase64
+      });
+      assert.equal(impLong.status, 200);
+    }
+    const moveCollide = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
+      packId: 'long-a', variantId: longId, targetPackId: 'long-b'
+    });
+    assert.equal(moveCollide.status, 200);
+    const derivedId = moveCollide.json?.moved?.toVariantId;
+    assert.ok(derivedId && derivedId !== longId && derivedId.length <= 64, `冲突派生标识须合法且 <= 64 字符: ${derivedId}`);
+    const delDerived = await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'long-b', variantId: derivedId });
+    assert.equal(delDerived.status, 200, '冲突派生超长标识应可正常删除');
+    const delOrigLong = await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'long-b', variantId: longId });
+    assert.equal(delOrigLong.status, 200);
+
     // 大黑现在支持改名，且因为已有其他猫，也允许删除大黑
     const renDahei = await rawRequest(port, 'POST', '/api/workshop/pack/rename', {
       packId: 'dahei', variantId: 'dahei', name: '纪念大黑', variantName: '纪念大黑'

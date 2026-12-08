@@ -87,7 +87,9 @@ const state = {
   rowBundlePrepared: false,
   rowRedrawSession: null, // { rowSessionId, previewDataUrl, framePreviews }
   draggingVariant: null, // { packId, variantId, name }
+  movingVariant: false,
   movePopoverEl: null,
+  syncSeq: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -381,14 +383,16 @@ async function openExternalClientApp(clientId, onErr) {
 // ── 状态同步 ────────────────────────────────────────────────────────────
 
 async function syncState({ forceGallery = false } = {}) {
+  const seq = ++state.syncSeq;
   try {
     const data = await api('/api/state');
+    if (seq < state.syncSeq) return; // 丢弃乱序晚到的旧轮询结果，避免展厅短暂闪回
     state.packs = Array.isArray(data.packs) ? data.packs : [];
     state.settings = data.settings || {};
     state.pendingApprovals = Array.isArray(data.pendingApprovals) ? data.pendingApprovals : [];
     $('live-dot').classList.add('is-online');
     renderTopbarState();
-    if (forceGallery || (!state.draggingVariant && !state.movePopoverEl)) {
+    if (forceGallery || (!state.draggingVariant && !state.movePopoverEl && !state.movingVariant)) {
       renderGallery();
     }
     renderTargetPackSelect();
@@ -399,7 +403,7 @@ async function syncState({ forceGallery = false } = {}) {
       refreshBenchSelector();
     }
   } catch {
-    $('live-dot').classList.remove('is-online');
+    if (seq >= state.syncSeq) $('live-dot').classList.remove('is-online');
   }
 }
 
@@ -441,6 +445,8 @@ function closeMovePopover() {
 }
 
 async function moveVariantToPack(packId, variantId, { targetPackId, targetPackName } = {}) {
+  if (state.movingVariant) return;
+  state.movingVariant = true;
   closeMovePopover();
   state.draggingVariant = null;
   try {
@@ -455,6 +461,8 @@ async function moveVariantToPack(packId, variantId, { targetPackId, targetPackNa
     await syncState({ forceGallery: true });
   } catch (err) {
     alert(err.message);
+  } finally {
+    state.movingVariant = false;
   }
 }
 
@@ -602,6 +610,10 @@ function renderGallery() {
       if (!isReadonly) {
         wrap.draggable = true;
         wrap.addEventListener('dragstart', (e) => {
+          if (e.target && e.target.closest && e.target.closest('.variant-tools')) {
+            e.preventDefault();
+            return;
+          }
           closeMovePopover();
           state.draggingVariant = { packId: pack.id, variantId: v.id, name: v.name };
           wrap.classList.add('is-dragging');
@@ -637,6 +649,7 @@ function renderGallery() {
         tools.className = 'variant-tools';
         const mBtn = document.createElement('button');
         mBtn.type = 'button';
+        mBtn.draggable = false;
         mBtn.className = 'mini-act';
         mBtn.title = '移动到其他分组';
         mBtn.textContent = '⇄';
@@ -646,6 +659,7 @@ function renderGallery() {
         };
         const rBtn = document.createElement('button');
         rBtn.type = 'button';
+        rBtn.draggable = false;
         rBtn.className = 'mini-act';
         rBtn.title = '改名';
         rBtn.textContent = '✎';
@@ -661,6 +675,7 @@ function renderGallery() {
         };
         const dBtn = document.createElement('button');
         dBtn.type = 'button';
+        dBtn.draggable = false;
         dBtn.className = 'mini-act is-danger';
         const canDelete = totalVariants > 1;
         dBtn.disabled = !canDelete;
@@ -1538,8 +1553,10 @@ function refreshBenchSelector() {
       sel.appendChild(opt);
     }
   }
+  const preferredKey = (state.benchPackId && state.benchVariantId) ? `${state.benchPackId}::${state.benchVariantId}` : '';
   const curKey = `${state.settings.packId}::${state.settings.variantId}`;
-  if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  if (preferredKey && [...sel.options].some((o) => o.value === preferredKey)) sel.value = preferredKey;
+  else if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
   else if ([...sel.options].some((o) => o.value === curKey)) sel.value = curKey;
   loadBenchVariant();
 }
@@ -2302,9 +2319,17 @@ function bindEvents() {
     }
     patchSettings(patch);
   };
-  $('chk-sub-name').onchange = (e) => patchSettings({ showSubagentName: e.target.checked });
-  $('chk-sub-progress').onchange = (e) => patchSettings({ showSubagentProgress: e.target.checked });
-  $('chk-sub-bar').onchange = (e) => patchSettings({ showSubagentBar: e.target.checked });
+  const patchSubField = (field, checked) => {
+    const nextName = field === 'showSubagentName' ? checked : $('chk-sub-name').checked;
+    const nextProgress = field === 'showSubagentProgress' ? checked : $('chk-sub-progress').checked;
+    const nextBar = field === 'showSubagentBar' ? checked : $('chk-sub-bar').checked;
+    const patch = { [field]: checked };
+    if (!nextName && !nextProgress && !nextBar) patch.showSubagentHud = false;
+    patchSettings(patch);
+  };
+  $('chk-sub-name').onchange = (e) => patchSubField('showSubagentName', e.target.checked);
+  $('chk-sub-progress').onchange = (e) => patchSubField('showSubagentProgress', e.target.checked);
+  $('chk-sub-bar').onchange = (e) => patchSubField('showSubagentBar', e.target.checked);
   $('chk-click-lock').onchange = (e) => patchSettings({ clickThroughLocked: e.target.checked });
   $('chk-safety-gate').onchange = (e) => patchSettings({ safetyGateEnabled: e.target.checked });
   $('chk-tray-hidden').onchange = (e) => patchSettings({ trayHidden: e.target.checked });
@@ -2318,7 +2343,10 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeMovePopover();
   });
-  window.addEventListener('scroll', closeMovePopover, true);
+  window.addEventListener('scroll', (e) => {
+    if (state.movePopoverEl && state.movePopoverEl.contains(e.target)) return;
+    closeMovePopover();
+  }, true);
 }
 
 initAppearance();

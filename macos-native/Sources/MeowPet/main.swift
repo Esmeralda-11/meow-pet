@@ -420,15 +420,24 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
         _ = try? applySettingsPatch(p)
     }
     @objc private func menuToggleSubName() {
-        var p = PetSettingsPatch(); p.showSubagentName = !settings.showSubagentName
+        var p = PetSettingsPatch()
+        let next = !settings.showSubagentName
+        p.showSubagentName = next
+        if !next && !settings.showSubagentProgress && !settings.showSubagentBar { p.showSubagentHud = false }
         _ = try? applySettingsPatch(p)
     }
     @objc private func menuToggleSubProgress() {
-        var p = PetSettingsPatch(); p.showSubagentProgress = !settings.showSubagentProgress
+        var p = PetSettingsPatch()
+        let next = !settings.showSubagentProgress
+        p.showSubagentProgress = next
+        if !settings.showSubagentName && !next && !settings.showSubagentBar { p.showSubagentHud = false }
         _ = try? applySettingsPatch(p)
     }
     @objc private func menuToggleSubBar() {
-        var p = PetSettingsPatch(); p.showSubagentBar = !settings.showSubagentBar
+        var p = PetSettingsPatch()
+        let next = !settings.showSubagentBar
+        p.showSubagentBar = next
+        if !settings.showSubagentName && !settings.showSubagentProgress && !next { p.showSubagentHud = false }
         _ = try? applySettingsPatch(p)
     }
     @objc private func menuShowAllHud() {
@@ -436,11 +445,13 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
         p.showSpeechBubble = true; p.showStatusPill = true; p.showTelemetryBar = true; p.showSubagentHud = true
         p.showSubagentName = true; p.showSubagentProgress = true; p.showSubagentBar = true
         _ = try? applySettingsPatch(p)
+        stageWindow?.clearSubagentHudOverrides()
     }
     @objc private func menuHideAllHud() {
         var p = PetSettingsPatch()
         p.showSpeechBubble = false; p.showStatusPill = false; p.showTelemetryBar = false; p.showSubagentHud = false
         _ = try? applySettingsPatch(p)
+        stageWindow?.clearSubagentHudOverrides()
     }
     @objc private func menuToggleSound() {
         var p = PetSettingsPatch(); p.soundOn = !settings.soundOn
@@ -688,7 +699,6 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
     func notifyPackMoved(fromPackId: String, fromVariantId: String, toPackId: String, toVariantId: String) {
         atlasCache.removeAll()
         avatarCache.removeAll()
-        _ = packStore.reloadPacks()
         if settings.packId == fromPackId && settings.variantId == fromVariantId {
             settings.packId = toPackId
             settings.variantId = toVariantId

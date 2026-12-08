@@ -97,6 +97,11 @@ public final class PackStore {
     @discardableResult
     public func reloadPacks() -> [PetPack] {
         lock.lock(); defer { lock.unlock() }
+        return reloadPacksUnlocked()
+    }
+
+    @discardableResult
+    private func reloadPacksUnlocked() -> [PetPack] {
         ensureInitialDaheiSeeded(force: false)
         var loaded = scanLocalPacksUnlocked()
         if loaded.isEmpty {
@@ -278,8 +283,18 @@ public final class PackStore {
 
     @discardableResult
     public func moveVariant(_ req: PackManageRequest) throws -> (fromPackId: String, fromVariantId: String, toPackId: String, toVariantId: String) {
-        let dstId = Self.isValidIdentifier(req.targetPackId ?? "") ? req.targetPackId! : Self.makeSafeSlug(req.targetPackName, fallback: "group")
-        guard let vid = req.variantId, Self.isValidIdentifier(req.packId), Self.isValidIdentifier(dstId) else { throw Self.err("角色或目标分组标识无效") }
+        lock.lock(); defer { lock.unlock() }
+        let rawTargetId = (req.targetPackId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let dstId: String
+        if !rawTargetId.isEmpty {
+            guard Self.isValidIdentifier(rawTargetId) else { throw Self.err("目标分组标识无效") }
+            dstId = rawTargetId
+        } else {
+            dstId = Self.makeSafeSlug(req.targetPackName, fallback: "group")
+        }
+        guard let vid = req.variantId, Self.isValidIdentifier(vid), Self.isValidIdentifier(req.packId), Self.isValidIdentifier(dstId) else {
+            throw Self.err("角色或目标分组标识无效")
+        }
         if req.packId == dstId { return (req.packId, vid, dstId, vid) }
         let srcDir = packsDir.appendingPathComponent(req.packId), dstDir = packsDir.appendingPathComponent(dstId)
         let srcJSON = srcDir.appendingPathComponent("pack.json"), dstJSON = dstDir.appendingPathComponent("pack.json")
@@ -290,66 +305,96 @@ public final class PackStore {
         var dstPack = (try? Data(contentsOf: dstJSON)).flatMap { try? JSONDecoder().decode(PetPack.self, from: $0) }
             ?? PetPack(id: dstId, name: title.isEmpty ? dstId : title, slotLabel: title.isEmpty ? dstId : title, type: "sprite", isTemplate: false, defaultVariant: vid, variants: [])
 
-        // 目标分组若已存在同名标识，自动派生不冲突的新标识，避免覆盖目标分组既有猫咪
+        // 目标分组若已存在同名标识，自动派生不超过 64 字符的新标识，避免覆盖目标既有猫咪或超长锁死
         let existingIds = Set(dstPack.variants.map(\.id))
         var nextVarId = vid
         if existingIds.contains(nextVarId) {
             var n = 2
-            while existingIds.contains("\(vid)-\(n)") { n += 1 }
-            nextVarId = "\(vid)-\(n)"
+            while true {
+                let suffix = "-\(n)"
+                let prefixMax = max(1, 64 - suffix.count)
+                let cand = "\(String(vid.prefix(prefixMax)))\(suffix)"
+                if !existingIds.contains(cand) && Self.isValidIdentifier(cand) {
+                    nextVarId = cand
+                    break
+                }
+                n += 1
+            }
         }
 
         var moving = srcPack.variants.remove(at: idx)
         let origAssetRel = moving.asset
         let origThumbRel = moving.thumb
-        let assetFileName = URL(fileURLWithPath: origAssetRel).lastPathComponent
-        let normAssetRel = "\(nextVarId)/\(assetFileName.isEmpty ? "spritesheet.webp" : assetFileName)"
+        let assetFileName = URL(fileURLWithPath: origAssetRel.replacingOccurrences(of: "\\", with: "/")).lastPathComponent
+        let safeAssetBase = (assetFileName.isEmpty || assetFileName == "." || assetFileName == "..") ? "spritesheet.webp" : assetFileName
+        let normAssetRel = "\(nextVarId)/\(safeAssetBase)"
         var normThumbRel: String? = nil
 
-        if let s = Self.resolveSafeChild(baseDir: srcDir, relativePath: origAssetRel),
-           let t = Self.resolveSafeChild(baseDir: dstDir, relativePath: normAssetRel),
-           fm.fileExists(atPath: s.path) {
-            try fm.createDirectory(at: t.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: t.path) { try fm.removeItem(at: t) }
-            try fm.moveItem(at: s, to: t)
-            let oldParent = s.deletingLastPathComponent().standardizedFileURL
-            if oldParent.path != srcDir.standardizedFileURL.path && oldParent.path.hasPrefix(srcDir.standardizedFileURL.path + "/") {
-                if let rem = try? fm.contentsOfDirectory(atPath: oldParent.path), rem.isEmpty {
-                    try? fm.removeItem(at: oldParent)
-                }
-            }
-        }
-        if let thumbRel = origThumbRel, !thumbRel.isEmpty {
-            let ext = URL(fileURLWithPath: thumbRel).pathExtension
-            let candidate = "thumbs/\(nextVarId).\(ext.isEmpty ? "png" : ext)"
-            if let s = Self.resolveSafeChild(baseDir: srcDir, relativePath: thumbRel),
-               let t = Self.resolveSafeChild(baseDir: dstDir, relativePath: candidate),
+        // 两阶段落盘：先复制资产到目标目录并记录回滚点，两份 pack.json 原子写完后再清理源文件
+        var copiedDstURLs: [URL] = []
+        var srcAssetToDelete: URL? = nil
+        var srcThumbToDelete: URL? = nil
+        do {
+            if let s = Self.resolveSafeChild(baseDir: srcDir, relativePath: origAssetRel),
+               let t = Self.resolveSafeChild(baseDir: dstDir, relativePath: normAssetRel),
                fm.fileExists(atPath: s.path) {
                 try fm.createDirectory(at: t.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if fm.fileExists(atPath: t.path) { try fm.removeItem(at: t) }
-                try fm.moveItem(at: s, to: t)
-                normThumbRel = candidate
+                try fm.copyItem(at: s, to: t)
+                copiedDstURLs.append(t)
+                srcAssetToDelete = s
             }
+            if let thumbRel = origThumbRel, !thumbRel.isEmpty,
+               let s = Self.resolveSafeChild(baseDir: srcDir, relativePath: thumbRel),
+               fm.fileExists(atPath: s.path) {
+                let ext = URL(fileURLWithPath: thumbRel.replacingOccurrences(of: "\\", with: "/")).pathExtension
+                let candidate = "thumbs/\(nextVarId).\(ext.isEmpty ? "png" : ext)"
+                if let t = Self.resolveSafeChild(baseDir: dstDir, relativePath: candidate) {
+                    try fm.createDirectory(at: t.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if fm.fileExists(atPath: t.path) { try fm.removeItem(at: t) }
+                    try fm.copyItem(at: s, to: t)
+                    copiedDstURLs.append(t)
+                    srcThumbToDelete = s
+                    normThumbRel = candidate
+                }
+            }
+
+            moving.id = nextVarId
+            moving.asset = normAssetRel
+            moving.thumb = normThumbRel // 仅当源缩略图真实复制成功时写入，避免撞名复用目标旧缩略图
+
+            dstPack.variants.append(moving)
+            if dstPack.defaultVariant.isEmpty || !dstPack.variants.contains(where: { $0.id == dstPack.defaultVariant }) {
+                dstPack.defaultVariant = dstPack.variants[0].id
+            }
+            try atomicWriteJSON(dstPack.strippedForDisk(), to: dstJSON)
+            if !srcPack.variants.isEmpty {
+                if !srcPack.variants.contains(where: { $0.id == srcPack.defaultVariant }) {
+                    srcPack.defaultVariant = srcPack.variants[0].id
+                }
+                try atomicWriteJSON(srcPack.strippedForDisk(), to: srcJSON)
+            }
+        } catch {
+            for u in copiedDstURLs { try? fm.removeItem(at: u) }
+            throw error
         }
 
-        moving.id = nextVarId
-        moving.asset = normAssetRel
-        if let nt = normThumbRel { moving.thumb = nt }
-
-        dstPack.variants.append(moving)
-        if dstPack.defaultVariant.isEmpty || !dstPack.variants.contains(where: { $0.id == dstPack.defaultVariant }) {
-            dstPack.defaultVariant = dstPack.variants[0].id
-        }
-        try atomicWriteJSON(dstPack.strippedForDisk(), to: dstJSON)
+        // 清单均已安全落盘，再清理源目录旧文件或移空的源分组
         if srcPack.variants.isEmpty {
             try? fm.removeItem(at: srcDir)
         } else {
-            if !srcPack.variants.contains(where: { $0.id == srcPack.defaultVariant }) {
-                srcPack.defaultVariant = srcPack.variants[0].id
+            if let s = srcAssetToDelete {
+                try? fm.removeItem(at: s)
+                let oldParent = s.deletingLastPathComponent().standardizedFileURL
+                if oldParent.path != srcDir.standardizedFileURL.path && oldParent.path.hasPrefix(srcDir.standardizedFileURL.path + "/") {
+                    if let rem = try? fm.contentsOfDirectory(atPath: oldParent.path), rem.isEmpty {
+                        try? fm.removeItem(at: oldParent)
+                    }
+                }
             }
-            try atomicWriteJSON(srcPack.strippedForDisk(), to: srcJSON)
+            if let st = srcThumbToDelete { try? fm.removeItem(at: st) }
         }
-        reloadPacks()
+        reloadPacksUnlocked()
         return (req.packId, vid, dstId, nextVarId)
     }
 

@@ -873,8 +873,18 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/workshop/pack/move') {
       const body = await readJsonBody(req);
-      if (!isValidId(body.packId)) return sendJson(res, 400, { ok: false, error: '源分组标识无效' });
-      const targetPackId = isValidId(body.targetPackId) ? body.targetPackId : makeSlug(body.targetPackName, 'group');
+      if (!isValidId(body.packId) || !isValidId(body.variantId)) {
+        return sendJson(res, 400, { ok: false, error: '源分组或角色标识无效' });
+      }
+      const rawTargetId = typeof body.targetPackId === 'string' ? body.targetPackId.trim() : '';
+      let targetPackId = '';
+      if (rawTargetId) {
+        if (!isValidId(rawTargetId)) return sendJson(res, 400, { ok: false, error: '目标分组标识无效' });
+        targetPackId = rawTargetId;
+      } else {
+        targetPackId = makeSlug(body.targetPackName, 'group');
+      }
+      if (!isValidId(targetPackId)) return sendJson(res, 400, { ok: false, error: '目标分组标识无效' });
       if (body.packId === targetPackId) {
         return sendJson(res, 200, { ok: true, packs, moved: { fromPackId: body.packId, fromVariantId: body.variantId, toPackId: targetPackId, toVariantId: body.variantId } });
       }
@@ -884,7 +894,7 @@ const server = http.createServer(async (req, res) => {
       const srcDoc = JSON.parse(fs.readFileSync(srcJson, 'utf8'));
       const v = (srcDoc.variants || []).find((x) => x.id === body.variantId);
       if (!v) return sendJson(res, 404, { ok: false, error: '源猫咪不存在' });
-      const dstDir = path.join(PACKS_DIR, targetPackId);
+      const dstDir = path.resolve(PACKS_DIR, targetPackId);
       const dstJson = path.join(dstDir, 'pack.json');
       const title = String(body.targetPackName || '').trim() || targetPackId;
       const dstDoc = fs.existsSync(dstJson)
@@ -895,50 +905,87 @@ const server = http.createServer(async (req, res) => {
       let nextVarId = v.id;
       if (existingIds.has(nextVarId)) {
         let n = 2;
-        while (existingIds.has(`${v.id}-${n}`)) n++;
-        nextVarId = `${v.id}-${n}`;
-      }
-
-      const assetBase = path.posix.basename(v.asset || 'spritesheet.webp') || 'spritesheet.webp';
-      const normAssetRel = `${nextVarId}/${assetBase}`;
-      fs.mkdirSync(path.join(dstDir, nextVarId), { recursive: true });
-      fs.mkdirSync(path.join(dstDir, 'thumbs'), { recursive: true });
-
-      const srcAsset = resolveSafeChild(srcDir, v.asset);
-      if (srcAsset && fs.existsSync(srcAsset)) {
-        const dstAsset = path.join(dstDir, normAssetRel);
-        fs.copyFileSync(srcAsset, dstAsset);
-        fs.rmSync(srcAsset, { force: true });
-        const srcAssetParent = path.dirname(srcAsset);
-        if (srcAssetParent !== srcDir && srcAssetParent.startsWith(srcDir + path.sep)) {
-          try { if (fs.readdirSync(srcAssetParent).length === 0) fs.rmdirSync(srcAssetParent); } catch {}
+        while (true) {
+          const suffix = `-${n}`;
+          const cand = `${v.id.slice(0, Math.max(1, 64 - suffix.length))}${suffix}`;
+          if (!existingIds.has(cand) && isValidId(cand)) {
+            nextVarId = cand;
+            break;
+          }
+          n++;
         }
       }
 
-      let normThumbRel = v.thumb;
-      const srcThumb = v.thumb ? resolveSafeChild(srcDir, v.thumb) : null;
-      if (srcThumb && fs.existsSync(srcThumb)) {
-        const ext = path.extname(v.thumb) || '.png';
-        normThumbRel = `thumbs/${nextVarId}${ext}`;
-        fs.copyFileSync(srcThumb, path.join(dstDir, normThumbRel));
-        fs.rmSync(srcThumb, { force: true });
+      const rawBase = path.posix.basename(String(v.asset || 'spritesheet.webp').replace(/\\/g, '/'));
+      const assetBase = (!rawBase || rawBase === '.' || rawBase === '..') ? 'spritesheet.webp' : rawBase;
+      const normAssetRel = `${nextVarId}/${assetBase}`;
+      const dstAsset = path.resolve(dstDir, nextVarId, assetBase);
+      if (!dstAsset.startsWith(dstDir + path.sep)) {
+        return sendJson(res, 400, { ok: false, error: '目标精灵图路径越界' });
       }
 
-      const movedVariant = { ...v, id: nextVarId, asset: normAssetRel, ...(normThumbRel ? { thumb: normThumbRel } : {}) };
-      dstDoc.variants = [...(dstDoc.variants || []), movedVariant];
-      if (!dstDoc.defaultVariant || !dstDoc.variants.some((x) => x.id === dstDoc.defaultVariant)) {
-        dstDoc.defaultVariant = dstDoc.variants[0].id;
-      }
-      atomicWriteJson(dstJson, stripPackUrls(dstDoc));
+      // 两阶段落盘：先复制资产并记录回滚列表，两份清单写完后再清理源文件
+      const copiedDst = [];
+      let srcAssetToRemove = null;
+      let srcThumbToRemove = null;
+      let normThumbRel = null;
+      try {
+        const srcAsset = resolveSafeChild(srcDir, v.asset);
+        if (srcAsset && fs.existsSync(srcAsset)) {
+          fs.mkdirSync(path.dirname(dstAsset), { recursive: true });
+          fs.copyFileSync(srcAsset, dstAsset);
+          copiedDst.push(dstAsset);
+          srcAssetToRemove = srcAsset;
+        }
 
-      srcDoc.variants = srcDoc.variants.filter((x) => x.id !== v.id);
+        const srcThumb = v.thumb ? resolveSafeChild(srcDir, v.thumb) : null;
+        if (srcThumb && fs.existsSync(srcThumb)) {
+          const ext = path.posix.extname(String(v.thumb).replace(/\\/g, '/')) || '.png';
+          const thumbName = `${nextVarId}${ext}`;
+          const dstThumb = path.resolve(dstDir, 'thumbs', thumbName);
+          if (!dstThumb.startsWith(dstDir + path.sep)) {
+            throw Object.assign(new Error('目标缩略图路径越界'), { statusCode: 400 });
+          }
+          fs.mkdirSync(path.dirname(dstThumb), { recursive: true });
+          fs.copyFileSync(srcThumb, dstThumb);
+          copiedDst.push(dstThumb);
+          srcThumbToRemove = srcThumb;
+          normThumbRel = `thumbs/${thumbName}`;
+        }
+
+        const movedVariant = { ...v, id: nextVarId, asset: normAssetRel };
+        if (normThumbRel) movedVariant.thumb = normThumbRel;
+        else delete movedVariant.thumb;
+
+        dstDoc.variants = [...(dstDoc.variants || []), movedVariant];
+        if (!dstDoc.defaultVariant || !dstDoc.variants.some((x) => x.id === dstDoc.defaultVariant)) {
+          dstDoc.defaultVariant = dstDoc.variants[0].id;
+        }
+        atomicWriteJson(dstJson, stripPackUrls(dstDoc));
+
+        srcDoc.variants = srcDoc.variants.filter((x) => x.id !== v.id);
+        if (srcDoc.variants.length > 0) {
+          if (!srcDoc.variants.some((x) => x.id === srcDoc.defaultVariant)) {
+            srcDoc.defaultVariant = srcDoc.variants[0].id;
+          }
+          atomicWriteJson(srcJson, stripPackUrls(srcDoc));
+        }
+      } catch (moveErr) {
+        for (const f of copiedDst) { try { fs.rmSync(f, { force: true }); } catch {} }
+        throw moveErr;
+      }
+
       if (srcDoc.variants.length === 0) {
         fs.rmSync(srcDir, { recursive: true, force: true });
       } else {
-        if (!srcDoc.variants.some((x) => x.id === srcDoc.defaultVariant)) {
-          srcDoc.defaultVariant = srcDoc.variants[0].id;
+        if (srcAssetToRemove) {
+          fs.rmSync(srcAssetToRemove, { force: true });
+          const srcAssetParent = path.dirname(srcAssetToRemove);
+          if (srcAssetParent !== srcDir && srcAssetParent.startsWith(srcDir + path.sep)) {
+            try { if (fs.readdirSync(srcAssetParent).length === 0) fs.rmdirSync(srcAssetParent); } catch {}
+          }
         }
-        atomicWriteJson(srcJson, stripPackUrls(srcDoc));
+        if (srcThumbToRemove) fs.rmSync(srcThumbToRemove, { force: true });
       }
 
       if (settings.packId === body.packId && settings.variantId === v.id) {

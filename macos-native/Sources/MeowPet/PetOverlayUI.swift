@@ -999,14 +999,26 @@ public final class PetStageWindow: NSObject {
         if !settings.petHidden { wakeLoopNow() }
     }
 
+    public func clearSubagentHudOverrides() {
+        for node in subNodes.values {
+            node.localHudOverride = nil
+            refreshSubagentHud(node)
+        }
+        if !settings.petHidden {
+            renderNow()
+            wakeLoopNow()
+        }
+    }
+
     private func refreshSubagentHud(_ node: PetActorNode) {
         guard let hud = node.subHudView, let item = node.subItem else { return }
         let wantShow = node.localHudOverride ?? settings.showSubagentHud
         var showName = settings.showSubagentName
         var showProgress = settings.showSubagentProgress
         var showBar = settings.showSubagentBar
-        // 单只强制展示时若全局子项全关，保底显示完整信息避免点击无反馈
-        if node.localHudOverride == true && !showName && !showProgress && !showBar {
+        // 单只强制展示时若当前启用项实际无内容（含仅开进度条但无百分比），保底展示完整信息避免点击无反馈
+        let willHaveContent = showName || showProgress || (showBar && item.progressPercent != nil)
+        if node.localHudOverride == true && !willHaveContent {
             showName = true; showProgress = true; showBar = true
         }
         hud.configure(item: item, accent: node.accentColor, showName: showName, showProgress: showProgress, showBar: showBar)
@@ -1029,7 +1041,7 @@ public final class PetStageWindow: NSObject {
     }
 
     @objc private func menuToggleSingleSubagentHud(_ sender: NSMenuItem) {
-        guard let sid = sender.representedObject as? String, let node = subNodes[sid] else { return }
+        guard let sid = sender.representedObject as? String, let node = subNodes[sid], !node.isExiting else { return }
         let currentlyVisible = !(node.subHudView?.isHidden ?? true)
         node.localHudOverride = !currentlyVisible
         refreshSubagentHud(node)
