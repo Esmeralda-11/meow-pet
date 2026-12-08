@@ -47,6 +47,6 @@ const readme = [
   ''
 ].join('\r\n');
 
-// 写入带 UTF-8 BOM 的文本，确保 Windows 记事本打开中文零乱码
-fs.writeFileSync(path.join(outDir, '使用说明.txt'), '\uFEFF' + readme, 'utf8');
+// 写入带 UTF-8 BOM 的中文说明（ASCII 文件名确保任意解压工具零乱码）
+fs.writeFileSync(path.join(outDir, 'README-CN.txt'), '\uFEFF' + readme, 'utf8');
 console.log(`[stage-windows-package] 已生成绿色发布目录: ${outDir}`);

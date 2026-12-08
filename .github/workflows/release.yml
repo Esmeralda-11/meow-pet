@@ -128,7 +128,15 @@ jobs:
         run: |
           node scripts/stage-windows-package.mjs dist/windows/MeowPet.exe dist/windows-pkg/MeowPet
           Compress-Archive -Path "dist\windows-pkg\MeowPet" -DestinationPath "dist\windows\MeowPet-Windows-x64.zip" -Force
-          Get-Item "dist\windows\MeowPet-Windows-x64.zip" | Select-Object Name, Length
+          $zip = Get-Item "dist\windows\MeowPet-Windows-x64.zip"
+          if ($zip.Length -lt 2000000) { throw "Windows 压缩包体积异常偏小: $($zip.Length)" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $arc = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          $names = $arc.Entries | ForEach-Object { $_.FullName }
+          $arc.Dispose()
+          if (-not ($names -contains "MeowPet/MeowPet.exe")) { throw "压缩包缺少 MeowPet/MeowPet.exe" }
+          if (-not ($names -contains "MeowPet/README-CN.txt")) { throw "压缩包缺少 MeowPet/README-CN.txt" }
+          $zip | Select-Object Name, Length
 
       - name: 上传 Windows 成品下载包
         uses: actions/upload-artifact@v4

@@ -4,10 +4,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-OUT_DIR="${1:-${REPO_ROOT}/dist/macos}"
+RAW_OUT_DIR="${1:-${REPO_ROOT}/dist/macos}"
 ARCH_MODE="${MEOW_MAC_ARCH:-universal}" # universal | arm64 | x86_64
 
-mkdir -p "${OUT_DIR}"
+mkdir -p "${RAW_OUT_DIR}"
+OUT_DIR="$(cd "${RAW_OUT_DIR}" && pwd)"
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "${STAGE_DIR}"' EXIT
 
@@ -79,8 +80,11 @@ chmod 755 "${RES_DIR}/tools/photo-synthesizer.py" "${RES_DIR}/tools/cartoon_pipe
 # 4. 本地 Ad-hoc 签名确保 Apple Silicon 校验通过
 codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
 
-# 5. 随包使用说明
-cat > "${STAGE_DIR}/使用说明.txt" <<'README'
+# 5. 随包中文说明（ASCII 文件名确保跨平台解压零乱码）
+PKG_ROOT="${STAGE_DIR}/pkg"
+mkdir -p "${PKG_ROOT}"
+mv "${APP_DIR}" "${PKG_ROOT}/MeowPet.app"
+cat > "${PKG_ROOT}/README-CN.txt" <<'README'
 MeowPet (macOS 通用原生版 · 支持 Apple Silicon 与 Intel Mac)
 
 【如何使用】
@@ -95,9 +99,19 @@ README
 
 ZIP_NAME="MeowPet-macOS-${ARCH_MODE}.zip"
 rm -rf "${OUT_DIR}/MeowPet.app" "${OUT_DIR}/${ZIP_NAME}"
-cp -R "${APP_DIR}" "${OUT_DIR}/MeowPet.app"
-(cd "${STAGE_DIR}" && ditto -c -k --sequesterRsrc --keepParent "MeowPet.app" "${OUT_DIR}/${ZIP_NAME}")
-zip -j -q "${OUT_DIR}/${ZIP_NAME}" "${STAGE_DIR}/使用说明.txt"
+cp -R "${PKG_ROOT}/MeowPet.app" "${OUT_DIR}/MeowPet.app"
+ditto -c -k --sequesterRsrc "${PKG_ROOT}" "${OUT_DIR}/${ZIP_NAME}"
+
+# 6. 自检压缩包必须真正包含可执行文件与内置大黑资源（防止空包）
+ZIP_SIZE="$(stat -f%z "${OUT_DIR}/${ZIP_NAME}")"
+if [ "${ZIP_SIZE}" -lt 1000000 ]; then
+  echo "[MeowPet] 错误：压缩包体积异常偏小 (${ZIP_SIZE} bytes)" >&2
+  exit 1
+fi
+ZIP_LIST="$(unzip -l "${OUT_DIR}/${ZIP_NAME}")"
+grep -q "MeowPet.app/Contents/MacOS/MeowPet" <<< "${ZIP_LIST}"
+grep -q "MeowPet.app/Contents/Resources/templates/dahei/spritesheet.webp" <<< "${ZIP_LIST}"
+grep -q "README-CN.txt" <<< "${ZIP_LIST}"
 
 echo "[MeowPet] 打包完成："
 file "${OUT_DIR}/MeowPet.app/Contents/MacOS/MeowPet"
