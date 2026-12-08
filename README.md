@@ -1,19 +1,29 @@
 # MeowPet（喵宠）
 
-纯净、独立、MIT 开源的极轻自定义桌面猫宠。macOS 采用纯原生 Swift 6 渲染（单二进制实测 **`1.61 MB`**，冷启动 **`178 ms`**，常驻内存约 **`57 MB`**，隐藏态处理器占用实测 **`0.00%`**），彻底告别 Electron 浏览器套壳常驻负担。
+纯净、独立、MIT 开源的极轻自定义桌面猫宠。macOS 采用纯原生 Swift 6 渲染（单二进制实测 **`1.61 MB`**，冷启动 **`178 ms`**，常驻内存约 **`57 MB`**，隐藏态处理器占用实测 **`0.00%`**），Windows 采用纯原生 Win32 透明置顶与托盘架构（零 Node.js、零 Electron 浏览器套壳，单文件开箱即用）。
 
 出厂预置初始纪念猫 **「大黑」**，你可以直接用你手头的 AI 客户端（**Antigravity / WorkBuddy / Qoder / Codex / 豆包** 或任意画图工具）把自家猫照片做成卡通或任意自定义风格的桌面猫宠；有了自己的猫咪后，初始「大黑」也可自由改名、加猫、改帧或移除（全站至少保留 1 只猫，且随时可一键恢复大黑）。
 
-## 小白一句话安装（直接复制发给你的 AI 助手）
+## 方式一：直接下载双击运行（推荐给朋友 · 零命令行 / 零环境依赖）
+
+前往本仓库 **Releases** 页面下载对应系统的成品压缩包，解压即可直接使用：
+
+- **macOS（Apple Silicon + Intel 通用版）**：下载 `MeowPet-macOS-universal.zip`，解压后将 `MeowPet.app` 拖入「应用程序」文件夹双击运行（无需 Xcode / Node.js）。首次打开如遇“未验证开发者”提示，按住 `Control` 键点击应用选择「打开」或在「系统设置 → 隐私与安全性」点击「仍要打开」。
+- **Windows 10 / 11（64 位纯原生绿色版）**：下载 `MeowPet-Windows-x64.zip`，解压后直接双击 `MeowPet.exe` 即可召唤透明置顶桌面猫咪与右下角托盘菜单（零 Node.js、零 Electron）。首次打开如遇 SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+
+## 方式二：给 AI 客户端一句话安装（自动接入侧栏、钩子与 MCP 工具）
+
+如果你希望桌宠自动联动 Antigravity / Codex / Qoder / WorkBuddy 的思考状态、子代理分身与高危命令确认，直接把下面这句话发给你的 AI 助手：
 
 ```text
-请帮我在电脑上安装并启动 MeowPet（喵宠）：先将 https://github.com/Esmeralda-11/meow-pet 克隆到本地目录，进入目录运行 node cli/install.mjs --client auto 完成当前客户端薄配置与初始猫「大黑」准备；若在 macOS 且已生成 ~/.meow-pet/bin/meow-pet 则后台启动 ~/.meow-pet/bin/meow-pet run（Windows 则运行 powershell -ExecutionPolicy Bypass -File windows/launch.ps1），最后调用 meow_pet_notify 让桌面上的猫猫跟我打个招呼！
+请帮我在电脑上安装并启动 MeowPet（喵宠）：先将 https://github.com/Esmeralda-11/meow-pet 克隆到本地目录，进入目录运行 node cli/install.mjs --client auto 完成当前客户端薄配置与初始猫「大黑」准备；若在 macOS 且已生成 ~/.meow-pet/bin/meow-pet 则后台启动 ~/.meow-pet/bin/meow-pet run（Windows 可直接下载 Release 中的 MeowPet.exe 或运行 powershell -ExecutionPolicy Bypass -File windows/launch.ps1），最后调用 meow_pet_notify 让桌面上的猫猫跟我打个招呼！
 ```
 
-命令行快速安装：
+命令行快速安装与打包：
 
 - **macOS 一键编译安装**：`bash scripts/install.sh`（自动生成纯英文桌面应用 `~/Applications/MeowPet.app`，退出后可在 Spotlight 搜索 `MeowPet` 直接重开，与 Antigravity 侧栏共享同一核心引擎；检测到 Magpie 统一管家时自动不向其他客户端散装文件）。
-- **Windows 一键安装**：`powershell -ExecutionPolicy Bypass -File scripts\install.ps1`。
+- **macOS 生成通用分发包**：`bash scripts/package-macos.sh`（输出含 `arm64 + x86_64` 的 `dist/MeowPet-macOS-universal.zip`）。
+- **Windows 一键安装（源码/CLI 模式）**：`powershell -ExecutionPolicy Bypass -File scripts\install.ps1`。
 - **纯独立桌面模式（不装任何 AI 插件）**：`node cli/install.mjs --client standalone`。
 
 ## 核心亮点

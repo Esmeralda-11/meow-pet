@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# 构建完全自包含的 macOS MeowPet.app（支持 M 系列 + Intel 通用二进制，朋友下载解压双击即用）
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+OUT_DIR="${1:-${REPO_ROOT}/dist/macos}"
+ARCH_MODE="${MEOW_MAC_ARCH:-universal}" # universal | arm64 | x86_64
+
+mkdir -p "${OUT_DIR}"
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "${STAGE_DIR}"' EXIT
+
+APP_DIR="${STAGE_DIR}/MeowPet.app"
+CONTENTS="${APP_DIR}/Contents"
+MACOS_DIR="${CONTENTS}/MacOS"
+RES_DIR="${CONTENTS}/Resources"
+mkdir -p "${MACOS_DIR}" "${RES_DIR}/templates/dahei/thumbs" "${RES_DIR}/workshop" "${RES_DIR}/tools"
+
+echo "[MeowPet] 编译 macOS 原生引擎 (${ARCH_MODE})..."
+pushd "${REPO_ROOT}/macos-native" >/dev/null
+if [ "${ARCH_MODE}" = "universal" ]; then
+  swift build -c release --arch arm64 --arch x86_64
+  BIN_DIR="$(swift build --show-bin-path -c release --arch arm64 --arch x86_64)"
+  cp "${BIN_DIR}/meow-pet" "${MACOS_DIR}/MeowPet"
+else
+  swift build -c release --arch "${ARCH_MODE}"
+  BIN_DIR="$(swift build --show-bin-path -c release --arch "${ARCH_MODE}")"
+  cp "${BIN_DIR}/meow-pet" "${MACOS_DIR}/MeowPet"
+fi
+popd >/dev/null
+chmod 755 "${MACOS_DIR}/MeowPet"
+
+# 1. Info.plist（纯英文 MeowPet + 托盘驻留模式）
+cat > "${CONTENTS}/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>MeowPet</string>
+  <key>CFBundleExecutable</key><string>MeowPet</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleIdentifier</key><string>com.meowpet.desktop</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>MeowPet</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+
+# 2. 生成高清 macOS AppIcon.icns
+ICON_SRC="${REPO_ROOT}/assets/brand/app-icon.png"
+if [ ! -f "${ICON_SRC}" ]; then ICON_SRC="${REPO_ROOT}/adapters/antigravity/assets/logo.png"; fi
+ICONSET="${STAGE_DIR}/AppIcon.iconset"
+mkdir -p "${ICONSET}"
+for pair in "16:icon_16x16.png" "32:icon_16x16@2x.png" "32:icon_32x32.png" "64:icon_32x32@2x.png" \
+            "128:icon_128x128.png" "256:icon_128x128@2x.png" "256:icon_256x256.png" \
+            "512:icon_256x256@2x.png" "512:icon_512x512.png" "1024:icon_512x512@2x.png"; do
+  sz="${pair%%:*}"
+  name="${pair#*:}"
+  sips -z "${sz}" "${sz}" "${ICON_SRC}" --out "${ICONSET}/${name}" >/dev/null
+done
+iconutil -c icns "${ICONSET}" -o "${RES_DIR}/AppIcon.icns"
+
+# 3. 打包内置初始模板「大黑」、浏览器工坊前端与可选照片工具
+cp "${REPO_ROOT}/assets/templates/dahei/pack.json" "${RES_DIR}/templates/dahei/pack.json"
+cp "${REPO_ROOT}/assets/templates/dahei/spritesheet.webp" "${RES_DIR}/templates/dahei/spritesheet.webp"
+cp "${REPO_ROOT}/assets/templates/dahei/thumbs/dahei.png" "${RES_DIR}/templates/dahei/thumbs/dahei.png"
+cp "${REPO_ROOT}/workshop/index.html" "${REPO_ROOT}/workshop/styles.css" "${REPO_ROOT}/workshop/app.js" "${REPO_ROOT}/workshop/prompt-kit.js" "${RES_DIR}/workshop/"
+cp "${REPO_ROOT}/tools/photo-synthesizer.py" "${REPO_ROOT}/tools/cartoon_pipeline.py" "${RES_DIR}/tools/"
+chmod 755 "${RES_DIR}/tools/photo-synthesizer.py" "${RES_DIR}/tools/cartoon_pipeline.py"
+
+# 4. 本地 Ad-hoc 签名确保 Apple Silicon 校验通过
+codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
+
+# 5. 随包使用说明
+cat > "${STAGE_DIR}/使用说明.txt" <<'README'
+MeowPet (macOS 通用原生版 · 支持 Apple Silicon 与 Intel Mac)
+
+【如何使用】
+1. 把 MeowPet.app 拖进「应用程序」文件夹，双击打开即可在桌面看到猫宠。
+2. 首次打开若 macOS 提示“无法验证开发者”：
+   - 在访达中右键点击 MeowPet.app → 选择「打开」→ 再次点「打开」；
+   - 若仍提示，前往「系统设置 → 隐私与安全性」底部点一次「仍要打开」。
+3. 右键桌面上的猫咪或点击顶部状态栏图标：可切换猫咪、开关头顶信息、隐藏/显示或打开「设置与猫咪工坊」。
+4. 退出后随时在聚焦搜索（Command + 空格）输入 MeowPet 即可重新打开。
+5. 你的私人猫咪与设置保存在 ~/.meow-pet/packs/，后续升级替换 MeowPet.app 不会丢失任何猫咪。
+README
+
+ZIP_NAME="MeowPet-macOS-${ARCH_MODE}.zip"
+rm -rf "${OUT_DIR}/MeowPet.app" "${OUT_DIR}/${ZIP_NAME}"
+cp -R "${APP_DIR}" "${OUT_DIR}/MeowPet.app"
+(cd "${STAGE_DIR}" && ditto -c -k --sequesterRsrc --keepParent "MeowPet.app" "${OUT_DIR}/${ZIP_NAME}")
+zip -j -q "${OUT_DIR}/${ZIP_NAME}" "${STAGE_DIR}/使用说明.txt"
+
+echo "[MeowPet] 打包完成："
+file "${OUT_DIR}/MeowPet.app/Contents/MacOS/MeowPet"
+ls -lh "${OUT_DIR}/${ZIP_NAME}"

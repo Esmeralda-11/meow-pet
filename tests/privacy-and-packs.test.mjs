@@ -80,7 +80,7 @@ test('仓库隐私防泄露门禁：仅含内置 dahei 模板，零私有猫包�
   const forbiddenTokens = [
     'aGFjaGltaQ==', 'Y29vcGFuaW9u', 'YWdwbC0z', 'YWdwbHYz', 'Z251IGFmZmVybw==', '54yr5aiY', 'Y2F0Z2lybA==', 'bmVrb21pbWk='
   ].map((b64) => Buffer.from(b64, 'base64').toString('utf8'));
-  const textExtRe = /\.(?:mjs|js|cjs|ts|swift|json|md|html|css|sh|ps1|yml|yaml|txt)$/i;
+  const textExtRe = /\.(?:mjs|js|cjs|ts|swift|go|json|md|html|css|sh|ps1|yml|yaml|txt)$/i;
 
   for (const rel of allFiles) {
     if (!textExtRe.test(rel) || rel === 'tests/privacy-and-packs.test.mjs') continue;

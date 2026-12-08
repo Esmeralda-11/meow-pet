@@ -1,0 +1,170 @@
+name: Build & Release MeowPet
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: '同时创建 GitHub Release 草稿（附带 macOS 与 Windows 下载包）'
+        type: boolean
+        default: false
+      release_tag:
+        description: '发布草稿版本号（仅在勾选创建草稿时生效）'
+        type: string
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: macOS 通用独立包 (arm64 + x86_64)
+    runs-on: macos-latest
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 编译并打包通用独立版 MeowPet.app
+        run: bash scripts/package-macos.sh dist/macos
+
+      - name: 核验双架构通用二进制 (arm64 + x86_64)
+        run: |
+          INFO="$(file dist/macos/MeowPet.app/Contents/MacOS/MeowPet)"
+          echo "$INFO"
+          echo "$INFO" | grep -q "arm64"
+          echo "$INFO" | grep -q "x86_64"
+          ls -lh dist/macos/MeowPet-macOS-universal.zip
+
+      - name: 运行全套隐私门禁与原生 Bridge 契约测试
+        env:
+          MEOW_STRICT_INTEGRATION: '1'
+        run: |
+          MEOW_TEST_BIN="$PWD/dist/macos/MeowPet.app/Contents/MacOS/MeowPet" \
+            node --test tests/privacy-and-packs.test.mjs tests/installer-adapters.test.mjs tests/mcp-protocol.test.mjs tests/bridge-api.test.mjs
+
+      - name: 上传 macOS 成品下载包
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeowPet-macOS-universal
+          path: dist/macos/MeowPet-macOS-universal.zip
+          retention-days: 30
+
+  build-windows:
+    name: Windows 纯原生绿色单文件 (x64)
+    runs-on: windows-latest
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 准备内嵌大黑模板、工坊网页与抽象猫图标资源
+        run: node scripts/prepare-windows-embed.mjs
+
+      - name: 生成 Windows PE 图标与高分屏 DPI 清单 (.syso)
+        shell: pwsh
+        run: |
+          go install github.com/tc-hib/go-winres@v0.3.3
+          Push-Location windows-native
+          go-winres make --in winres/winres.json --arch amd64
+          Pop-Location
+
+      - name: 运行 Go 静态检查、单元测试并编译纯原生 MeowPet.exe
+        shell: pwsh
+        run: |
+          Push-Location windows-native
+          go mod tidy
+          go vet ./...
+          go test -v ./...
+          New-Item -ItemType Directory -Force -Path ..\dist\windows | Out-Null
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -trimpath -ldflags="-H=windowsgui -s -w" -o ..\dist\windows\MeowPet.exe .
+          Pop-Location
+          Get-Item dist\windows\MeowPet.exe | Select-Object Name, Length
+
+      - name: 运行全套隐私门禁与 Windows 原生 MeowPet.exe 契约测试
+        shell: pwsh
+        run: |
+          $env:MEOW_STRICT_INTEGRATION = "1"
+          $env:MEOW_TEST_BIN = "$PWD\dist\windows\MeowPet.exe"
+          node --test tests/privacy-and-packs.test.mjs tests/installer-adapters.test.mjs tests/mcp-protocol.test.mjs tests/bridge-api.test.mjs
+
+      - name: 打包 Windows 免安装绿色压缩包 (MeowPet-Windows-x64.zip)
+        shell: pwsh
+        run: |
+          node scripts/stage-windows-package.mjs dist/windows/MeowPet.exe dist/windows-pkg/MeowPet
+          Compress-Archive -Path "dist\windows-pkg\MeowPet" -DestinationPath "dist\windows\MeowPet-Windows-x64.zip" -Force
+          Get-Item "dist\windows\MeowPet-Windows-x64.zip" | Select-Object Name, Length
+
+      - name: 上传 Windows 成品下载包
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeowPet-Windows-x64
+          path: dist/windows/MeowPet-Windows-x64.zip
+          retention-days: 30
+
+  publish-draft-release:
+    name: 生成双平台 Release 草稿
+    needs: [build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载 macOS 成品包
+        uses: actions/download-artifact@v4
+        with:
+          name: MeowPet-macOS-universal
+          path: release-assets
+
+      - name: 下载 Windows 成品包
+        uses: actions/download-artifact@v4
+        with:
+          name: MeowPet-Windows-x64
+          path: release-assets
+
+      - name: 生成校验和并创建 Draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release-assets
+          sha256sum *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          cat > release-notes.md <<'EOF'
+          ## MeowPet 桌面猫宠 · 双平台开箱即用包
+
+          - **macOS（Apple Silicon + Intel 通用版）**：下载 `MeowPet-macOS-universal.zip` 解压后把 `MeowPet.app` 拖入「应用程序」即可双击运行（零 Xcode / 零 Node.js）。
+          - **Windows 10 / 11（64 位纯原生绿色版）**：下载 `MeowPet-Windows-x64.zip` 解压后直接双击 `MeowPet.exe` 即可运行（零 Node.js / 零 Electron，自带托盘、透明置顶与完整猫咪工坊）。
+
+          > 首次打开若系统提示未签名开发者：macOS 请按住 Control 键点击打开（或在「隐私与安全性」点击仍要打开）；Windows 请在提示框点击「更多信息 → 仍要运行」。
+          EOF
+          sed -i 's/^          //' release-notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" MeowPet-macOS-universal.zip MeowPet-Windows-x64.zip SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" \
+              MeowPet-macOS-universal.zip MeowPet-Windows-x64.zip SHA256SUMS.txt \
+              --draft \
+              --title "MeowPet $TAG" \
+              --notes-file release-notes.md
+          fi

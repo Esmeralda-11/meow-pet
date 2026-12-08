@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+// 为 Windows 原生 Go 编译准备嵌入式静态资产（内置大黑模板、完整猫咪工坊网页、抽象黑猫图标）与 winres 资源配置
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WIN_DIR = path.join(REPO_ROOT, 'windows-native');
+const EMBED_DIR = path.join(WIN_DIR, 'embedded');
+const WINRES_DIR = path.join(WIN_DIR, 'winres');
+
+function cleanDirExceptGitkeep(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of fs.readdirSync(dir)) {
+    if (name === '.gitkeep') continue;
+    fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  }
+}
+
+function copyTree(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
+    if (ent.name === '.DS_Store') continue;
+    const s = path.join(src, ent.name);
+    const d = path.join(dst, ent.name);
+    if (ent.isDirectory()) {
+      copyTree(s, d);
+    } else if (ent.isFile()) {
+      fs.copyFileSync(s, d);
+    }
+  }
+}
+
+function main() {
+  cleanDirExceptGitkeep(EMBED_DIR);
+
+  // 1. 仅复制公开模板大黑（绝不触碰任何本机私有猫包目录）
+  copyTree(
+    path.join(REPO_ROOT, 'assets', 'templates', 'dahei'),
+    path.join(EMBED_DIR, 'templates', 'dahei')
+  );
+
+  // 2. 复制完整猫咪工坊静态资源
+  copyTree(
+    path.join(REPO_ROOT, 'workshop'),
+    path.join(EMBED_DIR, 'workshop')
+  );
+
+  // 3. 复制抽象黑猫品牌图标（供托盘 HICON 与 winres .exe 图标共用）
+  const iconSrc = path.join(REPO_ROOT, 'assets', 'brand', 'app-icon.png');
+  if (!fs.existsSync(iconSrc)) {
+    throw new Error(`缺少应用图标: ${iconSrc}`);
+  }
+  const brandDst = path.join(EMBED_DIR, 'brand');
+  fs.mkdirSync(brandDst, { recursive: true });
+  fs.copyFileSync(iconSrc, path.join(brandDst, 'app-icon.png'));
+
+  // 4. 生成 go-winres 配置（嵌入 PE 图标 + Per-Monitor DPI v2 清单 + 版本元数据）
+  fs.rmSync(WINRES_DIR, { recursive: true, force: true });
+  fs.mkdirSync(WINRES_DIR, { recursive: true });
+  fs.copyFileSync(iconSrc, path.join(WINRES_DIR, 'app-icon.png'));
+
+  const winresCfg = {
+    RT_GROUP_ICON: {
+      APP: {
+        '0000': ['app-icon.png']
+      }
+    },
+    RT_MANIFEST: {
+      '#1': {
+        '0409': {
+          identity: {
+            name: 'MeowPet',
+            version: '1.0.0.0'
+          },
+          description: 'MeowPet Native Desktop Cat Pet & AI Workshop',
+          'minimum-os': 'win10',
+          'execution-level': 'as invoker',
+          'dpi-awareness': 'per monitor v2'
+        }
+      }
+    },
+    RT_VERSION: {
+      '#1': {
+        '0000': {
+          fixed: {
+            file_version: '1.0.0.0',
+            product_version: '1.0.0.0'
+          },
+          info: {
+            '0409': {
+              ProductName: 'MeowPet',
+              FileDescription: 'MeowPet Native Desktop Cat Pet',
+              FileVersion: '1.0.0',
+              ProductVersion: '1.0.0',
+              OriginalFilename: 'MeowPet.exe',
+              LegalCopyright: 'MIT License'
+            }
+          }
+        }
+      }
+    }
+  };
+  fs.writeFileSync(path.join(WINRES_DIR, 'winres.json'), JSON.stringify(winresCfg, null, 2) + '\n', 'utf8');
+
+  console.log('[prepare-windows-embed] 已就绪：dahei 模板、workshop 工坊、抽象猫图标与 winres.json');
+}
+
+main();

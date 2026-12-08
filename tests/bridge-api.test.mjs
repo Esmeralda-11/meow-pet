@@ -137,7 +137,7 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     const health = await rawRequest(port, 'GET', '/health');
     assert.equal(health.status, 200);
     assert.equal(health.json.ok, true);
-    assert.ok(['macos-swift', 'windows-node'].includes(health.json.engine));
+    assert.ok(['macos-swift', 'windows-node', 'windows-native'].includes(health.json.engine));
 
     const packsRes = await rawRequest(port, 'GET', '/api/packs');
     assert.equal(packsRes.status, 200);

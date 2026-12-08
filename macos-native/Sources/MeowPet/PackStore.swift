@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 public final class PackStore {
     public let homeDir: URL, packsDir: URL, settingsURL: URL, repoRoot: URL
+    public let bundleResourcesDir: URL?
     private let fm = FileManager.default
     private let lock = NSLock()
     private(set) public var packs: [PetPack] = []
@@ -19,9 +20,27 @@ public final class PackStore {
         }
         self.packsDir = homeDir.appendingPathComponent("packs", isDirectory: true)
         self.settingsURL = homeDir.appendingPathComponent("settings.json")
+        self.bundleResourcesDir = Self.detectBundleResourcesDir(fm: fm)
         self.repoRoot = Self.detectRepoRoot(env: env, homeDir: homeDir, fm: fm)
         try? fm.createDirectory(at: packsDir, withIntermediateDirectories: true)
         reloadPacks()
+    }
+
+    private static func detectBundleResourcesDir(fm: FileManager) -> URL? {
+        var candidates: [URL] = []
+        if let res = Bundle.main.resourceURL { candidates.append(res) }
+        if let exe = CommandLine.arguments.first {
+            let exeDir = URL(fileURLWithPath: exe).resolvingSymlinksInPath().deletingLastPathComponent()
+            // MeowPet.app/Contents/MacOS/MeowPet -> MeowPet.app/Contents/Resources
+            candidates.append(exeDir.deletingLastPathComponent().appendingPathComponent("Resources", isDirectory: true))
+        }
+        for c in candidates {
+            if fm.fileExists(atPath: c.appendingPathComponent("workshop/index.html").path)
+                || fm.fileExists(atPath: c.appendingPathComponent("templates/dahei/pack.json").path) {
+                return c.standardizedFileURL
+            }
+        }
+        return nil
     }
 
     public var workshopDir: URL {
@@ -29,12 +48,20 @@ public final class PackStore {
         if fm.fileExists(atPath: homeWorkshop.appendingPathComponent("index.html").path) {
             return homeWorkshop
         }
+        if let br = bundleResourcesDir {
+            let bw = br.appendingPathComponent("workshop", isDirectory: true)
+            if fm.fileExists(atPath: bw.appendingPathComponent("index.html").path) { return bw }
+        }
         return repoRoot.appendingPathComponent("workshop", isDirectory: true)
     }
 
     public var synthesizerScriptURL: URL? {
         let homeScript = homeDir.appendingPathComponent("tools/photo-synthesizer.py")
         if fm.fileExists(atPath: homeScript.path) { return homeScript }
+        if let br = bundleResourcesDir {
+            let bs = br.appendingPathComponent("tools/photo-synthesizer.py")
+            if fm.fileExists(atPath: bs.path) { return bs }
+        }
         let repoScript = repoRoot.appendingPathComponent("tools/photo-synthesizer.py")
         if fm.fileExists(atPath: repoScript.path) { return repoScript }
         return nil
@@ -43,6 +70,10 @@ public final class PackStore {
     public var cartoonScriptURL: URL? {
         let homeScript = homeDir.appendingPathComponent("tools/cartoon_pipeline.py")
         if fm.fileExists(atPath: homeScript.path) { return homeScript }
+        if let br = bundleResourcesDir {
+            let bs = br.appendingPathComponent("tools/cartoon_pipeline.py")
+            if fm.fileExists(atPath: bs.path) { return bs }
+        }
         let repoScript = repoRoot.appendingPathComponent("tools/cartoon_pipeline.py")
         if fm.fileExists(atPath: repoScript.path) { return repoScript }
         return nil
@@ -55,6 +86,10 @@ public final class PackStore {
         let homeTpl = homeDir.appendingPathComponent("templates/\(packId)", isDirectory: true)
         if fm.fileExists(atPath: homeTpl.appendingPathComponent("pack.json").path) {
             return homeTpl
+        }
+        if let br = bundleResourcesDir {
+            let bt = br.appendingPathComponent("templates/\(packId)", isDirectory: true)
+            if fm.fileExists(atPath: bt.appendingPathComponent("pack.json").path) { return bt }
         }
         return repoRoot.appendingPathComponent("assets/templates/\(packId)", isDirectory: true)
     }
