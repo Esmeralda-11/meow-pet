@@ -41,6 +41,11 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !headless {
             NSApp.setActivationPolicy(.accessory)
+            // 交互式主动启动桌宠时确保可见，避免上次在隐藏态退出导致重开后看似“打不开”
+            if settings.petHidden {
+                settings.petHidden = false
+                try? packStore.saveSettings(settings)
+            }
         }
         setupBridgeAndMonitors()
         if !headless {
@@ -750,10 +755,37 @@ func runHookCLI(args: [String]) -> Int32 {
     return 0
 }
 
+// MARK: - Single-Instance Wake Guard
+
+private func wakeExistingInstanceIfRunning(port: Int) -> Bool {
+    guard let healthURL = URL(string: "http://127.0.0.1:\(port)/health") else { return false }
+    var alive = false
+    let sem = DispatchSemaphore(value: 0)
+    var hReq = URLRequest(url: healthURL, timeoutInterval: 0.35)
+    hReq.httpMethod = "GET"
+    URLSession.shared.dataTask(with: hReq) { _, resp, err in
+        if err == nil, let http = resp as? HTTPURLResponse, http.statusCode == 200 { alive = true }
+        sem.signal()
+    }.resume()
+    _ = sem.wait(timeout: .now() + .milliseconds(450))
+    guard alive else { return false }
+
+    if let wakeURL = URL(string: "http://127.0.0.1:\(port)/api/settings") {
+        let wSem = DispatchSemaphore(value: 0)
+        var wReq = URLRequest(url: wakeURL, timeoutInterval: 0.5)
+        wReq.httpMethod = "POST"
+        wReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        wReq.httpBody = Data("{\"petHidden\":false}".utf8)
+        URLSession.shared.dataTask(with: wReq) { _, _, _ in wSem.signal() }.resume()
+        _ = wSem.wait(timeout: .now() + .milliseconds(550))
+    }
+    return true
+}
+
 // MARK: - Entrypoint
 
 let cliArgs = Array(CommandLine.arguments.dropFirst())
-let subcommand = cliArgs.first ?? "run"
+let subcommand = cliArgs.first(where: { !$0.hasPrefix("-psn_") }) ?? "run"
 
 switch subcommand {
 case "version", "--version", "-v":
@@ -766,8 +798,14 @@ case "hook":
 case "pack-check":
     exit(runPackCheckCLI(args: Array(cliArgs.dropFirst())))
 case "run":
+    let isHeadless = ProcessInfo.processInfo.environment["MEOW_HEADLESS"] == "1"
+    let envPort = Int(ProcessInfo.processInfo.environment["MEOW_PET_PORT"] ?? "") ?? Int(MeowConstants.defaultPort)
+    let clampedPort = max(1024, min(65535, envPort))
+    if !isHeadless && wakeExistingInstanceIfRunning(port: clampedPort) {
+        exit(0)
+    }
     let controller = AppController()
-    if ProcessInfo.processInfo.environment["MEOW_HEADLESS"] == "1" {
+    if isHeadless {
         controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         RunLoop.main.run()
     } else {

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.env.MEOW_PET_PORT || 17920);
@@ -70,7 +70,66 @@ function makeSlug(text, fallback = 'cat') {
   return slug && slug !== 'dahei' ? slug.slice(0, 28) : `${fallback}-${Date.now().toString(36).slice(-6)}`;
 }
 
+function launchEngineDetached() {
+  if (process.platform === 'darwin') {
+    const candidates = [
+      path.join(MEOW_HOME, 'bin', 'meow-pet'),
+      path.join(REPO_ROOT, 'macos-native', '.build', 'release', 'meow-pet')
+    ];
+    for (const bin of candidates) {
+      if (fs.existsSync(bin)) {
+        const child = spawn(bin, ['run'], {
+          detached: true,
+          stdio: 'ignore',
+          env: { ...process.env, MEOW_PET_HOME: MEOW_HOME, MEOW_PET_PORT: String(PORT) }
+        });
+        child.unref();
+        return bin;
+      }
+    }
+  }
+  const winBridge = path.join(REPO_ROOT, 'windows', 'bridge.mjs');
+  if (fs.existsSync(winBridge)) {
+    const child = spawn(process.execPath, [winBridge], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, MEOW_PET_HOME: MEOW_HOME, MEOW_PET_PORT: String(PORT) }
+    });
+    child.unref();
+    return winBridge;
+  }
+  return null;
+}
+
+async function ensureEngineRunning({ wake = false } = {}) {
+  const alreadyUp = await loopbackRequest('/health', { timeoutMs: 400 }).then((r) => Boolean(r?.ok)).catch(() => false);
+  if (alreadyUp) {
+    if (wake) await loopbackRequest('/api/settings', { method: 'POST', body: { petHidden: false }, timeoutMs: 1200 }).catch(() => null);
+    return { online: true, started: false };
+  }
+  if (process.env.MEOW_MCP_NO_AUTOSTART === '1') {
+    return { online: false, started: false };
+  }
+  const launched = launchEngineDetached();
+  if (!launched) return { online: false, started: false };
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    const up = await loopbackRequest('/health', { timeoutMs: 350 }).then((r) => Boolean(r?.ok)).catch(() => false);
+    if (up) {
+      if (wake) await loopbackRequest('/api/settings', { method: 'POST', body: { petHidden: false }, timeoutMs: 1200 }).catch(() => null);
+      return { online: true, started: true, launched };
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return { online: false, started: false };
+}
+
 const TOOLS = [
+  {
+    name: 'meow_pet_start',
+    description: '启动或唤醒桌面猫宠（若已退出则自动拉起，若已隐藏则立即现身）',
+    inputSchema: { type: 'object', properties: {} }
+  },
   {
     name: 'meow_pet_notify',
     description: '向桌面猫宠发送状态气泡、动作或表情通知',
@@ -139,6 +198,12 @@ const TOOLS = [
 ];
 
 async function executeTool(name, args = {}) {
+  if (name === 'meow_pet_start') {
+    const res = await ensureEngineRunning({ wake: true });
+    if (!res.online) throw new Error('桌面猫宠启动失败，请确认本机已完成安装');
+    return { ok: true, ...res, port: PORT };
+  }
+
   if (name === 'meow_pet_notify') {
     const payload = {
       source: args.source || CLIENT_SOURCE,
@@ -170,6 +235,7 @@ async function executeTool(name, args = {}) {
   }
 
   if (name === 'meow_pet_switch_cat') {
+    if (args.petHidden !== true) await ensureEngineRunning({ wake: false });
     let { packId, variantId, name: targetName, petHidden } = args;
     if (targetName && (!packId || !variantId)) {
       const { cats } = await executeTool('meow_pet_list_cats');
@@ -184,6 +250,7 @@ async function executeTool(name, args = {}) {
   }
 
   if (name === 'meow_pet_import_sheet') {
+    await ensureEngineRunning({ wake: false });
     const rawPath = args.imagePath || args.filePath || args.path;
     const catName = String(args.name || args.catName || '').trim();
     if (!rawPath || !catName) throw new Error('必须提供本地图片路径 imagePath 与猫咪昵称 name');
@@ -218,6 +285,7 @@ async function executeTool(name, args = {}) {
   }
 
   if (name === 'meow_pet_open_workshop') {
+    const ens = await ensureEngineRunning({ wake: false });
     const suffix = ['gallery', 'create', 'workbench', 'settings'].includes(args.tab) ? `#${args.tab}` : '';
     const host = '127.0.0.1';
     const url = `http://${host}:${PORT}/workshop${suffix}`;
@@ -227,7 +295,7 @@ async function executeTool(name, args = {}) {
       execFile(opener, [url], () => {});
       opened = true;
     }
-    return { ok: true, url, opened };
+    return { ok: true, online: ens.online, started: ens.started, url, opened };
   }
 
   throw new Error(`未知工具名称：${name}`);

@@ -12,7 +12,7 @@
 
 命令行快速安装：
 
-- **macOS 一键编译安装**：`bash scripts/install.sh`（检测到 Magpie 统一管家时自动不向其他客户端散装文件）。
+- **macOS 一键编译安装**：`bash scripts/install.sh`（自动生成 `~/Applications/喵宠 MeowPet.app` 桌面应用，退出后可在 Spotlight 搜索「喵宠」直接重开；检测到 Magpie 统一管家时自动不向其他客户端散装文件）。
 - **Windows 一键安装**：`powershell -ExecutionPolicy Bypass -File scripts\install.ps1`。
 - **纯独立桌面模式（不装任何 AI 插件）**：`node cli/install.mjs --client standalone`。
 
@@ -39,7 +39,7 @@
 ### 3. 全套 60fps 原生桌面物理互动
 
 - 完整 8×11 动作编排：待机眨眼、左右独立奔跑（不镜像非对称花纹）、挥爪打招呼、跳跃与被拎起后颈垂挂摆动、投掷落地弹跳、歪头困惑、蜷缩趴睡、玩毛线球、低头审阅、顺时针 **16 方向眼神跟随** 与顺滑抚摸互动。
-- 无感原生追踪：零全目录轮询、支持 Antigravity / Codex 对话与子代理/蜂群分身状态同步、高危终端命令弹窗确认与全局快捷键穿透锁定（`⌥⇧W`）。
+- 无感原生追踪：零全目录轮询、支持 Antigravity / Codex 对话与子代理/蜂群分身状态同步（支持子代理头顶信息总开关、名称/进度/进度条分项开关及单只右键独立隐藏）、8 项精简右键/状态栏菜单、工坊跨分组拖拽/点选互移猫咪、高危终端命令弹窗确认与全局快捷键穿透锁定（`⌥⇧W`）。
 
 ## 五大客户端按需薄适配
 

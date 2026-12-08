@@ -17,6 +17,10 @@ if (-not (Test-BridgeReady)) {
     Start-Sleep -Milliseconds 150
     if (Test-BridgeReady) { break }
   }
+} else {
+  try {
+    Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/settings" -Method Post -ContentType "application/json" -Body '{"petHidden":false}' -TimeoutSec 1 | Out-Null
+  } catch {}
 }
 
 $PlayerUrl = "http://127.0.0.1:$Port/player"

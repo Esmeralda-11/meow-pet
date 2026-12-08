@@ -1265,6 +1265,15 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+server.on('error', (err) => {
+  if (err && err.code === 'EADDRINUSE') {
+    console.log(`[meow-pet] bridge already listening on http://127.0.0.1:${PORT}, exiting duplicate instance`);
+    process.exit(0);
+  }
+  console.error(`[meow-pet] bridge error: ${err?.message || err}`);
+  process.exit(1);
+});
+
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[meow-pet] windows-node bridge listening on http://127.0.0.1:${PORT}`);
 });

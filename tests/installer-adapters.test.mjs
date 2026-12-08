@@ -114,7 +114,22 @@ test('安装器在检测到 Magpie 时不向 Codex/Qoder/WorkBuddy 分散写入'
     assert.equal(fs.existsSync(path.join(fakeHome, '.qoder', 'skills', 'meow-pet')), false);
     assert.equal(fs.existsSync(path.join(fakeHome, '.workbuddy', 'skills', 'meow-pet')), false);
     assert.equal(fs.existsSync(path.join(fakeHome, '.gemini', 'config', 'plugins', 'meow-pet', 'plugin.json')), true);
+    if (process.platform === 'darwin') {
+      assert.equal(fs.existsSync(path.join(fakeHome, 'Applications', '喵宠 MeowPet.app', 'Contents', 'Info.plist')), true);
+      assert.equal(fs.existsSync(path.join(fakeHome, 'Applications', '喵宠 MeowPet.app', 'Contents', 'MacOS', 'MeowPet')), true);
+    }
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
+});
+
+test('Antigravity 侧栏加载 /preload.js 并通过 window.sidecar.fetch 携带令牌防止 POST 401', () => {
+  const sidecarDir = path.join(ADAPTERS_DIR, 'antigravity', 'sidecars', 'meow-pet');
+  const html = fs.readFileSync(path.join(sidecarDir, 'index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(sidecarDir, 'app.js'), 'utf8');
+  const entryJs = fs.readFileSync(path.join(sidecarDir, 'entry.mjs'), 'utf8');
+  assert.match(html, /<script\s+src="\/preload\.js"><\/script>/, '侧栏 index.html 必须引入 /preload.js');
+  assert.match(appJs, /window\.sidecar\.fetch/, '侧栏 app.js 必须优先使用 window.sidecar.fetch 携带鉴权令牌');
+  assert.match(entryJs, /\/api\/open-workshop/, '侧栏 entry.mjs 必须提供 /api/open-workshop 后端打开工坊通道');
+  assert.match(entryJs, /ensurePetRunning/, '侧栏 entry.mjs 必须在启动或开店时自动拉起离线桌宠');
 });

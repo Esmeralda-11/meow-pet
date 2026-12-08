@@ -27,7 +27,9 @@ MEOW_HOME_DIR="${MEOW_PET_HOME:-${HOME}/.meow-pet}"
 echo ""
 echo "喵宠安装已完成："
 echo "  1. 私有猫包目录：${MEOW_HOME_DIR}/packs/（内置示范模板「大黑」已就绪，已有私人猫包受保护）"
-if [ -x "${MEOW_HOME_DIR}/bin/meow-pet" ]; then
+if [ -d "${HOME}/Applications/喵宠 MeowPet.app" ]; then
+  echo "  2. 启动桌面应用：在聚焦搜索（Spotlight）输入「喵宠」或双击 ${HOME}/Applications/喵宠 MeowPet.app"
+elif [ -x "${MEOW_HOME_DIR}/bin/meow-pet" ]; then
   echo "  2. 启动原生桌宠：${MEOW_HOME_DIR}/bin/meow-pet run"
 fi
 echo "  3. 按需浏览器工坊：启动后访问本地工坊页面 /workshop（关闭网页即零内存）"

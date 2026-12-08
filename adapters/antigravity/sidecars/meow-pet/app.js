@@ -2,6 +2,7 @@
 
 const state = {
   online: false,
+  busy: false,
   bridgePort: 17920,
   settings: { packId: 'dahei', variantId: 'dahei', petHidden: false, roam: 'free', mainScale: 1 },
   packs: [],
@@ -15,12 +16,19 @@ function showNotice(msg) {
 }
 
 async function requestSidecar(urlPath, method = 'GET', body = null) {
-  const res = await fetch(urlPath, {
+  const fetcher = (window.sidecar && typeof window.sidecar.fetch === 'function')
+    ? window.sidecar.fetch
+    : window.fetch.bind(window);
+  const res = await fetcher(urlPath, {
     method,
     headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined
   });
-  return res.json();
+  const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  if (!res.ok || data?.ok === false) {
+    throw new Error(data?.error || `请求失败（HTTP ${res.status}）`);
+  }
+  return data;
 }
 
 function render() {
@@ -29,8 +37,9 @@ function render() {
     ? (state.settings.petHidden ? '原生引擎在线 · 已进入 0% 耗电隐藏' : '原生引擎在线 · 桌面安静陪伴中')
     : '桌宠未启动 · 点击上方「启动桌宠」即可拉起';
 
-  $('btn-power-start').disabled = state.online;
-  $('btn-power-stop').disabled = !state.online;
+  $('btn-power-start').disabled = state.busy || state.online;
+  $('btn-power-restart').disabled = state.busy;
+  $('btn-power-stop').disabled = state.busy || !state.online;
 
   const select = $('cat-select');
   select.innerHTML = '';
@@ -38,7 +47,7 @@ function render() {
     for (const v of (pack.variants || [])) {
       const opt = document.createElement('option');
       opt.value = `${pack.id}::${v.id}`;
-      opt.textContent = `${v.name}（${pack.id === 'dahei' ? '内置示范模板' : (pack.name || '私有猫包')}）`;
+      opt.textContent = `${v.name}（${pack.slotLabel || pack.name || pack.id}）`;
       select.appendChild(opt);
     }
   }
@@ -67,27 +76,43 @@ async function syncState() {
     if (Array.isArray(data.packs) && data.packs.length) state.packs = data.packs;
     state.pendingApprovals = Array.isArray(data.pendingApprovals) ? data.pendingApprovals : [];
     render();
-  } catch {
-    showNotice('暂未连接到侧栏本地通道');
+  } catch (err) {
+    showNotice(err?.message || '暂未连接到侧栏本地通道');
   }
 }
 
 async function updateSettings(patch, tip) {
   Object.assign(state.settings, patch);
   render();
-  await requestSidecar('/api/settings', 'POST', patch);
-  if (tip) showNotice(tip);
+  try {
+    await requestSidecar('/api/settings', 'POST', patch);
+    if (tip) showNotice(tip);
+  } catch (err) {
+    showNotice(`操作失败：${err.message}`);
+    await syncState();
+  }
 }
 
 async function runPower(action, tip) {
+  if (state.busy) return;
+  state.busy = true;
+  render();
   showNotice(tip);
-  await requestSidecar('/api/power', 'POST', { action });
-  await syncState();
+  try {
+    const res = await requestSidecar('/api/power', 'POST', { action });
+    if (action === 'stop') showNotice('已关闭喵宠进程');
+    else showNotice(res.online ? '喵宠已启动并上线' : '启动未响应，请确认本机已安装喵宠');
+  } catch (err) {
+    showNotice(`启动控制失败：${err.message}`);
+  } finally {
+    state.busy = false;
+    await syncState();
+  }
 }
 
-$('btn-power-start').onclick = () => runPower('start', '正在启动苹果原生喵宠…');
+$('btn-power-start').onclick = () => runPower('start', '正在启动原生喵宠…');
 $('btn-power-restart').onclick = () => runPower('restart', '正在重启喵宠…');
-$('btn-power-stop').onclick = () => runPower('stop', '已关闭喵宠进程');
+$('btn-power-stop').onclick = () => runPower('stop', '正在关闭喵宠进程…');
 
 $('cat-select').onchange = (e) => {
   const [packId, variantId] = String(e.target.value).split('::');
@@ -101,15 +126,27 @@ $('scale-range').onchange = (e) => updateSettings({ mainScale: Number(e.target.v
 async function handleApproval(decision) {
   const id = $('approval-box').dataset.id;
   if (!id) return;
-  await requestSidecar('/api/approval/respond', 'POST', { id, decision });
-  showNotice(decision === 'allow' ? '已允许执行该命令' : '已安全拦截该命令');
+  try {
+    await requestSidecar('/api/approval/respond', 'POST', { id, decision });
+    showNotice(decision === 'allow' ? '已允许执行该命令' : '已安全拦截该命令');
+  } catch (err) {
+    showNotice(`审批提交失败：${err.message}`);
+  }
   syncState();
 }
 $('btn-allow').onclick = () => handleApproval('allow');
 $('btn-deny').onclick = () => handleApproval('deny');
 
-$('btn-open-workshop').onclick = () => {
-  window.open(`http://127.0.0.1:${state.bridgePort}/workshop`, '_blank', 'noopener');
+$('btn-open-workshop').onclick = async () => {
+  showNotice('正在打开猫咪工坊…');
+  try {
+    const res = await requestSidecar('/api/open-workshop', 'POST', {});
+    showNotice(res.opened ? '已在浏览器打开猫咪工坊' : '工坊已就绪');
+    await syncState();
+  } catch (err) {
+    showNotice(`打开工坊失败：${err.message}`);
+    window.open(`http://127.0.0.1:${state.bridgePort}/workshop`, '_blank', 'noopener');
+  }
 };
 
 syncState();

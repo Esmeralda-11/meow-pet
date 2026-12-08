@@ -69,30 +69,97 @@ function callBridge(pathname, method = 'GET', rawBody = null) {
   });
 }
 
+function readRuntimeRepoRoot() {
+  try {
+    const rt = path.join(MEOW_HOME, 'runtime.json');
+    if (fs.existsSync(rt)) {
+      const obj = JSON.parse(fs.readFileSync(rt, 'utf8'));
+      if (obj?.repoRoot && fs.existsSync(obj.repoRoot)) return obj.repoRoot;
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+
 function launchPetBinary() {
-  const nativeBin = path.join(MEOW_HOME, 'bin', 'meow-pet');
-  if (process.platform === 'darwin' && fs.existsSync(nativeBin)) {
-    const child = spawn(nativeBin, ['run'], {
+  const repoRoot = readRuntimeRepoRoot();
+  if (process.platform === 'darwin') {
+    const candidates = [
+      path.join(MEOW_HOME, 'bin', 'meow-pet'),
+      repoRoot ? path.join(repoRoot, 'macos-native', '.build', 'release', 'meow-pet') : ''
+    ].filter(Boolean);
+    for (const nativeBin of candidates) {
+      if (fs.existsSync(nativeBin)) {
+        const child = spawn(nativeBin, ['run'], {
+          detached: true,
+          stdio: 'ignore',
+          env: { ...process.env, MEOW_PET_HOME: MEOW_HOME, MEOW_PET_PORT: String(BRIDGE_PORT) }
+        });
+        child.unref();
+        return { ok: true, launched: nativeBin };
+      }
+    }
+  }
+  const winBridge = repoRoot ? path.join(repoRoot, 'windows', 'bridge.mjs') : '';
+  if (winBridge && fs.existsSync(winBridge)) {
+    const child = spawn(process.execPath, [winBridge], {
       detached: true,
       stdio: 'ignore',
       env: { ...process.env, MEOW_PET_HOME: MEOW_HOME, MEOW_PET_PORT: String(BRIDGE_PORT) }
     });
     child.unref();
-    return { ok: true, launched: nativeBin };
+    return { ok: true, launched: winBridge };
   }
-  return { ok: false, error: '未找到已安装的喵宠原生程序，请先运行安装器' };
+  return { ok: false, error: '未找到已安装的喵宠程序，请先运行安装脚本' };
 }
 
-async function waitForHealth(maxMs = 3000) {
+async function isBridgeAlive() {
+  try {
+    const h = await callBridge('/health', 'GET');
+    return h.status === 200 && Boolean(h.json?.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function waitForHealth(maxMs = 4000) {
   const start = Date.now();
   while (Date.now() - start < maxMs) {
-    try {
-      const h = await callBridge('/health', 'GET');
-      if (h.status === 200 && h.json?.ok) return true;
-    } catch { /* wait */ }
+    if (await isBridgeAlive()) return true;
     await new Promise((r) => setTimeout(r, 150));
   }
   return false;
+}
+
+async function waitForShutdown(maxMs = 2500) {
+  const start = Date.now();
+  while (Date.now() - start < maxMs) {
+    if (!(await isBridgeAlive())) return true;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  return false;
+}
+
+async function ensurePetRunning({ wake = true } = {}) {
+  if (await isBridgeAlive()) {
+    if (wake) await callBridge('/api/settings', 'POST', { petHidden: false }).catch(() => null);
+    return { ok: true, online: true };
+  }
+  const r = launchPetBinary();
+  if (!r.ok) return { ok: false, online: false, error: r.error };
+  const up = await waitForHealth(4000);
+  if (up && wake) await callBridge('/api/settings', 'POST', { petHidden: false }).catch(() => null);
+  return { ok: up, online: up, error: up ? undefined : '桌宠启动超时，请检查本机权限或端口占用' };
+}
+
+function openSystemUrl(url) {
+  const cmd = process.platform === 'darwin' ? 'open' : (process.platform === 'win32' ? 'explorer.exe' : 'xdg-open');
+  try {
+    const child = spawn(cmd, [url], { detached: true, stdio: 'ignore' });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function resolveApiRequest(pathname, method, bodyObj) {
@@ -100,15 +167,21 @@ async function resolveApiRequest(pathname, method, bodyObj) {
     const action = String(bodyObj?.action || 'start');
     if (action === 'stop' || action === 'restart') {
       await callBridge('/api/quit', 'POST', {}).catch(() => null);
-      await new Promise((r) => setTimeout(r, 250));
+      await waitForShutdown(2500);
     }
     if (action === 'start' || action === 'restart') {
-      const r = launchPetBinary();
-      if (!r.ok) return { status: 400, json: r };
-      const up = await waitForHealth(3500);
-      return { status: 200, json: { ok: up, online: up, bridgePort: BRIDGE_PORT } };
+      const res = await ensurePetRunning({ wake: true });
+      return { status: res.ok ? 200 : 500, json: { ...res, bridgePort: BRIDGE_PORT } };
     }
     return { status: 200, json: { ok: true, online: false, bridgePort: BRIDGE_PORT } };
+  }
+
+  if (pathname === '/api/open-workshop' && method === 'POST') {
+    const res = await ensurePetRunning({ wake: false });
+    if (!res.ok) return { status: 500, json: { ...res, bridgePort: BRIDGE_PORT } };
+    const url = `http://${LOOPBACK_HOST}:${BRIDGE_PORT}/workshop`;
+    const opened = openSystemUrl(url);
+    return { status: 200, json: { ok: true, online: true, opened, url, bridgePort: BRIDGE_PORT } };
   }
 
   try {
@@ -145,7 +218,8 @@ function registerRoutes(registrar) {
     ['/api/settings', 'POST'],
     ['/api/packs/reload', 'POST'],
     ['/api/approval/respond', 'POST'],
-    ['/api/power', 'POST']
+    ['/api/power', 'POST'],
+    ['/api/open-workshop', 'POST']
   ];
   for (const [route, method] of apiSpecs) {
     registrar.api(route, async (data) => {
@@ -211,5 +285,9 @@ if (standalonePort !== undefined && standalonePort !== '') {
     const app = new sdk.SidecarApp();
     registerRoutes(app);
     await app.run();
+    // 启用或重载插件时若桌宠尚未运行，自动拉起并现身，避免启用插件后桌面无反应
+    if (process.env.MEOW_SIDECAR_NO_AUTOLAUNCH !== '1') {
+      ensurePetRunning({ wake: false }).catch(() => {});
+    }
   }
 }
