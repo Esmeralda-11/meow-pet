@@ -256,10 +256,53 @@ export const DETAIL_TRAIT_TEMPLATE = '左/右脸斑点：；鼻头与下巴：�
 
 export const PHOTO_DETAIL_AUDIT_ZH = '【特征核对铁律】下笔前须逐项比对猫咪照片，有该特征则精准还原、无则保持原色，严禁偷懒画成对称通用猫：1.破除对称：如实还原左右脸、双耳及躯干的不对称花纹与脸斑，禁止镜像复制；2.面部微距：保留额头、鼻梁、嘴角、下巴的小斑点及鼻头真实拼色，勿擅自抹平；3.四爪独立：逐只核对四爪的白手套或色斑高度，禁止画成同一高度；4.首尾特征：锁定真实瞳色、耳尖与耳内色、胸口白毛范围，以及尾巴环纹与尾尖色；5.跨格锁定：不同姿势间，所有花纹的左右归属、比例与位置须全程一致，严禁斑点漂移或换边。';
 
+export const FINE_STAGE_BATCHES = [
+  {
+    batchIndex: 1,
+    badge: '①',
+    title: '基础与走动',
+    poses: [
+      { slot: '左上', key: 'idle_open', label: '正面端坐待机（睁眼）', desc: '正面端坐待机（睁眼注视，双前爪稳踩地面，尾巴自然低卷）' },
+      { slot: '右上', key: 'idle_blink', label: '正面温柔眨眼（闭眼/半眯）', desc: '正面温柔眨眼（闭眼或半眯笑眼，端坐躯干与左上保持一致）' },
+      { slot: '左下', key: 'walk_right', label: '向右走侧身（重点展示右侧花纹）', desc: '向右走侧身（面朝右方轻快迈步，重点如实展示右侧身花纹）' },
+      { slot: '右下', key: 'walk_left', label: '向左走侧身（重点展示左侧花纹，严禁直接水平镜像！）', desc: '向左走侧身（面朝左方轻快迈步，重点如实展示左侧身花纹，严禁直接水平镜像翻转左下格！）' },
+    ],
+  },
+  {
+    batchIndex: 2,
+    badge: '②',
+    title: '互动与动态',
+    poses: [
+      { slot: '左上', key: 'wave', label: '举爪招手打招呼', desc: '正面端坐开心举爪招手打招呼' },
+      { slot: '右上', key: 'jump', label: '蓄力跃起腾空跳', desc: '蓄力跃起四爪离地轻盈腾空跳' },
+      { slot: '左下', key: 'hold', label: '被拎起后颈自然垂挂', desc: '被无形拎起后颈呈细长竖直自然垂挂（四肢自然下垂，严禁画人手、手指或绳子）' },
+      { slot: '右下', key: 'tilt', label: '晕眩/困惑歪头', desc: '正面端坐晕眩或困惑好奇歪头（不要画问号气泡或文字）' },
+    ],
+  },
+  {
+    batchIndex: 3,
+    badge: '③',
+    title: '工作与小憩',
+    poses: [
+      { slot: '左上', key: 'sleep', label: '蜷缩安静趴睡（闭眼）', desc: '低伏地面团成紧凑椭圆形蜷缩安静趴睡（闭眼熟睡）' },
+      { slot: '右上', key: 'yarn', label: '开心扑玩毛线球/工作', desc: '俯身双爪开心扑玩拨弄一颗亮粉色毛线球（工作态）' },
+      { slot: '左下', key: 'read', label: '低头专注审阅', desc: '正面安静端坐微微低头专注审阅阅读' },
+      { slot: '右下', key: 'gaze', label: '抬头向上/侧望好奇', desc: '正面端坐身体不动，抬头向上或侧望好奇注视' },
+    ],
+  },
+];
+
+export function getFineStageBatch(batchIndex = 1) {
+  const idx = Number(batchIndex);
+  return FINE_STAGE_BATCHES.find((b) => b.batchIndex === idx) || FINE_STAGE_BATCHES[0];
+}
+
 export function buildCartoonPrompt({
   clientId = 'antigravity',
   clientName = '',
   mode = 'fast',
+  batchIndex = 1,
+  anchorFromBatch1 = true,
   catName = '',
   trait = '',
   styleType = 'template',
@@ -280,38 +323,50 @@ export function buildCartoonPrompt({
     ? `- ${PHOTO_DETAIL_AUDIT_ZH}`
     : '- 特征一致性：有斑点花纹则精准还原，纯色毛发则保持干净无杂斑，跨格不漂移。';
   const deliveryLine = ['workbuddy', 'qoder', 'codex'].includes(clientId)
-    ? `- 输出方式（${softwareLabel}）：请直接输出高清无压缩的完整单张大图，方便我拖回喵宠工坊使用。`
-    : '- 输出方式：请直接输出高清完整大图，不要拆成多张碎图，也不要加文字、边框线、阴影或水印。';
+    ? `- 输出方式（${softwareLabel}）：请直接输出高清无压缩的完整单张 2×2 四格大图，方便我拖回喵宠工坊使用。`
+    : '- 输出方式：请直接输出高清完整单张 2×2 四格大图，不要拆成多张碎图，也不要加文字、边框线、阴影或水印。';
+  const blendClause = cleanStyleText ? `并融入「${cleanStyleText}」的画风质感，` : '';
+  const targetStyle = cleanStyleText || '清新可爱的 2D 手绘卡通插画风';
 
-  if (isTextOnly) {
-    const targetStyle = cleanStyleText || '清新可爱的 2D 手绘卡通插画风';
-    const head = mode === 'full'
-      ? `请参考上传的猫咪照片，按「${targetStyle}」的艺术画风，把「${targetName}」绘制成同风格桌面猫宠全套动作图：`
-      : `请参考上传的猫咪照片，按「${targetStyle}」的艺术画风，把「${targetName}」绘制成同风格四格标准设定图（2 列 × 2 行，共 4 个姿势）：`;
-    const body = mode === 'full'
-      ? [
-          `- 目标画风（最高优先级）：严格采用「${targetStyle}」的笔触、线条与材质质感，不要保留真实照片质感，纯白干净背景（#FFFFFF）。`,
-          '- 动作编排：完整绘制端坐呼吸、左右轻快奔跑、开心挥爪、轻盈跳跃与拎起晃动、歪头疑惑、趴睡、拨弄毛线球、低头查阅及眼神环视动作。',
-        ]
-      : [
-          `- 目标画风（最高优先级）：严格采用「${targetStyle}」的笔触、线条与材质质感，不要保留真实照片质感。`,
-          '- 四个格子姿势安排（等分 2 列 × 2 行，纯白干净背景 #FFFFFF，不要画分割线或文字）：',
-          '  1. 左上：正面端坐睁眼注视，神态自然乖巧；',
-          '  2. 右上：侧面朝右轻快迈步；',
-          '  3. 左下：蜷缩趴下闭眼安静熟睡；',
-          '  4. 右下：被轻轻拎起后颈、四肢自然下垂的呆萌姿态（不要画人手和绳子）。',
-        ];
-    return [head, traitLine, asymLine, ...body, deliveryLine].join('\n');
+  if (mode === 'full') {
+    const batch = getFineStageBatch(batchIndex);
+    const poseLines = [
+      `- 第 ${batch.batchIndex}/3 组（${batch.title}）四个格子姿势安排（1:1 正方形画布等分 2 列 × 2 行，纯白干净背景 #FFFFFF，四格间留足空白间距，不要画分割线或文字）：`,
+      ...batch.poses.map((p, i) => `  ${i + 1}. ${p.slot}：${p.desc}；`),
+    ];
+    if (batch.batchIndex > 1 && anchorFromBatch1 !== false) {
+      return [
+        `请严格锁定图 1（第 1 组已定稿的「${targetName}」卡通猫）的画风、线条粗细、头身比、脸部斑点、左右花纹与瞳色，100% 保持同一只猫，动作姿势参照图 2，绘制「全套精绘 · 第 ${batch.batchIndex}/3 组：${batch.title}」四格图（2 列 × 2 行，共 4 个姿势）：`,
+        '- 角色锁定（最高优先级）：严禁改变图 1 已定稿猫咪的画风笔触、头身比例、左右不对称斑块、鼻头拼色、四爪白袜高度与尾巴特征；图 2 仅作本组 4 个动作姿态参考，绝不要照抄图 2 的毛色！',
+        traitLine,
+        asymLine,
+        ...poseLines,
+        deliveryLine,
+      ].join('\n');
+    }
+    const head = isTextOnly
+      ? `请参考上传的猫咪照片，按「${targetStyle}」的艺术画风，为「${targetName}」绘制「全套精绘 · 第 ${batch.batchIndex}/3 组：${batch.title}」四格设定图（2 列 × 2 行，共 4 个姿势）：`
+      : `请参照图 1「${refLabel}」的画风与头身比例，${blendClause}把图 2「${targetName}」绘制成同风格「全套精绘 · 第 ${batch.batchIndex}/3 组：${batch.title}」四格设定图（2 列 × 2 行，共 4 个姿势）：`;
+    const styleRule = isTextOnly
+      ? `- 目标画风（最高优先级）：严格采用「${targetStyle}」的笔触、线条与材质质感，不要保留真实照片质感。`
+      : `- 画风要求：保持与「${refLabel}」一致的线条轮廓与头身比例${cleanStyleText ? `并体现「${cleanStyleText}」画风` : ''}，绝不要照抄图 1 的毛色花纹，每只猫居中完整、不压边裁切。`;
+    return [head, traitLine, asymLine, styleRule, ...poseLines, deliveryLine].join('\n');
   }
 
-  const blendClause = cleanStyleText ? `并融入「${cleanStyleText}」的画风质感，` : '';
-  if (mode === 'full') {
+  const fastPoses = [
+    '- 四个格子姿势安排（等分 2 列 × 2 行，纯白干净背景 #FFFFFF，不要画分割线或文字）：',
+    '  1. 左上：正面端坐睁眼注视，神态自然乖巧；',
+    '  2. 右上：侧面朝右轻快迈步；',
+    '  3. 左下：蜷缩趴下闭眼安静熟睡；',
+    '  4. 右下：被轻轻拎起后颈、四肢自然下垂的呆萌姿态（不要画人手和绳子）。',
+  ];
+  if (isTextOnly) {
     return [
-      `请参照图 1「${refLabel}」的画风与头身比例，${blendClause}把图 2「${targetName}」绘制成同风格桌面猫宠全套动作图：`,
+      `请参考上传的猫咪照片，按「${targetStyle}」的艺术画风，把「${targetName}」绘制成同风格四格标准设定图（2 列 × 2 行，共 4 个姿势）：`,
       traitLine,
       asymLine,
-      `- 画风锁定：线条利落、色块干净、头身比例与「${refLabel}」一致${cleanStyleText ? `（突出「${cleanStyleText}」风格表现）` : ''}，纯白干净背景（#FFFFFF）。`,
-      '- 动作编排：按参考模板完整绘制日常端坐呼吸、左右轻快奔跑、开心挥爪、轻盈跳跃与拎起晃动、歪头疑惑、趴睡、拨弄毛线球、低头查阅及眼神环视动作，每格脚底对齐同一水平线并留出适当边距。',
+      `- 目标画风（最高优先级）：严格采用「${targetStyle}」的笔触、线条与材质质感，不要保留真实照片质感。`,
+      ...fastPoses,
       deliveryLine,
     ].join('\n');
   }
@@ -320,11 +375,7 @@ export function buildCartoonPrompt({
     `请参照图 1「${refLabel}」的画风与头身比例，${blendClause}把图 2「${targetName}」绘制成同风格猫宠四格标准图（2 列 × 2 行，共 4 个姿势）：`,
     traitLine,
     asymLine,
-    '- 四个格子姿势安排（等分 2 列 × 2 行，纯白干净背景 #FFFFFF，不要画分割线或文字）：',
-    '  1. 左上：正面端坐睁眼注视，神态自然乖巧；',
-    '  2. 右上：侧面朝右轻快迈步；',
-    '  3. 左下：蜷缩趴下闭眼安静熟睡；',
-    '  4. 右下：被轻轻拎起后颈、四肢自然下垂的呆萌姿态（不要画人手和绳子）。',
+    ...fastPoses,
     `- 画风要求：保持与「${refLabel}」一致的轮廓与表现力${cleanStyleText ? `并体现「${cleanStyleText}」画风` : ''}，每只猫居中完整、不压边裁切。`,
     deliveryLine,
   ].join('\n');

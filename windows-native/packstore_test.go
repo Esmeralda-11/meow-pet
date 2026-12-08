@@ -633,3 +633,129 @@ func TestWorkshopEngineDirectGenerateAuthAndMockSuccess(t *testing.T) {
 		t.Fatalf("unexpected generated session metadata: %+v", genRes)
 	}
 }
+
+func TestCutoutModeBComplexRoomBackground(t *testing.T) {
+	// 构造高离散度复杂房景背景（上蓝灰墙面 + 下暖木纹地板，borderP90 >= 22）+ 居中黑猫主体
+	room := image.NewNRGBA(image.Rect(0, 0, 180, 180))
+	for y := 0; y < 180; y++ {
+		for x := 0; x < 180; x++ {
+			if y < 92 {
+				room.SetNRGBA(x, y, color.NRGBA{188, 206, 224, 255})
+			} else {
+				stripe := uint8((x/12)%2) * 18
+				room.SetNRGBA(x, y, color.NRGBA{196 - stripe, 148 - stripe, 98 - stripe, 255})
+			}
+		}
+	}
+	drawSyntheticCatFigure(room, 90, 98, 38, 46, color.NRGBA{32, 34, 40, 255})
+	outBytes, err := SmartCornerCutout(encodeTestNRGBADataURL(t, room))
+	if err != nil {
+		t.Fatalf("complex room cutout failed: %v", err)
+	}
+	dec, _, err := image.Decode(bytes.NewReader(outBytes))
+	if err != nil {
+		t.Fatalf("decode room cutout: %v", err)
+	}
+	cut := weToNRGBA(dec)
+	if cut.NRGBAAt(4, 4).A > 20 || cut.NRGBAAt(175, 175).A > 20 {
+		t.Fatalf("expected complex room corners to be removed, got tl=%d br=%d", cut.NRGBAAt(4, 4).A, cut.NRGBAAt(175, 175).A)
+	}
+	if cut.NRGBAAt(90, 98).A < 200 {
+		t.Fatalf("expected central cat body to remain opaque, got alpha=%d", cut.NRGBAAt(90, 98).A)
+	}
+}
+
+func TestWorkshopEngine3BatchStagedFineWorkflow(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ps := NewPackStore()
+
+	photo := makeCatOnSolidBgDataURL(t, 160, 160, color.NRGBA{255, 255, 255, 255}, color.NRGBA{210, 128, 52, 255})
+	// 第 1 组打包
+	b1PrepRaw, _ := json.Marshal(map[string]any{
+		"mode": "full", "batchIndex": 1, "batchTotal": 3, "catName": "三批精绘猫",
+		"styleRef": map[string]any{"type": "template", "packId": "dahei", "variantId": "dahei"},
+		"revealInFinder": false, "files": []map[string]any{{"name": "c.png", "dataUrl": photo}},
+	})
+	b1Prep, err := ps.Workshop().PrepareCartoonBundle(b1PrepRaw)
+	if err != nil {
+		t.Fatalf("batch1 prepare failed: %v", err)
+	}
+	sid, _ := b1Prep["sessionId"].(string)
+	if sid == "" || b1Prep["anchorFromBatch1"] != false {
+		t.Fatalf("unexpected batch1 prepare result: %+v", b1Prep)
+	}
+
+	// 第 1 组导入：左下(向右走)画红褐色，右下(向左走)画深蓝色，验证非对称独立不镜像！
+	b1Img := image.NewNRGBA(image.Rect(0, 0, 512, 512))
+	for i := 0; i < len(b1Img.Pix); i += 4 {
+		b1Img.Pix[i], b1Img.Pix[i+1], b1Img.Pix[i+2], b1Img.Pix[i+3] = 255, 255, 255, 255
+	}
+	drawSyntheticCatFigure(b1Img, 128, 138, 46, 58, color.NRGBA{200, 120, 60, 255}) // front
+	drawSyntheticCatFigure(b1Img, 384, 138, 46, 58, color.NRGBA{200, 120, 60, 255}) // blink
+	drawSyntheticCatFigure(b1Img, 128, 384, 56, 44, color.NRGBA{210, 60, 50, 255})  // walk right (red)
+	drawSyntheticCatFigure(b1Img, 384, 384, 56, 44, color.NRGBA{45, 95, 215, 255})  // walk left (blue)
+	b1ImpRaw, _ := json.Marshal(map[string]any{
+		"mode": "full", "batchIndex": 1, "batchTotal": 3, "sessionId": sid, "catName": "三批精绘猫",
+		"imageDataUrl": encodeTestNRGBADataURL(t, b1Img),
+	})
+	if _, err := ps.Workshop().ImportCartoonResult(b1ImpRaw); err != nil {
+		t.Fatalf("batch1 import failed: %v", err)
+	}
+
+	// 第 2 组打包必须自动锁定第 1 组角色基准图！
+	b2PrepRaw, _ := json.Marshal(map[string]any{
+		"mode": "full", "batchIndex": 2, "batchTotal": 3, "sessionId": sid, "catName": "三批精绘猫",
+		"revealInFinder": false,
+	})
+	b2Prep, err := ps.Workshop().PrepareCartoonBundle(b2PrepRaw)
+	if err != nil {
+		t.Fatalf("batch2 prepare failed: %v", err)
+	}
+	if b2Prep["anchorFromBatch1"] != true {
+		t.Fatalf("expected anchorFromBatch1=true on batch2, got %+v", b2Prep)
+	}
+	b2Dir, _ := b2Prep["bundleDir"].(string)
+	if _, err := os.Stat(filepath.Join(b2Dir, "01-character-lock.png")); err != nil {
+		t.Fatalf("expected 01-character-lock.png in batch2 bundle: %v", err)
+	}
+
+	// 导入第 2 组 & 第 3 组
+	quadURL := makeQuad2x2CartoonDataURL(t)
+	var lastRes map[string]any
+	for _, bi := range []int{2, 3} {
+		rawImp, _ := json.Marshal(map[string]any{
+			"mode": "full", "batchIndex": bi, "batchTotal": 3, "sessionId": sid, "catName": "三批精绘猫",
+			"imageDataUrl": quadURL,
+		})
+		lastRes, err = ps.Workshop().ImportCartoonResult(rawImp)
+		if err != nil {
+			t.Fatalf("batch %d import failed: %v", bi, err)
+		}
+	}
+	done, _ := lastRes["completedBatches"].([]int)
+	if len(done) != 3 || done[0] != 1 || done[1] != 2 || done[2] != 3 {
+		t.Fatalf("expected completedBatches=[1 2 3], got %+v", lastRes["completedBatches"])
+	}
+
+	// 提交入库并校验 Row 1（红）与 Row 2（蓝）非对称独立像素
+	commitRaw, _ := json.Marshal(map[string]any{
+		"sessionId": sid, "packId": "__new__", "packName": "精绘组", "variantName": "三批猫", "asymmetric": true, "activate": true,
+	})
+	p, v, _, err := ps.Workshop().CommitCartoonSession(commitRaw)
+	if err != nil {
+		t.Fatalf("commit 3-batch session failed: %v", err)
+	}
+	_, _, sheetRaw := ps.ResolveVariant(p.ID, v.ID)
+	im, _, _ := image.Decode(bytes.NewReader(sheetRaw))
+	nr := weToNRGBA(im)
+	if nr.Bounds().Dx() != 1536 || nr.Bounds().Dy() != 2288 {
+		t.Fatalf("expected 1536x2288 8x11 spritesheet, got %dx%d", nr.Bounds().Dx(), nr.Bounds().Dy())
+	}
+	r1c := nr.NRGBAAt(96, 1*208+120)
+	r2c := nr.NRGBAAt(96, 2*208+120)
+	if r1c.R <= r1c.B || r2c.B <= r2c.R {
+		t.Fatalf("expected asymmetric non-mirrored walk rows (row1 red, row2 blue), got r1=%+v r2=%+v", r1c, r2c)
+	}
+}

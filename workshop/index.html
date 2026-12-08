@@ -241,10 +241,20 @@
               <span class="step-idx">3</span>
               <h2 class="step-title">选你用的软件</h2>
             </div>
+            <div class="seg" id="seg-cartoon-mode" role="radiogroup" aria-label="精细度">
+              <button type="button" class="seg-btn is-active" data-cartoon-mode="fast">极速卡通（1 张）</button>
+              <button type="button" class="seg-btn" data-cartoon-mode="full" id="btn-mode-full">全套精绘（分 3 组）</button>
+            </div>
           </div>
 
           <div id="create-client-pills" class="client-pills" role="radiogroup" aria-label="生图软件"></div>
           <p id="no-local-ai-hint" class="quiet-note" style="margin:0" hidden></p>
+
+          <!-- 极简 3 步进度胶囊（仅选「全套精绘」时显示，选「极速卡通」完全隐藏） -->
+          <div id="fine-batch-bar" class="fine-batch-bar" hidden>
+            <div id="fine-batch-pills" class="fine-batch-pills" role="tablist" aria-label="全套精绘批次"></div>
+            <span id="fine-batch-hint" class="quiet-note"></span>
+          </div>
 
           <!-- 直出模式（Antigravity / 自填接口） -->
           <div id="cartoon-direct-box" class="direct-bar">
@@ -279,7 +289,7 @@
 
               <div id="relay-import-drop" class="relay-cell relay-drop" tabindex="0" role="button" aria-label="拖回画好的卡通图">
                 <input id="inp-relay-import" type="file" accept="image/png,image/webp,image/jpeg" hidden />
-                <div class="relay-head">3. 拖回这里变桌宠</div>
+                <div class="relay-head" id="relay-import-head">3. 拖回这里变桌宠</div>
                 <div class="relay-drop-zone">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   <span id="relay-import-msg">拖入、粘贴或点击选择画好的图</span>
@@ -292,22 +302,12 @@
           <details id="details-cartoon-more" class="quiet-fold">
             <summary class="quiet-summary">更多设置</summary>
             <div class="fold-body">
-              <div class="more-grid">
-                <div class="field">
-                  <span class="field-label">精细度</span>
-                  <div class="seg" id="seg-cartoon-mode">
-                    <button type="button" class="seg-btn is-active" data-cartoon-mode="fast">极速卡通</button>
-                    <button type="button" class="seg-btn" data-cartoon-mode="full" id="btn-mode-full">全套精绘</button>
-                  </div>
+              <div class="field">
+                <div class="row-between">
+                  <label class="field-label" for="inp-cartoon-trait">猫咪细节重点（防画错）</label>
+                  <button type="button" id="btn-fill-trait-tpl" class="btn btn-ghost btn-sm" style="height:22px;padding:0 6px;font-size:11.5px">填入细节模板</button>
                 </div>
-
-                <div class="field">
-                  <div class="row-between">
-                    <label class="field-label" for="inp-cartoon-trait">猫咪细节重点（防画错）</label>
-                    <button type="button" id="btn-fill-trait-tpl" class="btn btn-ghost btn-sm" style="height:22px;padding:0 6px;font-size:11.5px">填入细节模板</button>
-                  </div>
-                  <input id="inp-cartoon-trait" class="input" type="text" placeholder="如：左脸黑斑比右脸大、鼻尖有黑点、左前爪全白、黄眼" maxlength="160" />
-                </div>
+                <input id="inp-cartoon-trait" class="input" type="text" placeholder="如：左脸黑斑比右脸大、鼻尖有黑点、左前爪全白、黄眼" maxlength="160" />
               </div>
 
               <div id="api-extra-fields" class="api-extra-grid" hidden>

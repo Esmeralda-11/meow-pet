@@ -3338,6 +3338,7 @@ def persist_cartoon_session(
     extra_ai_sheets: Optional[Dict[str, Dict[str, Any]]] = None,
     preview_items_override: Optional[List[Dict[str, Any]]] = None,
     summary: Optional[Dict[str, Any]] = None,
+    extra_fields: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Save session images + `session.json` (ready for `photo-synthesizer.py --build`) and format return payload."""
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -3345,6 +3346,8 @@ def persist_cartoon_session(
     keyed_sheet_path = session_dir / "keyed_sheet.png"
     atomic_save_image(raw_sheet_im, raw_sheet_path, fmt="PNG")
     atomic_save_image(keyed_sheet_im, keyed_sheet_path, fmt="PNG")
+    if detected_kind == "sheet-8x11":
+        atomic_save_image(keyed_sheet_im, session_dir / "spritesheet.png", fmt="PNG")
 
     by_key: Dict[str, Dict[str, Any]] = {}
     saved_all_anchors: List[Dict[str, Any]] = []
@@ -3465,9 +3468,11 @@ def persist_cartoon_session(
         "summary": final_summary,
         "createdAt": int(time.time()),
     }
+    if extra_fields:
+        session_doc.update(extra_fields)
     atomic_write_json(session_dir / "session.json", session_doc)
 
-    return {
+    resp: Dict[str, Any] = {
         "ok": True,
         "sessionId": session_id,
         "sessionDir": str(session_dir.resolve()),
@@ -3480,6 +3485,9 @@ def persist_cartoon_session(
         ],
         "summary": final_summary,
     }
+    if extra_fields:
+        resp.update(extra_fields)
+    return resp
 
 
 # ---------------------------------------------------------------------------
@@ -3687,134 +3695,400 @@ def render_frames_preview_strip(frames: Sequence[Image.Image]) -> Image.Image:
 # ---------------------------------------------------------------------------
 
 
+_FINE_BATCHES: Dict[int, Dict[str, Any]] = {
+    1: {"title": "基础与走动", "cells": [], "poses": [
+        ("左上", "idle_open", "待机睁眼", "正面端坐待机（睁眼注视，双前爪稳踩地面，尾巴低卷右侧）", "Front-facing upright seated idle with bright open eyes, front paws planted neatly, tail low on viewer-right"),
+        ("右上", "idle_blink", "温柔眨眼", "正面温柔眨眼（闭眼或半眯笑眼，端坐躯干与左上保持一致）", "Front-facing gentle closed-eye / half-smile blink, keeping identical seated body as Top-Left"),
+        ("左下", "walk_right", "向右走", "向右走侧身（面朝右方 +X 轻快迈步，重点如实展示右侧身花纹）", "Right-facing (+X) full-body side walking stride showing true RIGHT-flank markings"),
+        ("右下", "walk_left", "向左走", "向左走侧身（面朝左方 -X 轻快迈步，重点如实展示左侧身花纹，严禁直接水平镜像！）", "Left-facing (-X) full-body side walking stride showing true LEFT-flank markings — NEVER horizontally mirror Bottom-Left!"),
+    ]},
+    2: {"title": "互动与动态", "cells": [(3, 2), (4, 2), (4, 5), (5, 5)], "poses": [
+        ("左上", "wave", "举爪招手", "正面端坐开心举爪招手打招呼", "Front-seated cheerful raised-paw waving greeting"),
+        ("右上", "jump", "腾空跳跃", "蓄力跃起四爪离地轻盈腾空跳", "Energetic mid-air jump leap with all four paws off the ground"),
+        ("左下", "hold", "拎起垂挂", "被无形拎起后颈呈细长竖直自然垂挂（四肢自然下垂，严禁画人手、手指或绳子）", "Slim vertical elongated scruff-dangled pose facing forward, limbs hanging straight down — NO human hand, fingers, collar, or rope"),
+        ("右下", "tilt", "困惑歪头", "正面端坐晕眩或困惑好奇歪头（严禁画问号气泡或文字）", "Front-seated cute puzzled / dizzy head-tilt — ZERO question-mark symbols or speech bubbles"),
+    ]},
+    3: {"title": "工作与小憩", "cells": [(6, 2), (7, 1), (8, 2), (9, 1)], "poses": [
+        ("左上", "sleep", "蜷缩趴睡", "低伏地面团成紧凑横向椭圆形蜷缩安静趴睡（闭眼熟睡）", "Cozy compact horizontal curled oval sleeping low on ground with eyes closed"),
+        ("右上", "yarn", "扑玩毛线", "俯身双爪开心扑玩拨弄一颗亮粉色毛线球（工作态）", "Playfully pouncing / batting a bright pink wound yarn ball with front paws"),
+        ("左下", "read", "低头审阅", "正面安静端坐微微低头专注审阅阅读", "Calm front-seated pose with head gently bowed reading / reviewing attentively"),
+        ("右下", "gaze", "好奇注视", "正面端坐躯干不动，抬头向上或侧望好奇注视", "Front-seated stationary body looking upward / sideways with curious gaze"),
+    ]},
+}
+
+
+def _parse_fine_batch_req(config: Dict[str, Any]) -> Tuple[str, int, int]:
+    mode = str(cfg_get(config, "mode", default="fast") or "fast").strip().lower()
+    bt, bi = int(cfg_get(config, "batchTotal", "batch_total", default=0) or 0), int(cfg_get(config, "batchIndex", "batch_index", default=0) or 0)
+    fine3 = (bt == 3) or (mode == "full" and bi in (1, 2, 3))
+    return ("full" if (fine3 or mode == "full") else "fast", (bi if bi in (1, 2, 3) else 1), (3 if fine3 else 1))
+
+
+def _resolve_cartoon_session(config: Dict[str, Any]) -> Tuple[str, Path]:
+    raw_sid = str(cfg_get(config, "sessionId", "session_id", default="") or "").strip()
+    sid = raw_sid if re.match(r"^[A-Za-z0-9_-]{1,64}$", raw_sid) else f"cs-{uuid.uuid4().hex[:12]}"
+    raw_dir = str(cfg_get(config, "session_dir", "sessionDir", default="") or "").strip()
+    if raw_dir:
+        sdir = Path(raw_dir).expanduser().resolve()
+    else:
+        mhome = Path(os.environ.get("MEOW_PET_HOME", "") or (Path.home() / ".meow-pet")).expanduser()
+        c_dir, leg_dir = mhome / "cache" / "cartoon-sessions" / sid, mhome / "sessions" / sid
+        sdir = (c_dir if (c_dir.is_dir() or (not leg_dir.is_dir() and c_dir.parent.is_dir())) else leg_dir).resolve()
+    sdir.mkdir(parents=True, exist_ok=True)
+    return sid, sdir
+
+
+def _render_2x2_white_card(syn: SynthBridge, poses4: Sequence[Image.Image], out_png: Path, size: int = 768) -> Path:
+    bg, half, pad = Image.new("RGBA", (size, size), (255, 255, 255, 255)), size // 2, 30
+    for idx, sp in enumerate(list(poses4)[:4]):
+        tight = syn._crop_tight(sp.convert("RGBA")) if syn._has_visible_foreground(sp, min_pixels=16) else sp.convert("RGBA")
+        sc = min((half - pad * 2) / float(max(1, tight.width)), (half - pad * 2) / float(max(1, tight.height)))
+        nw, nh = max(1, int(round(tight.width * sc))), max(1, int(round(tight.height * sc)))
+        bg.alpha_composite(syn._resize_rgba_clean(tight, (nw, nh)), ((idx % 2) * half + (half - nw) // 2, (idx // 2) * half + (half - nh) // 2))
+    atomic_save_image(bg.convert("RGB"), out_png, fmt="PNG")
+    return out_png
+
+
+def _export_fine_lock_and_guide(config: Dict[str, Any], syn: SynthBridge, session_dir: Path, batch_index: int, lock_out: Path, guide_out: Path) -> bool:
+    b1_raw, b1_dir = session_dir / "batch_1_raw.png", session_dir / "batches" / "batch_1"
+    if b1_raw.is_file():
+        shutil.copyfile(b1_raw, lock_out)
+    elif all((b1_dir / f"pose_{i}.png").is_file() for i in range(4)):
+        p4: List[Image.Image] = []
+        for i in range(4):
+            with Image.open(b1_dir / f"pose_{i}.png") as pim:
+                pim.load()
+                p4.append(pim.convert("RGBA"))
+        _render_2x2_white_card(syn, p4, lock_out)
+    else:
+        return False
+    here, mhome = Path(__file__).resolve().parent.parent, Path(os.environ.get("MEOW_PET_HOME", "") or (Path.home() / ".meow-pet")).expanduser()
+    _, _, style_atlas = _locate_style_source(config)
+    atlas_im = None
+    for cp in (here / "assets/templates/dahei/spritesheet.webp", here / "templates/dahei/spritesheet.webp", mhome / "templates/dahei/spritesheet.webp", mhome / "packs/dahei/spritesheet.webp", style_atlas):
+        if cp and Path(cp).is_file():
+            with Image.open(cp) as im:
+                im.load()
+                if im.width >= 1024 and im.height >= 1400:
+                    atlas_im = im.convert("RGBA")
+                    break
+    cells_out: List[Image.Image] = []
+    if atlas_im is not None:
+        cw, ch = atlas_im.width // 8, atlas_im.height // 11
+        for idx_c, (ri, ci) in enumerate(_FINE_BATCHES[batch_index]["cells"]):
+            arr = np.array(atlas_im.crop((ci * cw, ri * ch, (ci + 1) * cw, (ri + 1) * ch)), dtype=np.uint8)
+            r, g, b, a = arr[:, :, 0].astype(np.float32), arr[:, :, 1].astype(np.float32), arr[:, :, 2].astype(np.float32), arr[:, :, 3]
+            gray = np.clip((0.299 * r + 0.587 * g + 0.114 * b) * 0.60 + 102.0, 72.0, 232.0).astype(np.uint8)
+            keep_pink = (batch_index == 3 and idx_c == 1) & (a > 100) & (r >= 145) & ((r - g) >= 30) & (b >= 65)
+            for ch_i in range(3):
+                arr[:, :, ch_i] = np.where(keep_pink, arr[:, :, ch_i], gray)
+            arr[a <= 12] = 0
+            cells_out.append(Image.fromarray(arr, "RGBA"))
+    if len(cells_out) < 4:
+        cells_out = [_render_builtin_dahei_style_anchor(256).convert("RGBA")] * 4
+    _render_2x2_white_card(syn, cells_out, guide_out)
+    return True
+
+
+def _build_fine_batch_prompt(
+    batch_index: int, cat_name: str, trait: str, asymmetric: bool, anchor_from_b1: bool,
+    has_style_image: bool, style_text: str, lang: str = "zh", bg_green: bool = False,
+) -> str:
+    spec, cname, t_clean, s_clean = _FINE_BATCHES[batch_index], ((cat_name or "我家猫咪").strip() or "我家猫咪"), (trait or "").strip(), (style_text or "").strip()
+    if lang == "en":
+        if batch_index > 1 and anchor_from_b1:
+            head = [
+                f"Generate ONE 1:1 square 2×2 four-quadrant cartoon sprite batch (Batch {batch_index}/3) for '{cname}' on pure flat #00FF00 chroma-key green.",
+                "- STRICT CHARACTER LOCK (HIGHEST PRIORITY): Image #1 is the finalized Batch 1 cartoon sheet of this EXACT cat — lock 100% of Image #1's art style, lineart thickness, chibi head-to-body ratio, facial spots, left/right asymmetric markings, paw socks, tail, and eye color (100% the SAME cat!).",
+                "- Image #2 is ONLY the monochrome 2×2 pose guide for the 4 target actions — NEVER copy Image #2's gray shading or colors!",
+            ]
+        elif has_style_image:
+            head = [
+                f"Generate ONE 1:1 square 2×2 four-quadrant cartoon sprite batch (Batch {batch_index}/3) for '{cname}' on pure flat #00FF00 chroma-key green.",
+                f"- Image #1 is ONLY the art style benchmark (match lineart, shading, and chibi ratio — NEVER copy Image #1's fur colors!).{(' Blend with style mood ' + repr(s_clean) + '.') if s_clean else ''}",
+                f"- Image #2 shows the real cat '{cname}' — faithfully reproduce 100% of its coat colors, spots, left/right markings, eyes, nose, paws, and tail.",
+            ]
+        else:
+            ts = s_clean or "cute 2D hand-illustrated cartoon desktop-pet style"
+            head = [f"Generate ONE 1:1 square 2×2 four-quadrant cartoon sprite batch (Batch {batch_index}/3) in '{ts}' style on pure flat #00FF00 chroma-key green, reproducing 100% of Image #1 ('{cname}') markings, eyes, paws, and tail."]
+        return "\n".join(x for x in [
+            *head, (f"- User Priority Visual Details (MUST NOT MISS): {t_clean}." if t_clean else ""),
+            (PHOTO_DETAIL_AUDIT_EN if asymmetric else "- Keep markings and proportions consistent across all 4 quadrants."),
+            COMMON_SHEET_RULES_EN, f"- 2×2 Quadrant Poses for Batch {batch_index}/3 ({spec['title']}):",
+            *[f"  {i + 1}. {lbl}: {spec['poses'][i][4]}" for i, lbl in enumerate(("Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right"))],
+            "- Strict Quadrant Spatial Budget: Top row y < 46%, Bottom row y > 54%, Left col x < 46%, Right col x > 54% with >= 12% clean empty gutters.",
+        ] if x)
+    bg_desc = "纯绿幕底 `#00FF00` 或纯白底 `#FFFFFF`" if bg_green else "纯白干净背景 `#FFFFFF`（或纯绿幕 `#00FF00`）"
+    if batch_index > 1 and anchor_from_b1:
+        h_zh = [
+            f"请严格锁定图 1（`01-character-lock.png`，第 1 组已定稿的「{cname}」卡通猫）的画风、线条粗细、头身比、脸部斑点、左右花纹与瞳色，100% 保持同一只猫，动作姿势参照图 2（`02-pose-guide.png`），绘制「全套精绘 · 第 {batch_index}/3 组：{spec['title']}」四格图：",
+            "- 角色锁定（最高优先级）：严禁改变图 1 已定稿猫咪的画风笔触、头身比例、左右不对称斑块、四爪白袜高度与尾巴特征；图 2 仅作本组 4 个动作姿势参考，绝不要照抄图 2 的灰调配色！",
+        ]
+    elif has_style_image:
+        h_zh = [
+            f"请参照图 1（`1-画风参考.png`）的画风与头身比例，{('并融入「' + s_clean + '」的画风质感，') if s_clean else ''}把图 2（`2-我家猫咪参考.png`）中的「{cname}」绘制成「全套精绘 · 第 {batch_index}/3 组：{spec['title']}」四格设定图：",
+            "- 参考分工：图 1 仅作画风与头身比基准（绝不照抄图 1 毛色）；100% 忠实还原图 2 猫咪的真实毛色花纹、瞳色、鼻头、四爪与尾巴。",
+        ]
+    else:
+        h_zh = [f"请参考图 1（`1-我家猫咪参考.png`），按「{s_clean or '清新可爱的 2D 手绘卡通插画风'}」画风为「{cname}」绘制「全套精绘 · 第 {batch_index}/3 组：{spec['title']}」四格设定图："]
+    return "\n".join(x for x in [
+        *h_zh, (f"- 用户重点强调的外貌细节（最高优先级，绝不可漏）：{t_clean}。" if t_clean else ""),
+        (f"- {PHOTO_DETAIL_AUDIT_ZH}" if asymmetric else "- 跨格一致性：四格不同姿势间花纹比例、配色与头身比保持高度一致。"),
+        f"- 第 {batch_index}/3 组（{spec['title']}）2×2 四宫格姿势（1:1 正方形画布，{bg_desc}，零分割线、零文字水印、零阴影，四格留足 `>=12%` 空白间距）：",
+        *[f"  {i + 1}. **{p[0]}**：{p[3]}；" for i, p in enumerate(spec["poses"])],
+        "- 输出要求：请直接输出高清完整的单张 1:1 `2×2` 四宫格大图，不要拆成多张碎图。",
+    ] if x)
+
+
+def _extract_fine_batch_4poses(syn: SynthBridge, keyed: Image.Image) -> Tuple[str, List[Image.Image]]:
+    split_tier, quad_items = split_stylized_quad_2x2(syn, keyed, require_strict_quad=True)
+    slots: List[Optional[Image.Image]] = [None, None, None, None]
+    for it in quad_items:
+        idx = {"front": 0, "side": 1, "sleep": 2, "hold": 3}.get(str(it.get("anchorKey") or ""))
+        if idx is not None and slots[idx] is None:
+            slots[idx] = it["image"]
+    if any(s is None for s in slots):
+        fg = np.array(keyed.convert("RGBA"), dtype=np.uint8)[:, :, 3] > 16
+        h, w = fg.shape
+        gy, _, _ = find_clean_valley(fg.sum(axis=1), int(h * 0.32), int(h * 0.68), min_side_area=40)
+        gx_t, _, _ = find_clean_valley(fg[:gy, :].sum(axis=0), int(w * 0.30), int(w * 0.70), min_side_area=30)
+        gx_b, _, _ = find_clean_valley(fg[gy:, :].sum(axis=0), int(w * 0.30), int(w * 0.70), min_side_area=30)
+        for i, box in enumerate([(0, 0, gx_t, gy), (gx_t, 0, w, gy), (0, gy, gx_b, h), (gx_b, gy, w, h)]):
+            if slots[i] is None:
+                c_im = keyed.crop(box)
+                slots[i] = pad_clean_single(syn, c_im if syn._has_visible_foreground(c_im, min_pixels=24) else keyed)
+        split_tier = "valley_quad_fallback" if split_tier == "none" else split_tier
+    return split_tier, [s if s is not None else pad_clean_single(syn, keyed) for s in slots]
+
+
+def _synthesize_fine_batches_atlas(syn: SynthBridge, batches_map: Dict[int, List[Image.Image]]) -> Image.Image:
+    b1, b2, b3, mod = batches_map.get(1), batches_map.get(2), batches_map.get(3), syn.mod
+    front_cell = syn.normalize_view_cell(b1[0] if b1 else (b2[0] if b2 else next(iter(batches_map.values()))[0]))
+    side_r, side_l = (syn.normalize_view_cell(b1[2]) if b1 else front_cell), (syn.normalize_view_cell(b1[3]) if b1 else None)
+    if mod is not None and hasattr(mod, "_synthesize_8x11_atlas"):
+        atlas, _ = mod._synthesize_8x11_atlas(
+            front_cell, side_r, front_cell, has_real_side=bool(b1), has_real_back=False,
+            side_left_cell=side_l, has_left_side=bool(b1), has_right_side=bool(b1),
+            sleep_cell=(b3[0] if b3 else None), hold_cell=(b2[2] if b2 else None),
+        )
+    else:
+        atlas = Image.new("RGBA", (ATLAS_W, ATLAS_H), (0, 0, 0, 0))
+        for ri in range(ATLAS_ROWS):
+            for ci in range(ATLAS_COLS):
+                atlas.alpha_composite(front_cell, (ci * CELL_W, ri * CELL_H))
+
+    def _put(ri: int, ci: int, tile: Image.Image) -> None:
+        atlas.paste((0, 0, 0, 0), (ci * CELL_W, ri * CELL_H, (ci + 1) * CELL_W, (ri + 1) * CELL_H))
+        atlas.alpha_composite(tile, (ci * CELL_W, ri * CELL_H))
+
+    def _lock_head(sp: Image.Image, frac: float = 0.55) -> Image.Image:
+        nc = syn.normalize_view_cell(sp)
+        if mod is not None and hasattr(mod, "_composite_lower_body_lock"):
+            try:
+                return mod._composite_lower_body_lock(front_cell, nc, split_frac=frac, band_half=9)
+            except Exception:
+                pass
+        return nc
+
+    if b1:
+        bc = _lock_head(b1[1], 0.56)
+        for ci, t in enumerate([front_cell, syn._articulate_cell(front_cell, 0.4), syn._articulate_cell(bc, 0.3), bc, syn._articulate_cell(bc, -0.2), syn._articulate_cell(front_cell, 0.2)]):
+            _put(0, ci, t)
+    if b2:
+        wc = syn.normalize_view_cell(b2[0])
+        for ci, t in enumerate([front_cell, syn._articulate_cell(wc, -1.4), syn._articulate_cell(wc, 1.8), wc]):
+            _put(3, ci, t)
+        jt = syn._crop_tight(b2[1])
+        jb = mod.normalize_view_cell(jt, target_h=156.0, max_w=160.0, bottom_excl=200) if (mod and hasattr(mod, "normalize_view_cell")) else syn.normalize_view_cell(jt)
+        for ci, (ang, sx, sy, dy) in enumerate([(0.0, 1.08, 0.86, 0.0), (-2.0, 0.92, 1.08, -12.0), (0.0, 0.98, 0.98, -24.0), (2.0, 0.94, 1.05, -10.0), (0.0, 1.06, 0.88, 0.0)]):
+            _put(4, ci, mod._articulate_cell(jb, angle_deg=ang, sx=sx, sy=sy, dy=dy, bottom_excl=200) if (mod and hasattr(mod, "_articulate_cell")) else jb)
+        tc_base, q_bub = _lock_head(b2[3], 0.53), (mod._load_or_draw_question_bubble() if (mod and hasattr(mod, "_load_or_draw_question_bubble")) else None)
+        for ci, ang in enumerate([0.0, -2.5, -5.0, -7.5, -9.5, -6.5, -3.5, -1.5]):
+            tc = front_cell.copy() if ci == 0 else syn._articulate_cell(tc_base, angle_deg=ang, head_dx=ang * 0.16)
+            if ci in (3, 4, 7) and q_bub is not None and hasattr(mod, "_overlay_bubble_smart") and not (hasattr(mod, "_has_upper_right_bubble") and mod._has_upper_right_bubble(tc)):
+                tc = mod._overlay_bubble_smart(tc, q_bub, prefer_xy=(135, 12), x_range=(126, 143), y_range=(6, 24))
+            _put(5, ci, tc)
+    if b3:
+        yc_base = syn.normalize_view_cell(b3[1])
+        ya = np.array(yc_base, dtype=np.int32)
+        has_pink = int(((ya[:, :, 3] > 32) & (ya[:, :, 0] >= 145) & ((ya[:, :, 0] - ya[:, :, 1]) >= 32) & (ya[:, :, 2] >= 70)).sum()) >= 40
+        for ci, ang in enumerate([-1.8, -3.6, -2.0, 1.2, 2.4, -0.6]):
+            yc = syn._articulate_cell(yc_base, angle_deg=ang)
+            if not has_pink and mod and hasattr(mod, "_draw_mini_yarn_orb"):
+                yc.alpha_composite(mod._draw_mini_yarn_orb(ci * 45.0), (24 + (ci % 3) * 3, 173 - (ci % 2) * 2))
+            _put(7, ci, yc)
+        rc, gc = _lock_head(b3[2], 0.56), _lock_head(b3[3], 0.53)
+        for ci, ang in enumerate([0.0, 1.2, 2.0, 1.0, -1.0, -0.4]):
+            _put(8, ci, syn._articulate_cell(rc, angle_deg=ang))
+        for ri, ci, ang in [(9, 0, 0.0), (9, 1, 2.0), (9, 2, 3.8), (10, 6, -3.5), (10, 7, -1.8)]:
+            _put(ri, ci, syn._articulate_cell(gc, angle_deg=ang, head_dx=ang * 0.4))
+    return atlas
+
+
+def _ingest_fine_batch(
+    syn: SynthBridge, session_dir: Path, session_id: str, batch_index: int,
+    raw_rgba: Image.Image, orig_path: Optional[Path], source_mode: str, elapsed_ms: int, asymmetric: bool,
+) -> Dict[str, Any]:
+    keyed = matte_image_auto(syn, raw_rgba, orig_path=orig_path, keep_yellow_butterfly=True)
+    if not syn._has_visible_foreground(keyed, min_pixels=48):
+        raise PipelineError("EMPTY_IMAGE", "图像去背后没有检测到有效卡通角色。")
+    split_tier, poses4 = _extract_fine_batch_4poses(syn, keyed)
+    batches_root, b_dir = session_dir / "batches", session_dir / "batches" / f"batch_{batch_index}"
+    b_dir.mkdir(parents=True, exist_ok=True)
+    pose_files = [str((b_dir / f"pose_{i}.png").resolve()) for i in range(4)]
+    for i, pim in enumerate(poses4):
+        atomic_save_image(pim, b_dir / f"pose_{i}.png", fmt="PNG")
+    if batch_index == 1:
+        _render_2x2_white_card(syn, poses4, session_dir / "batch_1_raw.png")
+    atomic_write_json(batches_root / f"batch_{batch_index}.json", {"batchIndex": batch_index, "title": _FINE_BATCHES[batch_index]["title"], "splitTier": split_tier, "poses": pose_files, "updatedAt": int(time.time())})
+
+    batches_map, all_previews, batch_previews = {}, [], {}
+    for bi in (1, 2, 3):
+        d_i = batches_root / f"batch_{bi}"
+        if all((d_i / f"pose_{k}.png").is_file() for k in range(4)):
+            imgs_i, prev_i = [], []
+            for k in range(4):
+                p_k = d_i / f"pose_{k}.png"
+                with Image.open(p_k) as oim:
+                    oim.load()
+                    cp_im = oim.convert("RGBA")
+                imgs_i.append(cp_im)
+                _, p_key, p_lbl, _, _ = _FINE_BATCHES[bi]["poses"][k]
+                du = image_to_data_url(cp_im, max_dim=320)
+                all_previews.append({"key": f"b{bi}_{p_key}", "label": p_lbl, "path": str(p_k.resolve()), "dataUrl": du})
+                prev_i.append({"key": f"b{bi}_{p_key}", "label": p_lbl, "dataUrl": du})
+            batches_map[bi], batch_previews[str(bi)] = imgs_i, prev_i
+
+    completed, atlas_8x11, b_ref = sorted(batches_map.keys()), _synthesize_fine_batches_atlas(syn, batches_map), (batches_map.get(1) or poses4)
+    anchor_items = [
+        {"image": b_ref[0], "name": "stylized_front.png", "roleHint": "front", "anchorKey": "front"},
+        {"image": b_ref[2], "name": "stylized_side.png", "roleHint": "right_side", "anchorKey": "side"},
+        *([{"image": batches_map[3][0], "name": "stylized_sleep.png", "roleHint": "action", "anchorKey": "sleep"}] if 3 in batches_map else []),
+        *([{"image": batches_map[2][2], "name": "stylized_hold.png", "roleHint": "action", "anchorKey": "hold"}] if 2 in batches_map else []),
+    ]
+    return persist_cartoon_session(
+        session_dir=session_dir, session_id=session_id, detected_kind="sheet-8x11",
+        raw_sheet_im=raw_rgba, keyed_sheet_im=atlas_8x11, anchor_items=anchor_items, preview_items_override=all_previews,
+        summary={"mode": "full", "source": source_mode, "splitTier": split_tier, "elapsedMs": elapsed_ms, "batchIndex": batch_index, "batchTotal": 3, "completedBatches": completed, "asymmetric": asymmetric},
+        extra_fields={"mode": "full", "layout": "codex-v2-8x11", "cols": 8, "rows": 11, "batchIndex": batch_index, "batchTotal": 3, "completedBatches": completed, "batchPreviews": batch_previews},
+    )
+
+
 def action_prepare_bundle(config: Dict[str, Any], syn: SynthBridge) -> Dict[str, Any]:
     client_id = str(cfg_get(config, "clientId", "client_id", default="workbuddy") or "workbuddy").strip().lower()
     cat_name = str(cfg_get(config, "catName", "cat_name", default="我家猫咪") or "我家猫咪").strip()
-    trait = str(cfg_get(config, "trait", default="") or "").strip()
-    custom_prompt = str(cfg_get(config, "customPrompt", "custom_prompt", default="") or "").strip()
-    asymmetric = bool(cfg_get(config, "asymmetric", default=False))
-    reveal_requested = bool(cfg_get(config, "revealInFinder", "reveal_in_finder", default=False))
-
-    bundle_dir_raw = str(cfg_get(config, "bundle_dir", "bundleDir", default="") or "").strip()
-    if bundle_dir_raw:
-        bundle_dir = Path(bundle_dir_raw).expanduser().resolve()
-    else:
-        slug = sanitize_slug(cat_name, "cat")
-        bundle_dir = (Path.home() / ".meow-pet" / "bundles" / f"{slug}-{uuid.uuid4().hex[:8]}").resolve()
+    trait, custom_prompt = str(cfg_get(config, "trait", default="") or "").strip(), str(cfg_get(config, "customPrompt", "custom_prompt", default="") or "").strip()
+    asymmetric, reveal_req = bool(cfg_get(config, "asymmetric", default=False)), bool(cfg_get(config, "revealInFinder", "reveal_in_finder", default=False))
+    _mode, batch_index, batch_total = _parse_fine_batch_req(config)
+    b_raw = str(cfg_get(config, "bundle_dir", "bundleDir", default="") or "").strip()
+    bundle_dir = Path(b_raw).expanduser().resolve() if b_raw else (Path.home() / ".meow-pet" / "bundles" / f"{sanitize_slug(cat_name, 'cat')}-{uuid.uuid4().hex[:8]}").resolve()
     bundle_dir.mkdir(parents=True, exist_ok=True)
+    s_raw = cfg_get(config, "styleRef", "style_ref", default={})
+    style_text = str((s_raw.get("styleText") or s_raw.get("style_text") if isinstance(s_raw, dict) else "") or cfg_get(config, "styleText", "style_text", default="") or "").strip()
 
-    style_ref_raw = cfg_get(config, "styleRef", "style_ref", default={})
-    style_text = str(
-        (style_ref_raw.get("styleText") or style_ref_raw.get("style_text") if isinstance(style_ref_raw, dict) else "")
-        or cfg_get(config, "styleText", "style_text", default="")
-        or ""
-    ).strip()
-
-    src_style_im, style_type, _ = _locate_style_source(config)
-    has_style_image = style_type != "none"
-
-    subject_items = _load_subject_inputs(config)
-    if has_style_image:
-        style_out = bundle_dir / "1-画风参考.png"
-        subj_out = bundle_dir / "2-我家猫咪参考.png"
-        prompt_out = bundle_dir / "3-发送指令.txt"
-        export_style_reference_png(syn, src_style_im, style_type, style_out)
-        build_subject_reference_sheet(subject_items, subj_out)
-    else:
-        style_out = None
-        subj_out = bundle_dir / "1-我家猫咪参考.png"
-        prompt_out = bundle_dir / "2-发送指令.txt"
+    session_id, anchor_from_b1, style_out = "", False, None
+    if batch_total == 3:
+        session_id, session_dir = _resolve_cartoon_session(config)
+        if batch_index in (2, 3) and _export_fine_lock_and_guide(config, syn, session_dir, batch_index, bundle_dir / "01-character-lock.png", bundle_dir / "02-pose-guide.png"):
+            anchor_from_b1, has_style_image, style_out, subj_out, prompt_out = True, True, bundle_dir / "01-character-lock.png", bundle_dir / "02-pose-guide.png", bundle_dir / "3-发送指令.txt"
+    if not anchor_from_b1:
+        src_style_im, style_type, _ = _locate_style_source(config)
+        has_style_image, subject_items = (style_type != "none"), _load_subject_inputs(config)
+        style_out = export_style_reference_png(syn, src_style_im, style_type, bundle_dir / "1-画风参考.png") if has_style_image else None
+        subj_out, prompt_out = bundle_dir / ("2-我家猫咪参考.png" if has_style_image else "1-我家猫咪参考.png"), bundle_dir / ("3-发送指令.txt" if has_style_image else "2-发送指令.txt")
         build_subject_reference_sheet(subject_items, subj_out)
 
-    generated_prompt = build_chinese_cartoon_bundle_prompt(
-        client_id=client_id,
-        cat_name=cat_name,
-        trait=trait,
-        asymmetric=asymmetric,
-        has_style_image=has_style_image,
-        style_text=style_text,
-    )
-    final_prompt = custom_prompt if custom_prompt else generated_prompt
+    final_prompt = custom_prompt or (_build_fine_batch_prompt(batch_index, cat_name, trait, asymmetric, anchor_from_b1, has_style_image, style_text) if batch_total == 3 else build_chinese_cartoon_bundle_prompt(client_id, cat_name, trait, asymmetric, has_style_image, style_text))
     atomic_write_text(prompt_out, final_prompt + "\n")
-
     revealed = False
-    if reveal_requested and bool(cfg_get(config, "execute_reveal", "executeReveal", default=False)):
-        if sys.platform == "darwin":
-            try:
-                rev_targets = [str(style_out), str(subj_out)] if style_out is not None else [str(subj_out)]
-                subprocess.Popen(["open", "-R", *rev_targets], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                revealed = True
-            except Exception:
-                revealed = False
-
-    return {
-        "ok": True,
-        "bundleDir": str(bundle_dir),
-        "hasStyleImage": has_style_image,
-        "styleImagePath": str(style_out) if style_out is not None else "",
-        "subjectImagePath": str(subj_out),
-        "promptFilePath": str(prompt_out),
-        "stylePreviewDataUrl": file_to_preview_data_url(style_out, max_dim=480) if style_out is not None else "",
-        "subjectPreviewDataUrl": file_to_preview_data_url(subj_out, max_dim=560),
-        "prompt": final_prompt,
-        "revealed": revealed,
+    if reveal_req and bool(cfg_get(config, "execute_reveal", "executeReveal", default=False)) and sys.platform == "darwin":
+        try:
+            subprocess.Popen(["open", "-R", *([str(style_out), str(subj_out)] if style_out else [str(subj_out)])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            revealed = True
+        except Exception:
+            revealed = False
+    res: Dict[str, Any] = {
+        "ok": True, "bundleDir": str(bundle_dir), "hasStyleImage": has_style_image,
+        "styleImagePath": str(style_out) if style_out else "", "subjectImagePath": str(subj_out), "promptFilePath": str(prompt_out),
+        "stylePreviewDataUrl": file_to_preview_data_url(style_out, max_dim=480) if style_out else "",
+        "subjectPreviewDataUrl": file_to_preview_data_url(subj_out, max_dim=560), "prompt": final_prompt, "revealed": revealed,
     }
+    if batch_total == 3:
+        res.update({"sessionId": session_id, "batchIndex": batch_index, "batchTotal": 3, "anchorFromBatch1": anchor_from_b1})
+    return res
 
 
 def action_generate_cartoon(config: Dict[str, Any], syn: SynthBridge) -> Dict[str, Any]:
     start_ms = int(time.time() * 1000)
     provider = str(cfg_get(config, "provider", default="agy") or "agy").strip().lower()
-    if provider == "antigravity":
-        provider = "agy"
-    elif provider in ("openai", "api"):
-        provider = "openai-compatible"
+    provider = "agy" if provider == "antigravity" else ("openai-compatible" if provider in ("openai", "api") else provider)
     if provider not in ("agy", "gemini", "openai-compatible"):
         raise PipelineError("INVALID_PROVIDER", f"不支持的生成引擎：{provider}（可选 agy / gemini / openai-compatible）。")
 
-    mode = str(cfg_get(config, "mode", default="fast") or "fast").strip().lower()
-    if mode not in ("fast", "full"):
-        mode = "fast"
-
+    mode, batch_index, batch_total = _parse_fine_batch_req(config)
     cat_name = str(cfg_get(config, "catName", "cat_name", "variantName", "variant_name", default="猫咪") or "猫咪").strip()
-    trait = str(cfg_get(config, "trait", default="") or "").strip()
-    custom_prompt = str(cfg_get(config, "customPrompt", "custom_prompt", default="") or "").strip()
-    asymmetric = bool(cfg_get(config, "asymmetric", default=False))
-    api_key = str(cfg_get(config, "apiKey", "api_key", default="") or "").strip()
-    base_url = str(cfg_get(config, "baseUrl", "base_url", default="") or "").strip()
-    model_name = str(cfg_get(config, "model", default="") or "").strip()
+    trait, custom_prompt = str(cfg_get(config, "trait", default="") or "").strip(), str(cfg_get(config, "customPrompt", "custom_prompt", default="") or "").strip()
+    asymmetric = bool(cfg_get(config, "asymmetric", default=(batch_total == 3)))
+    api_key, base_url, model_name = str(cfg_get(config, "apiKey", "api_key", default="") or "").strip(), str(cfg_get(config, "baseUrl", "base_url", default="") or "").strip(), str(cfg_get(config, "model", default="") or "").strip()
     concurrency = int(cfg_get(config, "concurrency", default=os.environ.get("MEOWPET_AI_CONCURRENCY", 5)) or 5)
-
-    session_id = str(cfg_get(config, "sessionId", "session_id", default="") or f"cs-{uuid.uuid4().hex[:12]}").strip()
-    session_dir_raw = str(cfg_get(config, "session_dir", "sessionDir", default="") or "").strip()
-    if session_dir_raw:
-        session_dir = Path(session_dir_raw).expanduser().resolve()
-    else:
-        session_dir = (Path.home() / ".meow-pet" / "sessions" / session_id).resolve()
-    session_dir.mkdir(parents=True, exist_ok=True)
-
-    style_ref_raw = cfg_get(config, "styleRef", "style_ref", default={})
-    style_text = str(
-        (style_ref_raw.get("styleText") or style_ref_raw.get("style_text") if isinstance(style_ref_raw, dict) else "")
-        or cfg_get(config, "styleText", "style_text", default="")
-        or ""
-    ).strip()
-
-    subject_items = _load_subject_inputs(config)
-    src_style_im, style_type, detected_style_atlas = _locate_style_source(config)
-    has_style_image = style_type != "none"
+    session_id, session_dir = _resolve_cartoon_session(config)
+    s_raw = cfg_get(config, "styleRef", "style_ref", default={})
+    style_text = str((s_raw.get("styleText") or s_raw.get("style_text") if isinstance(s_raw, dict) else "") or cfg_get(config, "styleText", "style_text", default="") or "").strip()
 
     stage_root = Path(cfg_get(config, "stage_root", "stageRoot", default=str(Path.home() / ".meow-pet" / "cache"))).expanduser()
     stage_root.mkdir(parents=True, exist_ok=True)
     stage_dir = Path(tempfile.mkdtemp(prefix="ai-pack-", dir=str(stage_root)))
 
-    try:
-        staged_style: Optional[Path] = None
-        if has_style_image:
-            staged_style = stage_dir / "style_reference.png"
-            export_style_reference_png(syn, src_style_im, style_type, staged_style)
+    if batch_total == 3:
+        try:
+            lock_p, guide_p, out_raw_p = stage_dir / "01-character-lock.png", stage_dir / "02-pose-guide.png", stage_dir / f"fine_batch_{batch_index}.png"
+            anchored = batch_index in (2, 3) and _export_fine_lock_and_guide(config, syn, session_dir, batch_index, lock_p, guide_p)
+            if anchored:
+                ref_paths, has_style_im = [lock_p, guide_p], True
+            else:
+                src_st, st_type, _ = _locate_style_source(config)
+                has_style_im, subj_p = (st_type != "none"), build_subject_reference_sheet(_load_subject_inputs(config), stage_dir / "subject_reference_sheet.png")
+                ref_paths = [export_style_reference_png(syn, src_st, st_type, stage_dir / "style_reference.png"), subj_p] if has_style_im else [subj_p]
+            if provider == "agy":
+                agy_bin = resolve_agy_binary(str(cfg_get(config, "agy_bin", "agyPath", default="") or ""))
+                if not agy_bin:
+                    raise PipelineError("MODEL_UNAVAILABLE", "未找到本机 Antigravity 命令（agy），请安装登录或切换至外部画图工具。")
+                img_strs, spec = [str(p) for p in ref_paths], _FINE_BATCHES[batch_index]
+                descs = [
+                    f"- Image #1 (`{ref_paths[0]}`) is the **STRICT Finalized Batch 1 Character Lock** — keep 100% identical art style, chibi ratio, spots, L/R asymmetric markings, paw socks, and eye color!",
+                    f"- Image #2 (`{ref_paths[1]}`) is ONLY the **monochrome 2×2 Pose Guide** for the 4 actions — NEVER copy Image #2's gray color!",
+                ] if anchored else [f"- Image #{i + 1} (`{p}`): {'Art Style Benchmark ONLY (do NOT copy coat colors)' if (has_style_im and i == 0) else ('Real Cat Photo Reference for ' + cat_name)}" for i, p in enumerate(ref_paths)]
+                agy_prompt = build_agy_single_call_prompt(
+                    role_title=f"2x2 cartoon sprite batch {batch_index}/3 ({spec['title']})",
+                    image_paths=img_strs, image_name=f"stylized_fine_batch_{batch_index}_2x2", image_descriptions=descs,
+                    layout_instruction="`1:1` square **`2×2` four-quadrant sprite batch** on pure flat `#00FF00` chroma-key green",
+                    frame_instructions=[
+                        PHOTO_DETAIL_AUDIT_EN if asymmetric else "- Keep markings consistent across all 4 poses.",
+                        *([f"- User Priority Visual Details: {trait}."] if trait else []),
+                        *[f"- **{p[0]} ({p[1]})**: {p[4]}" for p in spec["poses"]],
+                        "- **Strict Quadrant Spatial Budget**: Top row `y < 46%`, Bottom row `y > 54%`, Left col `x < 46%`, Right col `x > 54%`, keeping `>= 12%` clean `#00FF00` gutters!",
+                    ],
+                    extra_note=custom_prompt,
+                )
+                shutil.copyfile(run_agy_sheet_job(agy_bin=agy_bin, stage_dir=stage_dir, prompt=agy_prompt, ignored_paths=img_strs, timeout_s=240, retries=1), out_raw_p)
+            else:
+                api_prompt = custom_prompt or _build_fine_batch_prompt(batch_index, cat_name, trait, asymmetric, anchored, has_style_im, style_text, lang="en", bg_green=True)
+                fn_api = call_gemini_image_api if provider == "gemini" else call_openai_compatible_image_api
+                atomic_write_bytes(out_raw_p, fn_api(api_key=api_key, prompt=api_prompt, image_paths=ref_paths, base_url=base_url, model=model_name, timeout_s=120))
+            with Image.open(out_raw_p) as oim:
+                oim.load()
+                raw_b_im = oim.convert("RGBA")
+            return _ingest_fine_batch(syn, session_dir, session_id, batch_index, raw_b_im, out_raw_p, provider, int(time.time() * 1000) - start_ms, asymmetric)
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
 
-        subject_sheet = stage_dir / "subject_reference_sheet.png"
-        build_subject_reference_sheet(subject_items, subject_sheet)
+    subject_items = _load_subject_inputs(config)
+    src_style_im, style_type, detected_style_atlas = _locate_style_source(config)
+    has_style_image = style_type != "none"
+
+    try:
+        staged_style: Optional[Path] = export_style_reference_png(syn, src_style_im, style_type, stage_dir / "style_reference.png") if has_style_image else None
+        subject_sheet = build_subject_reference_sheet(subject_items, stage_dir / "subject_reference_sheet.png")
 
         stage_a_start = int(time.time() * 1000)
         raw_stage_a_path = stage_dir / "stage_a_output.png"
@@ -4036,13 +4310,9 @@ def action_generate_cartoon(config: Dict[str, Any], syn: SynthBridge) -> Dict[st
 
 def action_import_result(config: Dict[str, Any], syn: SynthBridge) -> Dict[str, Any]:
     start_ms = int(time.time() * 1000)
-    session_id = str(cfg_get(config, "sessionId", "session_id", default="") or f"cs-{uuid.uuid4().hex[:12]}").strip()
-    session_dir_raw = str(cfg_get(config, "session_dir", "sessionDir", default="") or "").strip()
-    if session_dir_raw:
-        session_dir = Path(session_dir_raw).expanduser().resolve()
-    else:
-        session_dir = (Path.home() / ".meow-pet" / "sessions" / session_id).resolve()
-    session_dir.mkdir(parents=True, exist_ok=True)
+    _mode, batch_index, batch_total = _parse_fine_batch_req(config)
+    session_id, session_dir = _resolve_cartoon_session(config)
+    asymmetric = bool(cfg_get(config, "asymmetric", default=True))
 
     img_path_raw = str(cfg_get(config, "image_path", "imagePath", "path", default="") or "").strip()
     img_data_url = str(cfg_get(config, "imageDataUrl", "image_data_url", "dataUrl", "base64", default="") or "").strip()
@@ -4066,6 +4336,12 @@ def action_import_result(config: Dict[str, Any], syn: SynthBridge) -> Dict[str, 
     except Exception:
         pass
     raw_rgba = raw_im.convert("RGBA")
+    if batch_total == 3:
+        return _ingest_fine_batch(
+            syn=syn, session_dir=session_dir, session_id=session_id, batch_index=batch_index,
+            raw_rgba=raw_rgba, orig_path=orig_path, source_mode="import",
+            elapsed_ms=int(time.time() * 1000) - start_ms, asymmetric=asymmetric,
+        )
     keyed = matte_image_auto(syn, raw_rgba, orig_path=orig_path, keep_yellow_butterfly=True)
     if not syn._has_visible_foreground(keyed, min_pixels=48):
         raise PipelineError("EMPTY_IMAGE", "导入的图片去背后没有检测到有效卡通角色。")

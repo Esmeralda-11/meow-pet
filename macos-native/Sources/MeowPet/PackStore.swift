@@ -897,23 +897,49 @@ public final class PackStore {
         return ["ok": true, "opened": true, "appName": title, "appPath": appURL.path]
     }
 
+    private func resolveCartoonSessionId(_ rawJSON: [String: Any]) -> String {
+        if let raw = (rawJSON["sessionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty, Self.isValidIdentifier(raw) {
+            return raw
+        }
+        return "cs-\(UUID().uuidString.lowercased().prefix(12))"
+    }
+
+    private func resolveFineBatchParams(_ rawJSON: [String: Any]) -> (mode: String, batchIndex: Int, batchTotal: Int) {
+        let mode = ((rawJSON["mode"] as? String) == "full") ? "full" : "fast"
+        let rawTotal = (rawJSON["batchTotal"] as? Int) ?? (mode == "full" ? 3 : 1)
+        let rawIdx = (rawJSON["batchIndex"] as? Int) ?? 1
+        let isFine3 = (rawTotal == 3) || (mode == "full" && (1...3).contains(rawIdx))
+        return (isFine3 || mode == "full" ? "full" : "fast", (1...3).contains(rawIdx) ? rawIdx : 1, isFine3 ? 3 : 1)
+    }
+
     public func prepareCartoonBundle(rawJSON: [String: Any]) throws -> [String: Any] {
         let (pyBin, cartoonURL, synthURL) = try requireCartoonToolchain()
+        pruneStaleCartoonSessions()
         let catName = ((rawJSON["catName"] as? String) ?? (rawJSON["variantName"] as? String) ?? "猫咪").trimmingCharacters(in: .whitespacesAndNewlines)
         let slug = Self.makeSafeSlug(catName, fallback: "cat")
         let stamp = Int(Date().timeIntervalSince1970) % 100_000
         let bundleDir = bundlesDir.appendingPathComponent("\(slug)-\(stamp)", isDirectory: true)
+        let sessionId = resolveCartoonSessionId(rawJSON)
+        let sessionDir = cartoonSessionsDir.appendingPathComponent(sessionId, isDirectory: true)
+        let batch = resolveFineBatchParams(rawJSON)
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("meow-bundle-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: bundleDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: sessionDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmpDir) }
 
-        let inputs = try materializeUploadList(rawJSON: rawJSON, tmpDir: tmpDir)
+        let inputs = (try? materializeUploadList(rawJSON: rawJSON, tmpDir: tmpDir)) ?? []
         let styleCfg = try resolveStyleRefConfig(rawJSON["styleRef"], tmpDir: tmpDir)
 
         let cfg: [String: Any] = [
             "synthesizer_path": synthURL.path,
             "bundle_dir": bundleDir.path,
+            "session_id": sessionId,
+            "session_dir": sessionDir.path,
+            "mode": batch.mode,
+            "batchIndex": batch.batchIndex,
+            "batchTotal": batch.batchTotal,
             "client_id": (rawJSON["clientId"] as? String) ?? "workbuddy",
             "cat_name": catName.isEmpty ? "新猫咪" : catName,
             "trait": (rawJSON["trait"] as? String) ?? "",
@@ -945,14 +971,15 @@ public final class PackStore {
     public func generateCartoon(rawJSON: [String: Any]) throws -> [String: Any] {
         let (pyBin, cartoonURL, synthURL) = try requireCartoonToolchain()
         pruneStaleCartoonSessions()
-        let sessionId = "cs-\(UUID().uuidString.lowercased().prefix(12))"
+        let sessionId = resolveCartoonSessionId(rawJSON)
         let sessionDir = cartoonSessionsDir.appendingPathComponent(sessionId, isDirectory: true)
+        let batch = resolveFineBatchParams(rawJSON)
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("meow-gen-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: sessionDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmpDir) }
 
-        let inputs = try materializeUploadList(rawJSON: rawJSON, tmpDir: tmpDir)
+        let inputs = (try? materializeUploadList(rawJSON: rawJSON, tmpDir: tmpDir)) ?? []
         let styleCfg = try resolveStyleRefConfig(rawJSON["styleRef"], tmpDir: tmpDir)
         let provider = ((rawJSON["provider"] as? String) ?? "agy").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
@@ -961,7 +988,9 @@ public final class PackStore {
             "session_id": sessionId,
             "session_dir": sessionDir.path,
             "provider": provider,
-            "mode": ((rawJSON["mode"] as? String) == "full") ? "full" : "fast",
+            "mode": batch.mode,
+            "batchIndex": batch.batchIndex,
+            "batchTotal": batch.batchTotal,
             "agyPath": Self.findAgyBinary() ?? "",
             "agy_bin": Self.findAgyBinary() ?? "",
             "cat_name": ((rawJSON["catName"] as? String) ?? "新猫咪").trimmingCharacters(in: .whitespacesAndNewlines),
@@ -985,21 +1014,25 @@ public final class PackStore {
         guard let imgData = VisionCutout.decodeBase64Image(b64), !imgData.isEmpty else {
             throw Self.err("请先拖入或粘贴模型画好的卡通图片")
         }
-        let sessionId = "cs-\(UUID().uuidString.lowercased().prefix(12))"
+        let sessionId = resolveCartoonSessionId(rawJSON)
         let sessionDir = cartoonSessionsDir.appendingPathComponent(sessionId, isDirectory: true)
+        let batch = resolveFineBatchParams(rawJSON)
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("meow-imp-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: sessionDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmpDir) }
 
         let ext = Self.sniffExtension(imgData)
-        let inputURL = sessionDir.appendingPathComponent("raw_result\(ext)")
+        let inputURL = sessionDir.appendingPathComponent("raw_result_b\(batch.batchIndex)\(ext)")
         try imgData.write(to: inputURL)
 
         let cfg: [String: Any] = [
             "synthesizer_path": synthURL.path,
             "session_id": sessionId,
             "session_dir": sessionDir.path,
+            "mode": batch.mode,
+            "batchIndex": batch.batchIndex,
+            "batchTotal": batch.batchTotal,
             "image_path": inputURL.path,
             "name": (rawJSON["name"] as? String) ?? "cartoon.png",
             "cat_name": (rawJSON["catName"] as? String) ?? "新猫咪",

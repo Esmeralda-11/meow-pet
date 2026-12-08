@@ -2,6 +2,8 @@
 
 import {
   DEFAULT_CLIENTS,
+  FINE_STAGE_BATCHES,
+  getFineStageBatch,
   normalizeCapabilities,
   isDirectClient,
   loadLocalAiSettings,
@@ -64,6 +66,9 @@ const state = {
   clients: initCap.clients,
   selectedClientId: initCap.defaultClientId,
   cartoonMode: 'fast', // 'fast' | 'full'
+  activeBatchIndex: 1, // 1 | 2 | 3
+  completedBatches: [], // number[]
+  activeSessionId: '',
   asymmetric: true,
   customStyleDataUrl: '',
   customStyleName: '',
@@ -335,11 +340,80 @@ function selectCreateClient(clientId) {
     state.benchClientId = clientId;
     renderBenchClientUI();
   }
-  if (clientId !== 'antigravity' && state.cartoonMode === 'full') {
-    state.cartoonMode = 'fast';
-  }
   renderCreateClientUI();
   syncPromptBox(true);
+}
+
+function resetFineBatchState() {
+  state.activeBatchIndex = 1;
+  state.completedBatches = [];
+  state.activeSessionId = '';
+}
+
+function renderFineBatchUI() {
+  const bar = $('fine-batch-bar');
+  const pills = $('fine-batch-pills');
+  const hint = $('fine-batch-hint');
+  const genBtn = $('btn-cartoon-generate');
+  const isFull = state.cartoonMode === 'full';
+  if (!bar || !pills) return;
+
+  bar.hidden = !isFull;
+  if (!isFull) {
+    if (genBtn) genBtn.textContent = '生成卡通形象';
+    return;
+  }
+
+  const client = getClientById(state.selectedClientId);
+  const direct = isDirectClient(client);
+  const doneSet = new Set(state.completedBatches);
+  pills.innerHTML = '';
+  for (const b of FINE_STAGE_BATCHES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const isActive = b.batchIndex === state.activeBatchIndex;
+    const isDone = doneSet.has(b.batchIndex);
+    btn.className = `fine-batch-pill${isActive ? ' is-active' : ''}${isDone ? ' is-done' : ''}`;
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', String(isActive));
+    btn.disabled = state.cartoonBusy;
+    const txt = document.createElement('span');
+    txt.textContent = `${b.badge} ${b.title}`;
+    btn.appendChild(txt);
+    if (isDone) {
+      const chk = document.createElement('span');
+      chk.className = 'batch-check';
+      chk.textContent = '✓';
+      btn.appendChild(chk);
+    }
+    btn.onclick = () => {
+      if (state.cartoonBusy) return;
+      state.activeBatchIndex = b.batchIndex;
+      renderFineBatchUI();
+      updateRelayCopyByStyle();
+      syncPromptBox(true);
+    };
+    pills.appendChild(btn);
+  }
+
+  const nextMissing = [1, 2, 3].find((i) => !doneSet.has(i));
+  if (hint) {
+    if (doneSet.size >= 3) {
+      hint.textContent = '3 组 12 格全套精绘已齐活，确认满意即可送上桌面！';
+    } else if (!direct && state.activeBatchIndex > 1 && !doneSet.has(1)) {
+      hint.textContent = '建议先做第 1 组锁定角色画风（也可直接打包本组）';
+    } else if (direct && doneSet.size > 0 && nextMissing) {
+      hint.textContent = `已完成 ${doneSet.size}/3 组，再点一次直接从第 ${nextMissing} 组断点续画`;
+    } else {
+      hint.textContent = '分 3 组 2×2 绘制 12 个独立姿态，弱模型也稳出';
+    }
+  }
+
+  if (genBtn) {
+    genBtn.textContent = (doneSet.size > 0 && doneSet.size < 3 && nextMissing)
+      ? `继续精绘第 ${nextMissing}/3 组`
+      : '生成卡通形象';
+  }
 }
 
 function renderCreateClientUI() {
@@ -361,19 +435,16 @@ function renderCreateClientUI() {
   $('direct-api-inline').hidden = client.id !== 'api';
   $('api-extra-fields').hidden = client.id !== 'api';
 
-  // 全套精绘仅 Antigravity 可选
-  const fullAllowed = client.id === 'antigravity';
-  $('btn-mode-full').disabled = !fullAllowed;
-  $('btn-mode-full').title = fullAllowed ? '' : '仅 Antigravity 支持全套精绘';
-  if (!fullAllowed && state.cartoonMode === 'full') state.cartoonMode = 'fast';
+  $('btn-mode-full').disabled = false;
+  $('btn-mode-full').title = '';
   document.querySelectorAll('#seg-cartoon-mode .seg-btn').forEach((b) => {
     b.classList.toggle('is-active', b.dataset.cartoonMode === state.cartoonMode);
   });
 
-  // 外部接力第 2 格打开软件按钮与 1/2 张图文案联动
   const openBtn = $('btn-relay-open-app');
   openBtn.hidden = !client.canOpenApp;
   openBtn.textContent = `打开 ${client.name}`;
+  renderFineBatchUI();
   updateRelayCopyByStyle();
 }
 
@@ -390,8 +461,27 @@ function updateRelayCopyByStyle() {
   const pasteKey = pasteShortcutLabel();
   const prepBtn = $('btn-relay-prepare');
   const sendShort = $('relay-send-short');
-  if (prepBtn) prepBtn.textContent = hasImg ? '打包 2 张图并复制指令' : '打包猫咪参考图并复制指令';
-  if (sendShort) sendShort.textContent = hasImg ? `拖入刚打开的 2 张图，按 ${pasteKey} 发送` : `拖入刚打开的参考图，按 ${pasteKey} 发送`;
+  const importHead = $('relay-import-head');
+  if (state.cartoonMode === 'full') {
+    const idx = state.activeBatchIndex;
+    const b1Done = state.completedBatches.includes(1);
+    if (prepBtn) {
+      prepBtn.textContent = idx === 1
+        ? '打包第 1 组图并复制指令'
+        : `打包第 ${idx} 组图并复制指令（自动附带第 1 组角色锁定图）`;
+    }
+    if (sendShort) {
+      const twoImgs = (idx > 1 && b1Done) || hasImg;
+      sendShort.textContent = twoImgs
+        ? `拖入刚打开的 2 张图，按 ${pasteKey} 发送`
+        : `拖入刚打开的参考图，按 ${pasteKey} 发送`;
+    }
+    if (importHead) importHead.textContent = `3. 拖回第 ${idx} 组 2×2 图`;
+  } else {
+    if (prepBtn) prepBtn.textContent = hasImg ? '打包 2 张图并复制指令' : '打包猫咪参考图并复制指令';
+    if (sendShort) sendShort.textContent = hasImg ? `拖入刚打开的 2 张图，按 ${pasteKey} 发送` : `拖入刚打开的参考图，按 ${pasteKey} 发送`;
+    if (importHead) importHead.textContent = '3. 拖回这里变桌宠';
+  }
   applyPlatformCopy();
 }
 
@@ -925,6 +1015,7 @@ function syncPromptBox(force = false) {
     clientId: client.id,
     clientName: client.name,
     mode: state.cartoonMode,
+    batchIndex: state.cartoonMode === 'full' ? state.activeBatchIndex : 1,
     catName: $('inp-cat-name').value.trim(),
     trait: $('inp-cartoon-trait').value.trim(),
     styleType: ctx.styleType,
@@ -1358,6 +1449,16 @@ function showCartoonProgress(active, text = '') {
   $('btn-relay-prepare').disabled = active;
   if ($('btn-cartoon-commit')) $('btn-cartoon-commit').disabled = active;
   if ($('btn-cartoon-retry')) $('btn-cartoon-retry').disabled = active;
+  renderFineBatchUI();
+}
+
+function applyCompletedBatchesFromResponse(res, fallbackBatchIdx = 0) {
+  if (res?.sessionId) state.activeSessionId = res.sessionId;
+  if (Array.isArray(res?.completedBatches)) {
+    state.completedBatches = [...new Set(res.completedBatches.map(Number).filter((n) => n >= 1 && n <= 3))].sort((a, b) => a - b);
+  } else if (fallbackBatchIdx >= 1 && fallbackBatchIdx <= 3) {
+    state.completedBatches = [...new Set([...state.completedBatches, fallbackBatchIdx])].sort((a, b) => a - b);
+  }
 }
 
 function renderCartoonPreview(session) {
@@ -1389,13 +1490,16 @@ function renderCartoonPreview(session) {
     grid.appendChild(card);
   }
 
+  const batchNote = Array.isArray(session.completedBatches) && session.batchTotal === 3
+    ? `已齐 ${session.completedBatches.length}/3 组（${session.completedBatches.length * 4} 格姿态）`
+    : '';
   const elapsed = session.summary?.elapsedMs
     ? `耗时 ${Math.max(1, Math.round(session.summary.elapsedMs / 1000))} 秒`
     : '';
-  $('cartoon-preview-note').textContent = elapsed;
+  $('cartoon-preview-note').textContent = [batchNote, elapsed].filter(Boolean).join(' · ');
 }
 
-async function runCartoonGenerate() {
+async function runCartoonGenerate({ forceRestart = false } = {}) {
   const files = collectInputFilesForCartoon();
   if (!files.length) {
     setCartoonStatus('请先在第 1 步添加至少 1 张猫咪照片', 'error');
@@ -1420,20 +1524,71 @@ async function runCartoonGenerate() {
     return;
   }
 
+  const catName = $('inp-cat-name').value.trim() || '新猫咪';
+  const trait = $('inp-cartoon-trait').value.trim();
   setCartoonStatus('');
-  showCartoonProgress(
-    true,
-    state.cartoonMode === 'full' ? '正在精绘全套卡通动作，请稍候…' : '正在绘制卡通形象，大约需要十几秒…'
-  );
 
+  if (state.cartoonMode === 'full') {
+    if (forceRestart || state.completedBatches.length >= 3 || !state.activeSessionId) {
+      resetFineBatchState();
+      state.cartoonSession = null;
+    }
+    const pending = [1, 2, 3].filter((idx) => !state.completedBatches.includes(idx));
+    let currentIdx = pending[0] || 1;
+    try {
+      for (const bIdx of pending) {
+        currentIdx = bIdx;
+        state.activeBatchIndex = bIdx;
+        const bMeta = getFineStageBatch(bIdx);
+        showCartoonProgress(true, `正在精绘第 ${bIdx}/3 组：${bMeta.title}…`);
+        const res = await api('/api/workshop/cartoon/generate', {
+          method: 'POST',
+          body: JSON.stringify({
+            provider: isApi ? savedApi.provider : 'agy',
+            clientId: client.id,
+            mode: 'full',
+            batchIndex: bIdx,
+            batchTotal: 3,
+            sessionId: state.activeSessionId || undefined,
+            catName,
+            trait,
+            customPrompt: (state.promptManuallyEdited && bIdx === state.activeBatchIndex && pending.length === 1)
+              ? $('txt-cartoon-prompt').value.trim()
+              : '',
+            asymmetric: state.asymmetric,
+            styleRef,
+            files,
+            apiKey: isApi ? savedApi.apiKey : '',
+            baseUrl: isApi ? savedApi.baseUrl : '',
+            model: isApi ? savedApi.model : '',
+          }),
+        });
+        applyCompletedBatchesFromResponse(res, bIdx);
+        renderCartoonPreview(res);
+      }
+      setCartoonStatus('3 组 12 格全套精绘已齐活，确认满意即可送上桌面！', 'ok');
+    } catch (err) {
+      const msg = state.completedBatches.length > 0
+        ? `第 ${currentIdx}/3 组中断（${err.message}），已保留前 ${state.completedBatches.length} 组成果，再点一次可直接断点续画`
+        : err.message;
+      setCartoonStatus(msg, 'error');
+    } finally {
+      showCartoonProgress(false);
+      syncPromptBox(true);
+    }
+    return;
+  }
+
+  showCartoonProgress(true, '正在绘制卡通形象，大约需要十几秒…');
   try {
     const res = await api('/api/workshop/cartoon/generate', {
       method: 'POST',
       body: JSON.stringify({
         provider: isApi ? savedApi.provider : 'agy',
-        mode: client.id === 'antigravity' ? state.cartoonMode : 'fast',
-        catName: $('inp-cat-name').value.trim() || '新猫咪',
-        trait: $('inp-cartoon-trait').value.trim(),
+        clientId: client.id,
+        mode: 'fast',
+        catName,
+        trait,
         customPrompt: state.promptManuallyEdited ? $('txt-cartoon-prompt').value.trim() : '',
         asymmetric: state.asymmetric,
         styleRef,
@@ -1471,8 +1626,13 @@ async function runPrepareCartoonBundle() {
     return;
   }
 
+  const isFull = state.cartoonMode === 'full';
+  const batchIndex = isFull ? state.activeBatchIndex : 1;
+  const batchTotal = isFull ? 3 : 1;
+  const curSessionId = isFull ? (state.activeSessionId || state.cartoonSession?.sessionId || '') : '';
+
   $('btn-relay-prepare').disabled = true;
-  msgEl.textContent = '正在打包参考图…';
+  msgEl.textContent = isFull ? `正在打包第 ${batchIndex}/3 组参考图…` : '正在打包参考图…';
   msgEl.className = 'relay-state';
 
   try {
@@ -1480,15 +1640,23 @@ async function runPrepareCartoonBundle() {
       method: 'POST',
       body: JSON.stringify({
         clientId: state.selectedClientId,
+        mode: state.cartoonMode,
+        batchIndex,
+        batchTotal,
+        sessionId: curSessionId || undefined,
         catName: $('inp-cat-name').value.trim() || '新猫咪',
         trait: $('inp-cartoon-trait').value.trim(),
         customPrompt: state.promptManuallyEdited ? $('txt-cartoon-prompt').value.trim() : '',
+        asymmetric: state.asymmetric,
         styleRef,
         files,
         revealInFinder: true,
       }),
     });
 
+    if (isFull && res.sessionId) {
+      state.activeSessionId = res.sessionId;
+    }
     const finalPrompt = (state.promptManuallyEdited ? $('txt-cartoon-prompt').value.trim() : '')
       || res.prompt
       || $('txt-cartoon-prompt').value;
@@ -1515,7 +1683,9 @@ async function runPrepareCartoonBundle() {
       thumbs.hidden = false;
     }
 
-    const picLabel = pair.length >= 2 ? '2 张图' : '猫咪参考图';
+    const picLabel = res.anchorFromBatch1
+      ? '角色锁定图与动作参考图'
+      : (pair.length >= 2 ? '2 张图' : '猫咪参考图');
     msgEl.textContent = res.revealed ? `已复制指令并${fileManagerSelectVerb()} ${picLabel}` : `已打包${picLabel}并复制指令`;
     msgEl.className = 'relay-state';
   } catch (err) {
@@ -1529,23 +1699,50 @@ async function runPrepareCartoonBundle() {
 async function importCartoonResultFile(file) {
   if (!file || !file.type.startsWith('image/')) return;
   const importMsg = $('relay-import-msg');
-  importMsg.textContent = '正在识别并切分预览…';
-  showCartoonProgress(true, '正在切分卡通动作预览…');
+  const isFull = state.cartoonMode === 'full';
+  const targetBatch = isFull ? state.activeBatchIndex : 1;
+  const curSessionId = isFull ? (state.activeSessionId || state.cartoonSession?.sessionId || '') : '';
+
+  importMsg.textContent = isFull ? `正在识别第 ${targetBatch}/3 组并实时合成预览…` : '正在识别并切分预览…';
+  showCartoonProgress(true, isFull ? `正在切分第 ${targetBatch}/3 组精绘姿态…` : '正在切分卡通动作预览…');
   try {
     const imageDataUrl = await readFileAsDataURL(file, {
       allowSmartShrink: file.size > 4_500_000,
       maxSheetEdge: 3200,
     });
+    const payload = {
+      imageDataUrl,
+      name: file.name || 'cartoon-result.png',
+      catName: $('inp-cat-name').value.trim() || '新猫咪',
+      asymmetric: state.asymmetric,
+    };
+    if (isFull) {
+      payload.mode = 'full';
+      payload.batchIndex = targetBatch;
+      payload.batchTotal = 3;
+      if (curSessionId) payload.sessionId = curSessionId;
+    }
     const res = await api('/api/workshop/cartoon/import-result', {
       method: 'POST',
-      body: JSON.stringify({
-        imageDataUrl,
-        name: file.name || 'cartoon-result.png',
-        catName: $('inp-cat-name').value.trim() || '新猫咪',
-      }),
+      body: JSON.stringify(payload),
     });
+    if (isFull) {
+      applyCompletedBatchesFromResponse(res, targetBatch);
+      const nextMissing = [1, 2, 3].find((i) => !state.completedBatches.includes(i));
+      if (nextMissing) {
+        state.activeBatchIndex = nextMissing;
+        importMsg.textContent = `第 ${targetBatch}/3 组已导入！请继续打包并拖回第 ${nextMissing}/3 组`;
+      } else {
+        importMsg.textContent = '3 组 12 格全套精绘已齐活，确认满意即可送上桌面！';
+        setCartoonStatus('3 组 12 格全套精绘已齐活，确认满意即可送上桌面！', 'ok');
+      }
+      renderFineBatchUI();
+      updateRelayCopyByStyle();
+      syncPromptBox(true);
+    } else {
+      importMsg.textContent = '已导入！可继续拖入新图替换';
+    }
     renderCartoonPreview(res);
-    importMsg.textContent = '已导入！可继续拖入新图替换';
   } catch (err) {
     importMsg.textContent = err.message;
   } finally {
@@ -1576,7 +1773,10 @@ async function runCartoonCommit() {
     });
     setCartoonStatus(`「${res.variant?.name || variantName}」已送上桌面`, 'ok');
     state.cartoonSession = null;
+    resetFineBatchState();
     $('cartoon-preview-box').hidden = true;
+    renderFineBatchUI();
+    updateRelayCopyByStyle();
     await syncState();
     switchTab('gallery');
   } catch (err) {
@@ -2060,10 +2260,15 @@ function bindEvents() {
   $('btn-smart-clear').onclick = () => {
     state.smartFiles = [];
     state.smartAnalysis = null;
+    state.cartoonSession = null;
+    resetFineBatchState();
+    $('cartoon-preview-box').hidden = true;
     renderSmartItems();
     renderSmartViews();
     updateStylePhotoCardThumb();
     updateSynthesizeButton();
+    renderFineBatchUI();
+    updateRelayCopyByStyle();
     setStatus('');
     setCartoonStatus('');
   };
@@ -2098,7 +2303,7 @@ function bindEvents() {
   $('inp-direct-key').oninput = () => persistApiControls('create');
   $('inp-direct-base-url').oninput = () => persistApiControls('create');
   $('inp-direct-model').oninput = () => persistApiControls('create');
-  $('btn-cartoon-generate').onclick = runCartoonGenerate;
+  $('btn-cartoon-generate').onclick = () => runCartoonGenerate();
 
   $('btn-relay-prepare').onclick = runPrepareCartoonBundle;
   $('btn-relay-open-app').onclick = () => {
@@ -2175,11 +2380,13 @@ function bindEvents() {
 
   document.querySelectorAll('#seg-cartoon-mode .seg-btn').forEach((btn) => {
     btn.onclick = () => {
-      if (btn.disabled) return;
+      if (btn.disabled || state.cartoonBusy) return;
       state.cartoonMode = btn.dataset.cartoonMode === 'full' ? 'full' : 'fast';
       document.querySelectorAll('#seg-cartoon-mode .seg-btn').forEach((b) => {
         b.classList.toggle('is-active', b.dataset.cartoonMode === state.cartoonMode);
       });
+      renderFineBatchUI();
+      updateRelayCopyByStyle();
       syncPromptBox(true);
     };
   });
@@ -2205,7 +2412,10 @@ function bindEvents() {
   $('btn-cartoon-retry').onclick = () => {
     const client = getClientById(state.selectedClientId);
     if (isDirectClient(client)) {
-      runCartoonGenerate();
+      runCartoonGenerate({ forceRestart: true });
+    } else if (state.cartoonMode === 'full') {
+      $('relay-import-msg').textContent = `可点上方胶囊选组重新打包，或拖入第 ${state.activeBatchIndex} 组新图替换`;
+      $('relay-import-drop').focus();
     } else {
       state.cartoonSession = null;
       $('cartoon-preview-box').hidden = true;

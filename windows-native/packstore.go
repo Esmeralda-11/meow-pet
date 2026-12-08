@@ -1057,14 +1057,9 @@ func (ps *PackStore) EditFrame(req EditFrameRequest) error {
 	return nil
 }
 
-// SmartCornerCutout 纯 Go 四角+四边多簇自适应抠图（带边缘抗锯齿羽化与 <8% 主体面积安全保护）
+// SmartCornerCutout 纯 Go CIE-Lab 双模智能抠图（直接复用 cutout.go）
 func SmartCornerCutout(rawB64 string) ([]byte, error) {
-	src, _, err := weDecodeImageFromBase64(rawB64)
-	if err != nil {
-		return nil, err
-	}
-	cut := smartCutoutImage(src)
-	return weEncodePNG(cut)
+	return cutoutBase64PNG(rawB64)
 }
 
 func isWindowsStoreStubPath(p string) bool {
