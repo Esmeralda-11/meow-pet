@@ -272,8 +272,15 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
         hudStatus.state = settings.showStatusPill ? .on : .off; hudStatus.target = self; hudSub.addItem(hudStatus)
         let hudTele = NSMenuItem(title: "上下文与速率", action: #selector(menuToggleTelemetry), keyEquivalent: "")
         hudTele.state = settings.showTelemetryBar ? .on : .off; hudTele.target = self; hudSub.addItem(hudTele)
-        let hudSubs = NSMenuItem(title: "子代理", action: #selector(menuToggleSubHud), keyEquivalent: "")
+        hudSub.addItem(.separator())
+        let hudSubs = NSMenuItem(title: "子代理头顶信息", action: #selector(menuToggleSubHud), keyEquivalent: "")
         hudSubs.state = settings.showSubagentHud ? .on : .off; hudSubs.target = self; hudSub.addItem(hudSubs)
+        let hudSubName = NSMenuItem(title: "　名称与角色", action: #selector(menuToggleSubName), keyEquivalent: "")
+        hudSubName.state = settings.showSubagentName ? .on : .off; hudSubName.target = self; hudSubName.isEnabled = settings.showSubagentHud; hudSub.addItem(hudSubName)
+        let hudSubProg = NSMenuItem(title: "　任务进度", action: #selector(menuToggleSubProgress), keyEquivalent: "")
+        hudSubProg.state = settings.showSubagentProgress ? .on : .off; hudSubProg.target = self; hudSubProg.isEnabled = settings.showSubagentHud; hudSub.addItem(hudSubProg)
+        let hudSubBar = NSMenuItem(title: "　进度条", action: #selector(menuToggleSubBar), keyEquivalent: "")
+        hudSubBar.state = settings.showSubagentBar ? .on : .off; hudSubBar.target = self; hudSubBar.isEnabled = settings.showSubagentHud; hudSub.addItem(hudSubBar)
         hudSub.addItem(.separator())
         let hudShowAll = NSMenuItem(title: "全部显示", action: #selector(menuShowAllHud), keyEquivalent: "")
         hudShowAll.target = self; hudSub.addItem(hudShowAll)
@@ -404,12 +411,30 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
         _ = try? applySettingsPatch(p)
     }
     @objc private func menuToggleSubHud() {
-        var p = PetSettingsPatch(); p.showSubagentHud = !settings.showSubagentHud
+        var p = PetSettingsPatch()
+        let next = !settings.showSubagentHud
+        p.showSubagentHud = next
+        if next && !settings.showSubagentName && !settings.showSubagentProgress && !settings.showSubagentBar {
+            p.showSubagentName = true; p.showSubagentProgress = true; p.showSubagentBar = true
+        }
+        _ = try? applySettingsPatch(p)
+    }
+    @objc private func menuToggleSubName() {
+        var p = PetSettingsPatch(); p.showSubagentName = !settings.showSubagentName
+        _ = try? applySettingsPatch(p)
+    }
+    @objc private func menuToggleSubProgress() {
+        var p = PetSettingsPatch(); p.showSubagentProgress = !settings.showSubagentProgress
+        _ = try? applySettingsPatch(p)
+    }
+    @objc private func menuToggleSubBar() {
+        var p = PetSettingsPatch(); p.showSubagentBar = !settings.showSubagentBar
         _ = try? applySettingsPatch(p)
     }
     @objc private func menuShowAllHud() {
         var p = PetSettingsPatch()
         p.showSpeechBubble = true; p.showStatusPill = true; p.showTelemetryBar = true; p.showSubagentHud = true
+        p.showSubagentName = true; p.showSubagentProgress = true; p.showSubagentBar = true
         _ = try? applySettingsPatch(p)
     }
     @objc private func menuHideAllHud() {
@@ -659,6 +684,23 @@ final class AppController: NSObject, NSApplicationDelegate, BridgeDelegate {
     }
 
     func store() -> PackStore { packStore }
+
+    func notifyPackMoved(fromPackId: String, fromVariantId: String, toPackId: String, toVariantId: String) {
+        atlasCache.removeAll()
+        avatarCache.removeAll()
+        _ = packStore.reloadPacks()
+        if settings.packId == fromPackId && settings.variantId == fromVariantId {
+            settings.packId = toPackId
+            settings.variantId = toVariantId
+            try? packStore.saveSettings(settings)
+        }
+        if !headless {
+            let atlas = loadAtlas(packId: settings.packId, variantId: settings.variantId)
+            let avatar = loadAvatarImage(packId: settings.packId, variantId: settings.variantId)
+            stageWindow?.applySettings(settings, atlas: atlas, avatarImage: avatar)
+            refreshTray()
+        }
+    }
 
     func notifyPackMutated(deletedPackId: String?, deletedVariantId: String?) {
         atlasCache.removeAll()

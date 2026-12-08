@@ -55,6 +55,9 @@ const DEFAULT_SETTINGS = {
   showSpeechBubble: true,
   showStatusPill: true,
   showSubagentHud: true,
+  showSubagentName: true,
+  showSubagentProgress: true,
+  showSubagentBar: true,
   soundOn: false,
   safetyGateEnabled: true,
   interceptRiskyOnly: true,
@@ -78,8 +81,8 @@ function sanitizeSettings(raw) {
   s.variantId = typeof s.variantId === 'string' && s.variantId.trim() ? s.variantId.trim() : 'dahei';
   for (const k of [
     'petHidden', 'trayHidden', 'showTelemetryBar', 'showSpeechBubble',
-    'showStatusPill', 'showSubagentHud', 'soundOn', 'safetyGateEnabled',
-    'interceptRiskyOnly', 'interceptAllCommands', 'clickThroughLocked',
+    'showStatusPill', 'showSubagentHud', 'showSubagentName', 'showSubagentProgress', 'showSubagentBar',
+    'soundOn', 'safetyGateEnabled', 'interceptRiskyOnly', 'interceptAllCommands', 'clickThroughLocked',
   ]) {
     s[k] = Boolean(s[k]);
   }
@@ -872,6 +875,9 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       if (!isValidId(body.packId)) return sendJson(res, 400, { ok: false, error: '源分组标识无效' });
       const targetPackId = isValidId(body.targetPackId) ? body.targetPackId : makeSlug(body.targetPackName, 'group');
+      if (body.packId === targetPackId) {
+        return sendJson(res, 200, { ok: true, packs, moved: { fromPackId: body.packId, fromVariantId: body.variantId, toPackId: targetPackId, toVariantId: body.variantId } });
+      }
       const srcDir = path.join(PACKS_DIR, body.packId);
       const srcJson = path.join(srcDir, 'pack.json');
       if (!fs.existsSync(srcJson)) return sendJson(res, 404, { ok: false, error: '源猫包不存在' });
@@ -879,25 +885,75 @@ const server = http.createServer(async (req, res) => {
       const v = (srcDoc.variants || []).find((x) => x.id === body.variantId);
       if (!v) return sendJson(res, 404, { ok: false, error: '源猫咪不存在' });
       const dstDir = path.join(PACKS_DIR, targetPackId);
-      fs.mkdirSync(path.join(dstDir, v.id), { recursive: true });
-      fs.mkdirSync(path.join(dstDir, 'thumbs'), { recursive: true });
-      const srcAsset = resolveSafeChild(srcDir, v.asset);
-      if (srcAsset) fs.copyFileSync(srcAsset, path.join(dstDir, v.asset));
-      const srcThumb = v.thumb ? resolveSafeChild(srcDir, v.thumb) : null;
-      if (srcThumb) fs.copyFileSync(srcThumb, path.join(dstDir, v.thumb));
       const dstJson = path.join(dstDir, 'pack.json');
+      const title = String(body.targetPackName || '').trim() || targetPackId;
       const dstDoc = fs.existsSync(dstJson)
         ? JSON.parse(fs.readFileSync(dstJson, 'utf8'))
-        : { id: targetPackId, name: String(body.targetPackName || targetPackId), slotLabel: String(body.targetPackName || targetPackId), type: 'sprite', defaultVariant: v.id, variants: [] };
-      dstDoc.variants = [...(dstDoc.variants || []).filter((x) => x.id !== v.id), v];
+        : { id: targetPackId, name: title, slotLabel: title, type: 'sprite', defaultVariant: v.id, variants: [] };
+
+      const existingIds = new Set((dstDoc.variants || []).map((x) => x.id));
+      let nextVarId = v.id;
+      if (existingIds.has(nextVarId)) {
+        let n = 2;
+        while (existingIds.has(`${v.id}-${n}`)) n++;
+        nextVarId = `${v.id}-${n}`;
+      }
+
+      const assetBase = path.posix.basename(v.asset || 'spritesheet.webp') || 'spritesheet.webp';
+      const normAssetRel = `${nextVarId}/${assetBase}`;
+      fs.mkdirSync(path.join(dstDir, nextVarId), { recursive: true });
+      fs.mkdirSync(path.join(dstDir, 'thumbs'), { recursive: true });
+
+      const srcAsset = resolveSafeChild(srcDir, v.asset);
+      if (srcAsset && fs.existsSync(srcAsset)) {
+        const dstAsset = path.join(dstDir, normAssetRel);
+        fs.copyFileSync(srcAsset, dstAsset);
+        fs.rmSync(srcAsset, { force: true });
+        const srcAssetParent = path.dirname(srcAsset);
+        if (srcAssetParent !== srcDir && srcAssetParent.startsWith(srcDir + path.sep)) {
+          try { if (fs.readdirSync(srcAssetParent).length === 0) fs.rmdirSync(srcAssetParent); } catch {}
+        }
+      }
+
+      let normThumbRel = v.thumb;
+      const srcThumb = v.thumb ? resolveSafeChild(srcDir, v.thumb) : null;
+      if (srcThumb && fs.existsSync(srcThumb)) {
+        const ext = path.extname(v.thumb) || '.png';
+        normThumbRel = `thumbs/${nextVarId}${ext}`;
+        fs.copyFileSync(srcThumb, path.join(dstDir, normThumbRel));
+        fs.rmSync(srcThumb, { force: true });
+      }
+
+      const movedVariant = { ...v, id: nextVarId, asset: normAssetRel, ...(normThumbRel ? { thumb: normThumbRel } : {}) };
+      dstDoc.variants = [...(dstDoc.variants || []), movedVariant];
+      if (!dstDoc.defaultVariant || !dstDoc.variants.some((x) => x.id === dstDoc.defaultVariant)) {
+        dstDoc.defaultVariant = dstDoc.variants[0].id;
+      }
       atomicWriteJson(dstJson, stripPackUrls(dstDoc));
+
       srcDoc.variants = srcDoc.variants.filter((x) => x.id !== v.id);
-      if (srcDoc.variants.length === 0) fs.rmSync(srcDir, { recursive: true, force: true });
-      else atomicWriteJson(srcJson, stripPackUrls(srcDoc));
+      if (srcDoc.variants.length === 0) {
+        fs.rmSync(srcDir, { recursive: true, force: true });
+      } else {
+        if (!srcDoc.variants.some((x) => x.id === srcDoc.defaultVariant)) {
+          srcDoc.defaultVariant = srcDoc.variants[0].id;
+        }
+        atomicWriteJson(srcJson, stripPackUrls(srcDoc));
+      }
+
+      if (settings.packId === body.packId && settings.variantId === v.id) {
+        settings.packId = targetPackId;
+        settings.variantId = nextVarId;
+        atomicWriteJson(SETTINGS_PATH, settings);
+      }
       packs = scanPacks();
       ensureValidActiveSelection();
       broadcastSSE('state', buildState());
-      return sendJson(res, 200, { ok: true, packs });
+      return sendJson(res, 200, {
+        ok: true,
+        packs,
+        moved: { fromPackId: body.packId, fromVariantId: v.id, toPackId: targetPackId, toVariantId: nextVarId },
+      });
     }
 
     if (req.method === 'POST' && pathname === '/api/workshop/frame/edit') {

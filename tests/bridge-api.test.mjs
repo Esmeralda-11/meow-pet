@@ -152,6 +152,27 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     await rawRequest(port, 'POST', '/api/settings', { petHidden: false });
     const stShown = await rawRequest(port, 'GET', '/api/state');
     assert.equal(stShown.json.settings.petHidden, false);
+
+    // 子代理头顶信息总开关与分项开关持久化验证
+    const subPatch = await rawRequest(port, 'POST', '/api/settings', {
+      showSubagentHud: true,
+      showSubagentName: true,
+      showSubagentProgress: false,
+      showSubagentBar: false
+    });
+    assert.equal(subPatch.status, 200);
+    const subState = await rawRequest(port, 'GET', '/api/state');
+    assert.equal(subState.json?.settings?.showSubagentHud, true);
+    assert.equal(subState.json?.settings?.showSubagentName, true);
+    assert.equal(subState.json?.settings?.showSubagentProgress, false);
+    assert.equal(subState.json?.settings?.showSubagentBar, false);
+
+    await rawRequest(port, 'POST', '/api/settings', {
+      showSubagentHud: true,
+      showSubagentName: true,
+      showSubagentProgress: true,
+      showSubagentBar: true
+    });
   });
 
   await t.test('/api/event 状态与子代理上报及 /api/approval/request + respond 审批流', async () => {
@@ -226,6 +247,44 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     const itPack = afterRen.json.packs.find((p) => p.id === 'it-pack');
     assert.ok(itPack);
     assert.equal(itPack.variants.find((v) => v.id === 'cat-one')?.name, '改名猫');
+
+    // 跨分组互移：选中大黑后将其移入 it-pack，验证路径归一化、空源组清理、当前展示自动跟随与静态图 200
+    await rawRequest(port, 'POST', '/api/settings', { packId: 'dahei', variantId: 'dahei' });
+    const moveDahei = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
+      packId: 'dahei', variantId: 'dahei', targetPackId: 'it-pack'
+    });
+    assert.equal(moveDahei.status, 200, `移动大黑失败: ${moveDahei.text}`);
+    const afterMoveState = await rawRequest(port, 'GET', '/api/state');
+    assert.equal(afterMoveState.json?.settings?.packId, 'it-pack', '移动当前展示猫后应自动跟随到新分组');
+    assert.equal(afterMoveState.json?.settings?.variantId, 'dahei');
+    const mergedPack = afterMoveState.json?.packs?.find((p) => p.id === 'it-pack');
+    const movedDahei = mergedPack?.variants?.find((v) => v.id === 'dahei');
+    assert.ok(movedDahei, '目标分组应包含已移入的大黑');
+    assert.ok(movedDahei.asset.startsWith('dahei/'), `移入后的精灵图路径应按角色子目录归一化: ${movedDahei.asset}`);
+    const movedAssetRes = await rawRequest(port, 'GET', movedDahei.assetUrl);
+    assert.equal(movedAssetRes.status, 200, '移入后的精灵图应可正常读取');
+    assert.equal(afterMoveState.json?.packs?.some((p) => p.id === 'dahei'), false, '移空后的旧分组应自动清理');
+
+    // 将大黑移回分组 dahei，再走原有删改与恢复验证
+    const moveBack = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
+      packId: 'it-pack', variantId: 'dahei', targetPackId: 'dahei', targetPackName: '大黑'
+    });
+    assert.equal(moveBack.status, 200);
+    const backState = await rawRequest(port, 'GET', '/api/state');
+    assert.equal(backState.json?.settings?.packId, 'dahei');
+
+    // 通过新建分组名移动 cat-one，验证新建子类别并安全迁出
+    const moveNew = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
+      packId: 'it-pack', variantId: 'cat-one', targetPackName: '新分组测试'
+    });
+    assert.equal(moveNew.status, 200);
+    const newPackId = moveNew.json?.moved?.toPackId;
+    assert.ok(newPackId && newPackId !== 'it-pack');
+    // 移回 it-pack 保持后续断言路径一致
+    const moveBackCustom = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
+      packId: newPackId, variantId: 'cat-one', targetPackId: 'it-pack', targetPackName: '集成测试组'
+    });
+    assert.equal(moveBackCustom.status, 200);
 
     // 大黑现在支持改名，且因为已有其他猫，也允许删除大黑
     const renDahei = await rawRequest(port, 'POST', '/api/workshop/pack/rename', {

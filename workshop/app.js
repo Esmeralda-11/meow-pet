@@ -86,6 +86,8 @@ const state = {
   rowBusy: false,
   rowBundlePrepared: false,
   rowRedrawSession: null, // { rowSessionId, previewDataUrl, framePreviews }
+  draggingVariant: null, // { packId, variantId, name }
+  movePopoverEl: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -378,7 +380,7 @@ async function openExternalClientApp(clientId, onErr) {
 
 // ── 状态同步 ────────────────────────────────────────────────────────────
 
-async function syncState() {
+async function syncState({ forceGallery = false } = {}) {
   try {
     const data = await api('/api/state');
     state.packs = Array.isArray(data.packs) ? data.packs : [];
@@ -386,7 +388,9 @@ async function syncState() {
     state.pendingApprovals = Array.isArray(data.pendingApprovals) ? data.pendingApprovals : [];
     $('live-dot').classList.add('is-online');
     renderTopbarState();
-    renderGallery();
+    if (forceGallery || (!state.draggingVariant && !state.movePopoverEl)) {
+      renderGallery();
+    }
     renderTargetPackSelect();
     renderStyleRefSelect();
     renderSettings();
@@ -429,7 +433,88 @@ function renderApprovals() {
 
 // ── 1. 形象展厅 ──────────────────────────────────────────────────────────
 
+function closeMovePopover() {
+  if (state.movePopoverEl) {
+    state.movePopoverEl.remove();
+    state.movePopoverEl = null;
+  }
+}
+
+async function moveVariantToPack(packId, variantId, { targetPackId, targetPackName } = {}) {
+  closeMovePopover();
+  state.draggingVariant = null;
+  try {
+    const res = await api('/api/workshop/pack/move', {
+      method: 'POST',
+      body: JSON.stringify({ packId, variantId, targetPackId, targetPackName }),
+    });
+    if (res?.moved && state.benchPackId === packId && state.benchVariantId === variantId) {
+      state.benchPackId = res.moved.toPackId;
+      state.benchVariantId = res.moved.toVariantId;
+    }
+    await syncState({ forceGallery: true });
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+function openMovePopover(anchorBtn, srcPack, variant, orderedPacks) {
+  closeMovePopover();
+  const pop = document.createElement('div');
+  pop.className = 'move-popover';
+  pop.setAttribute('role', 'menu');
+
+  const others = orderedPacks.filter((p) => !p.isTemplate && p.id !== srcPack.id);
+  for (const dst of others) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'move-popover-item';
+    const nameEl = document.createElement('span');
+    nameEl.textContent = dst.slotLabel || dst.name || dst.id;
+    const cntEl = document.createElement('span');
+    cntEl.className = 'move-popover-count';
+    cntEl.textContent = String(dst.variants?.length || 0);
+    item.append(nameEl, cntEl);
+    item.onclick = (e) => {
+      e.stopPropagation();
+      moveVariantToPack(srcPack.id, variant.id, { targetPackId: dst.id });
+    };
+    pop.appendChild(item);
+  }
+
+  if (others.length > 0) {
+    const sep = document.createElement('div');
+    sep.className = 'move-popover-sep';
+    pop.appendChild(sep);
+  }
+
+  const newItem = document.createElement('button');
+  newItem.type = 'button';
+  newItem.className = 'move-popover-item is-new';
+  newItem.textContent = '+ 新建分组…';
+  newItem.onclick = async (e) => {
+    e.stopPropagation();
+    closeMovePopover();
+    const name = prompt('新建分组名称');
+    if (!name || !name.trim()) return;
+    await moveVariantToPack(srcPack.id, variant.id, { targetPackName: name.trim() });
+  };
+  pop.appendChild(newItem);
+
+  document.body.appendChild(pop);
+  state.movePopoverEl = pop;
+
+  const rect = anchorBtn.getBoundingClientRect();
+  const pw = pop.offsetWidth || 168;
+  const ph = pop.offsetHeight || 96;
+  const left = Math.min(window.innerWidth - pw - 10, Math.max(10, rect.right - pw));
+  const top = (rect.bottom + ph + 10 <= window.innerHeight) ? rect.bottom + 6 : Math.max(10, rect.top - ph - 6);
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+}
+
 function renderGallery() {
+  closeMovePopover();
   const root = $('gallery-list');
   root.innerHTML = '';
   const ordered = [...state.packs].sort((a, b) => {
@@ -444,6 +529,26 @@ function renderGallery() {
     const isReadonly = Boolean(pack.isTemplate);
     const card = document.createElement('div');
     card.className = 'card';
+    card.dataset.packId = pack.id;
+
+    if (!isReadonly) {
+      card.addEventListener('dragover', (e) => {
+        if (!state.draggingVariant || state.draggingVariant.packId === pack.id) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        card.classList.add('is-drop-target');
+      });
+      card.addEventListener('dragleave', (e) => {
+        if (!card.contains(e.relatedTarget)) card.classList.remove('is-drop-target');
+      });
+      card.addEventListener('drop', (e) => {
+        card.classList.remove('is-drop-target');
+        const drag = state.draggingVariant;
+        if (!drag || drag.packId === pack.id) return;
+        e.preventDefault();
+        moveVariantToPack(drag.packId, drag.variantId, { targetPackId: pack.id });
+      });
+    }
 
     const head = document.createElement('div');
     head.className = 'pack-head';
@@ -482,7 +587,7 @@ function renderGallery() {
           method: 'POST',
           body: JSON.stringify({ packId: pack.id, name: next.trim() }),
         });
-        syncState();
+        syncState({ forceGallery: true });
       };
       actions.append(addBtn, renBtn);
     }
@@ -494,24 +599,51 @@ function renderGallery() {
       const wrap = document.createElement('div');
       wrap.className = 'variant-wrap';
 
+      if (!isReadonly) {
+        wrap.draggable = true;
+        wrap.addEventListener('dragstart', (e) => {
+          closeMovePopover();
+          state.draggingVariant = { packId: pack.id, variantId: v.id, name: v.name };
+          wrap.classList.add('is-dragging');
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', `${pack.id}/${v.id}`);
+          }
+        });
+        wrap.addEventListener('dragend', () => {
+          state.draggingVariant = null;
+          wrap.classList.remove('is-dragging');
+          document.querySelectorAll('.card.is-drop-target').forEach((c) => c.classList.remove('is-drop-target'));
+        });
+      }
+
       const btn = document.createElement('button');
       btn.type = 'button';
       const selected = state.settings.packId === pack.id && state.settings.variantId === v.id;
       btn.className = `variant-btn${selected ? ' is-selected' : ''}`;
-      btn.innerHTML = `<img src="${v.thumbUrl || v.assetUrl || ''}" alt="" /><span class="variant-name"></span>`;
+      btn.innerHTML = `<img src="${v.thumbUrl || v.assetUrl || ''}" alt="" draggable="false" /><span class="variant-name"></span>`;
       btn.querySelector('.variant-name').textContent = v.name;
       btn.onclick = async () => {
         await api('/api/settings', {
           method: 'POST',
           body: JSON.stringify({ packId: pack.id, variantId: v.id, petHidden: false }),
         });
-        syncState();
+        syncState({ forceGallery: true });
       };
       wrap.appendChild(btn);
 
       if (!isReadonly) {
         const tools = document.createElement('div');
         tools.className = 'variant-tools';
+        const mBtn = document.createElement('button');
+        mBtn.type = 'button';
+        mBtn.className = 'mini-act';
+        mBtn.title = '移动到其他分组';
+        mBtn.textContent = '⇄';
+        mBtn.onclick = (e) => {
+          e.stopPropagation();
+          openMovePopover(mBtn, pack, v, ordered);
+        };
         const rBtn = document.createElement('button');
         rBtn.type = 'button';
         rBtn.className = 'mini-act';
@@ -525,7 +657,7 @@ function renderGallery() {
             method: 'POST',
             body: JSON.stringify({ packId: pack.id, variantId: v.id, variantName: next.trim() }),
           });
-          syncState();
+          syncState({ forceGallery: true });
         };
         const dBtn = document.createElement('button');
         dBtn.type = 'button';
@@ -543,12 +675,12 @@ function renderGallery() {
               method: 'POST',
               body: JSON.stringify({ packId: pack.id, variantId: v.id }),
             });
-            syncState();
+            syncState({ forceGallery: true });
           } catch (err) {
             alert(err.message);
           }
         };
-        tools.append(rBtn, dBtn);
+        tools.append(mBtn, rBtn, dBtn);
         wrap.appendChild(tools);
       }
 
@@ -559,8 +691,8 @@ function renderGallery() {
     root.appendChild(card);
   }
 
-  // 若用户此前移除了初始大黑，在展厅底部提供安静的一键恢复入口
-  const hasDahei = ordered.some((p) => p.id === 'dahei' && p.variants.some((v) => v.id === 'dahei'));
+  // 若用户此前彻底删除了初始大黑，在展厅底部提供安静的一键恢复入口
+  const hasDahei = ordered.some((p) => p.variants.some((v) => v.id === 'dahei'));
   if (!hasDahei) {
     const bar = document.createElement('div');
     bar.className = 'row-between';
@@ -571,7 +703,7 @@ function renderGallery() {
     restoreBtn.textContent = '+ 恢复初始「大黑」';
     restoreBtn.onclick = async () => {
       await api('/api/workshop/pack/restore-dahei', { method: 'POST', body: '{}' });
-      syncState();
+      syncState({ forceGallery: true });
     };
     bar.appendChild(restoreBtn);
     root.appendChild(bar);
@@ -1794,7 +1926,12 @@ function renderSettings() {
   $('chk-speech').checked = s.showSpeechBubble !== false;
   $('chk-status-pill').checked = s.showStatusPill !== false;
   $('chk-telemetry').checked = s.showTelemetryBar !== false;
-  $('chk-sub-hud').checked = s.showSubagentHud !== false;
+  const subHudOn = s.showSubagentHud !== false;
+  $('chk-sub-hud').checked = subHudOn;
+  $('sub-hud-children').hidden = !subHudOn;
+  $('chk-sub-name').checked = s.showSubagentName !== false;
+  $('chk-sub-progress').checked = s.showSubagentProgress !== false;
+  $('chk-sub-bar').checked = s.showSubagentBar !== false;
   $('chk-click-lock').checked = Boolean(s.clickThroughLocked);
   $('chk-safety-gate').checked = s.safetyGateEnabled !== false;
   $('chk-tray-hidden').checked = Boolean(s.trayHidden);
@@ -2155,13 +2292,33 @@ function bindEvents() {
   $('chk-speech').onchange = (e) => patchSettings({ showSpeechBubble: e.target.checked });
   $('chk-status-pill').onchange = (e) => patchSettings({ showStatusPill: e.target.checked });
   $('chk-telemetry').onchange = (e) => patchSettings({ showTelemetryBar: e.target.checked });
-  $('chk-sub-hud').onchange = (e) => patchSettings({ showSubagentHud: e.target.checked });
+  $('chk-sub-hud').onchange = (e) => {
+    const on = e.target.checked;
+    const patch = { showSubagentHud: on };
+    if (on && state.settings.showSubagentName === false && state.settings.showSubagentProgress === false && state.settings.showSubagentBar === false) {
+      patch.showSubagentName = true;
+      patch.showSubagentProgress = true;
+      patch.showSubagentBar = true;
+    }
+    patchSettings(patch);
+  };
+  $('chk-sub-name').onchange = (e) => patchSettings({ showSubagentName: e.target.checked });
+  $('chk-sub-progress').onchange = (e) => patchSettings({ showSubagentProgress: e.target.checked });
+  $('chk-sub-bar').onchange = (e) => patchSettings({ showSubagentBar: e.target.checked });
   $('chk-click-lock').onchange = (e) => patchSettings({ clickThroughLocked: e.target.checked });
   $('chk-safety-gate').onchange = (e) => patchSettings({ safetyGateEnabled: e.target.checked });
   $('chk-tray-hidden').onchange = (e) => patchSettings({ trayHidden: e.target.checked });
   $('btn-reset-pos').onclick = () => api('/api/reset-position', { method: 'POST' });
   $('btn-test-subs').onclick = () => api('/api/subagents/test', { method: 'POST' });
   $('btn-clear-subs').onclick = () => api('/api/subagents/clear', { method: 'POST' });
+
+  document.addEventListener('click', (e) => {
+    if (state.movePopoverEl && !state.movePopoverEl.contains(e.target)) closeMovePopover();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeMovePopover();
+  });
+  window.addEventListener('scroll', closeMovePopover, true);
 }
 
 initAppearance();

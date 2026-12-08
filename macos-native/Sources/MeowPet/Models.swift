@@ -47,6 +47,9 @@ public struct PetSettings: Codable, Equatable {
     public var showSpeechBubble: Bool = true
     public var showStatusPill: Bool = true
     public var showSubagentHud: Bool = true
+    public var showSubagentName: Bool = true
+    public var showSubagentProgress: Bool = true
+    public var showSubagentBar: Bool = true
     public var soundOn: Bool = false
     public var safetyGateEnabled: Bool = true
     public var interceptRiskyOnly: Bool = true
@@ -55,6 +58,31 @@ public struct PetSettings: Codable, Equatable {
     public var clientFilter: String = "auto"
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        packId = try c.decodeIfPresent(String.self, forKey: .packId) ?? "dahei"
+        variantId = try c.decodeIfPresent(String.self, forKey: .variantId) ?? "dahei"
+        petHidden = try c.decodeIfPresent(Bool.self, forKey: .petHidden) ?? false
+        trayHidden = try c.decodeIfPresent(Bool.self, forKey: .trayHidden) ?? false
+        roam = try c.decodeIfPresent(String.self, forKey: .roam) ?? "free"
+        temperament = try c.decodeIfPresent(String.self, forKey: .temperament) ?? "daily"
+        mainScale = try c.decodeIfPresent(Double.self, forKey: .mainScale) ?? 1.0
+        subagentScale = try c.decodeIfPresent(Double.self, forKey: .subagentScale) ?? 0.75
+        showTelemetryBar = try c.decodeIfPresent(Bool.self, forKey: .showTelemetryBar) ?? true
+        showSpeechBubble = try c.decodeIfPresent(Bool.self, forKey: .showSpeechBubble) ?? true
+        showStatusPill = try c.decodeIfPresent(Bool.self, forKey: .showStatusPill) ?? true
+        showSubagentHud = try c.decodeIfPresent(Bool.self, forKey: .showSubagentHud) ?? true
+        showSubagentName = try c.decodeIfPresent(Bool.self, forKey: .showSubagentName) ?? true
+        showSubagentProgress = try c.decodeIfPresent(Bool.self, forKey: .showSubagentProgress) ?? true
+        showSubagentBar = try c.decodeIfPresent(Bool.self, forKey: .showSubagentBar) ?? true
+        soundOn = try c.decodeIfPresent(Bool.self, forKey: .soundOn) ?? false
+        safetyGateEnabled = try c.decodeIfPresent(Bool.self, forKey: .safetyGateEnabled) ?? true
+        interceptRiskyOnly = try c.decodeIfPresent(Bool.self, forKey: .interceptRiskyOnly) ?? true
+        interceptAllCommands = try c.decodeIfPresent(Bool.self, forKey: .interceptAllCommands) ?? false
+        clickThroughLocked = try c.decodeIfPresent(Bool.self, forKey: .clickThroughLocked) ?? false
+        clientFilter = try c.decodeIfPresent(String.self, forKey: .clientFilter) ?? "auto"
+    }
 
     public mutating func sanitize() {
         mainScale = min(1.40, max(0.35, mainScale))
@@ -72,7 +100,7 @@ public struct PetSettings: Codable, Equatable {
 public struct PetSettingsPatch: Codable {
     public var packId: String?, variantId: String?, roam: String?, temperament: String?, clientFilter: String?
     public var petHidden: Bool?, trayHidden: Bool?, showTelemetryBar: Bool?, showSpeechBubble: Bool?
-    public var showStatusPill: Bool?, showSubagentHud: Bool?, soundOn: Bool?
+    public var showStatusPill: Bool?, showSubagentHud: Bool?, showSubagentName: Bool?, showSubagentProgress: Bool?, showSubagentBar: Bool?, soundOn: Bool?
     public var safetyGateEnabled: Bool?, interceptRiskyOnly: Bool?, interceptAllCommands: Bool?, clickThroughLocked: Bool?
     public var mainScale: Double?, subagentScale: Double?
 
@@ -83,6 +111,8 @@ public struct PetSettingsPatch: Codable {
         if let v = mainScale { t.mainScale = v }; if let v = subagentScale { t.subagentScale = v }
         if let v = showTelemetryBar { t.showTelemetryBar = v }; if let v = showSpeechBubble { t.showSpeechBubble = v }
         if let v = showStatusPill { t.showStatusPill = v }; if let v = showSubagentHud { t.showSubagentHud = v }
+        if let v = showSubagentName { t.showSubagentName = v }; if let v = showSubagentProgress { t.showSubagentProgress = v }
+        if let v = showSubagentBar { t.showSubagentBar = v }
         if let v = soundOn { t.soundOn = v }; if let v = safetyGateEnabled { t.safetyGateEnabled = v }
         if let v = interceptRiskyOnly { t.interceptRiskyOnly = v }; if let v = interceptAllCommands { t.interceptAllCommands = v }
         if let v = clickThroughLocked { t.clickThroughLocked = v }; if let v = clientFilter { t.clientFilter = v }

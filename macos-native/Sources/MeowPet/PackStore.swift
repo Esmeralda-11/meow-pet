@@ -276,30 +276,81 @@ public final class PackStore {
         reloadPacks()
     }
 
-    public func moveVariant(_ req: PackManageRequest) throws {
+    @discardableResult
+    public func moveVariant(_ req: PackManageRequest) throws -> (fromPackId: String, fromVariantId: String, toPackId: String, toVariantId: String) {
         let dstId = Self.isValidIdentifier(req.targetPackId ?? "") ? req.targetPackId! : Self.makeSafeSlug(req.targetPackName, fallback: "group")
         guard let vid = req.variantId, Self.isValidIdentifier(req.packId), Self.isValidIdentifier(dstId) else { throw Self.err("角色或目标分组标识无效") }
-        if req.packId == dstId { return }
+        if req.packId == dstId { return (req.packId, vid, dstId, vid) }
         let srcDir = packsDir.appendingPathComponent(req.packId), dstDir = packsDir.appendingPathComponent(dstId)
         let srcJSON = srcDir.appendingPathComponent("pack.json"), dstJSON = dstDir.appendingPathComponent("pack.json")
         guard let sd = try? Data(contentsOf: srcJSON), var srcPack = try? JSONDecoder().decode(PetPack.self, from: sd),
               let idx = srcPack.variants.firstIndex(where: { $0.id == vid }) else { throw Self.err("未找到待移动角色") }
-        let moving = srcPack.variants.remove(at: idx)
-        for rel in [moving.asset, moving.thumb].compactMap({ $0 }) {
-            if let s = Self.resolveSafeChild(baseDir: srcDir, relativePath: rel), let t = Self.resolveSafeChild(baseDir: dstDir, relativePath: rel), fm.fileExists(atPath: s.path) {
+
+        let title = (req.targetPackName ?? "我的猫咪").trimmingCharacters(in: .whitespacesAndNewlines)
+        var dstPack = (try? Data(contentsOf: dstJSON)).flatMap { try? JSONDecoder().decode(PetPack.self, from: $0) }
+            ?? PetPack(id: dstId, name: title.isEmpty ? dstId : title, slotLabel: title.isEmpty ? dstId : title, type: "sprite", isTemplate: false, defaultVariant: vid, variants: [])
+
+        // 目标分组若已存在同名标识，自动派生不冲突的新标识，避免覆盖目标分组既有猫咪
+        let existingIds = Set(dstPack.variants.map(\.id))
+        var nextVarId = vid
+        if existingIds.contains(nextVarId) {
+            var n = 2
+            while existingIds.contains("\(vid)-\(n)") { n += 1 }
+            nextVarId = "\(vid)-\(n)"
+        }
+
+        var moving = srcPack.variants.remove(at: idx)
+        let origAssetRel = moving.asset
+        let origThumbRel = moving.thumb
+        let assetFileName = URL(fileURLWithPath: origAssetRel).lastPathComponent
+        let normAssetRel = "\(nextVarId)/\(assetFileName.isEmpty ? "spritesheet.webp" : assetFileName)"
+        var normThumbRel: String? = nil
+
+        if let s = Self.resolveSafeChild(baseDir: srcDir, relativePath: origAssetRel),
+           let t = Self.resolveSafeChild(baseDir: dstDir, relativePath: normAssetRel),
+           fm.fileExists(atPath: s.path) {
+            try fm.createDirectory(at: t.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: t.path) { try fm.removeItem(at: t) }
+            try fm.moveItem(at: s, to: t)
+            let oldParent = s.deletingLastPathComponent().standardizedFileURL
+            if oldParent.path != srcDir.standardizedFileURL.path && oldParent.path.hasPrefix(srcDir.standardizedFileURL.path + "/") {
+                if let rem = try? fm.contentsOfDirectory(atPath: oldParent.path), rem.isEmpty {
+                    try? fm.removeItem(at: oldParent)
+                }
+            }
+        }
+        if let thumbRel = origThumbRel, !thumbRel.isEmpty {
+            let ext = URL(fileURLWithPath: thumbRel).pathExtension
+            let candidate = "thumbs/\(nextVarId).\(ext.isEmpty ? "png" : ext)"
+            if let s = Self.resolveSafeChild(baseDir: srcDir, relativePath: thumbRel),
+               let t = Self.resolveSafeChild(baseDir: dstDir, relativePath: candidate),
+               fm.fileExists(atPath: s.path) {
                 try fm.createDirectory(at: t.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if fm.fileExists(atPath: t.path) { try fm.removeItem(at: t) }
                 try fm.moveItem(at: s, to: t)
+                normThumbRel = candidate
             }
         }
-        let title = (req.targetPackName ?? "我的猫咪").trimmingCharacters(in: .whitespacesAndNewlines)
-        var dstPack = (try? Data(contentsOf: dstJSON)).flatMap { try? JSONDecoder().decode(PetPack.self, from: $0) }
-            ?? PetPack(id: dstId, name: title, slotLabel: title, type: "sprite", isTemplate: false, defaultVariant: moving.id, variants: [])
-        dstPack.variants.removeAll { $0.id == moving.id }; dstPack.variants.append(moving)
+
+        moving.id = nextVarId
+        moving.asset = normAssetRel
+        if let nt = normThumbRel { moving.thumb = nt }
+
+        dstPack.variants.append(moving)
+        if dstPack.defaultVariant.isEmpty || !dstPack.variants.contains(where: { $0.id == dstPack.defaultVariant }) {
+            dstPack.defaultVariant = dstPack.variants[0].id
+        }
         try atomicWriteJSON(dstPack.strippedForDisk(), to: dstJSON)
-        if srcPack.variants.isEmpty { try? fm.removeItem(at: srcDir) }
-        else { srcPack.defaultVariant = srcPack.variants[0].id; try atomicWriteJSON(srcPack.strippedForDisk(), to: srcJSON) }
+        if srcPack.variants.isEmpty {
+            try? fm.removeItem(at: srcDir)
+        } else {
+            if !srcPack.variants.contains(where: { $0.id == srcPack.defaultVariant }) {
+                srcPack.defaultVariant = srcPack.variants[0].id
+            }
+            try atomicWriteJSON(srcPack.strippedForDisk(), to: srcJSON)
+        }
         reloadPacks()
+        return (req.packId, vid, dstId, nextVarId)
     }
 
     public func deletePack(_ req: PackManageRequest) throws {

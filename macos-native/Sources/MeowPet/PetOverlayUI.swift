@@ -42,6 +42,7 @@ private final class RoundedPillView: NSView {
     var borderColor: NSColor = NSColor(calibratedWhite: 1.0, alpha: 0.14) { didSet { layer?.borderColor = borderColor.cgColor } }
     var cornerRadiusValue: CGFloat = 10 { didSet { layer?.cornerRadius = cornerRadiusValue } }
     var onClick: (() -> Void)?
+    var onRightClick: ((NSEvent) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -56,6 +57,11 @@ private final class RoundedPillView: NSView {
     override func mouseDown(with event: NSEvent) {
         if let onClick { onClick() }
         else { super.mouseDown(with: event) }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let onRightClick { onRightClick(event) }
+        else { super.rightMouseDown(with: event) }
     }
 }
 
@@ -370,6 +376,8 @@ private final class SubagentHudCardView: NSView {
     private let barFill = NSView(frame: .zero)
 
     var onClick: (() -> Void)? { didSet { card.onClick = onClick } }
+    var onRightClick: ((NSEvent) -> Void)? { didSet { card.onRightClick = onRightClick } }
+    private(set) var hasVisibleContent: Bool = true
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -392,7 +400,7 @@ private final class SubagentHudCardView: NSView {
     }
     required init?(coder: NSCoder) { nil }
 
-    func configure(item: SubagentItem, accent: NSColor) {
+    func configure(item: SubagentItem, accent: NSColor, showName: Bool = true, showProgress: Bool = true, showBar: Bool = true) {
         let isSleeping = item.status.uppercased() == "WAITING"
         let isDone = item.status.uppercased() == "DONE"
         let color: NSColor = isDone
@@ -404,6 +412,11 @@ private final class SubagentHudCardView: NSView {
         let header = displayName == roleTag ? displayName : "\(displayName) · \(roleTag)"
         let progress = (item.progressText?.isEmpty == false) ? item.progressText! : (isSleeping ? "待命中" : "协作中")
 
+        let hasName = showName
+        let hasProgress = showProgress
+        let hasBar = showBar && (item.progressPercent != nil)
+        hasVisibleContent = hasName || hasProgress || hasBar
+
         titleLabel.stringValue = String(header.prefix(20))
         progressLabel.stringValue = String(progress.prefix(24))
         dot.layer?.backgroundColor = color.cgColor
@@ -411,20 +424,46 @@ private final class SubagentHudCardView: NSView {
         barFill.layer?.backgroundColor = color.cgColor
         card.toolTip = "\(displayName) (\(roleTag)) · \(progress)"
 
+        guard hasVisibleContent else {
+            frame.size = .zero
+            card.frame = .zero
+            return
+        }
+
         let w: CGFloat = 158
-        let hasPct = item.progressPercent != nil
-        let h: CGFloat = hasPct ? 42 : 36
+        var y: CGFloat = 5
+        barBg.isHidden = !hasBar
+        if hasBar, let pct = item.progressPercent {
+            let clamped = CGFloat(min(100, max(8, pct))) / 100.0
+            barBg.frame = NSRect(x: 8, y: y, width: w - 16, height: 3)
+            barFill.frame = NSRect(x: 0, y: 0, width: (w - 16) * clamped, height: 3)
+            y += 5
+        }
+        progressLabel.isHidden = !hasProgress
+        if hasProgress {
+            if hasName {
+                progressLabel.frame = NSRect(x: 8, y: y, width: w - 16, height: 13)
+            } else {
+                dot.isHidden = false
+                dot.frame = NSRect(x: 8, y: y + 3, width: 7, height: 7)
+                progressLabel.frame = NSRect(x: 19, y: y, width: w - 27, height: 13)
+            }
+            y += hasName ? 15 : 17
+        }
+        titleLabel.isHidden = !hasName
+        if hasName {
+            dot.isHidden = false
+            dot.frame = NSRect(x: 8, y: y + 3.5, width: 7, height: 7)
+            titleLabel.frame = NSRect(x: 19, y: y, width: w - 27, height: 14)
+            y += 17
+        } else if !hasProgress {
+            dot.isHidden = true
+            y += 3
+        }
+
+        let h = max(13, y)
         frame.size = CGSize(width: w, height: h)
         card.frame = NSRect(x: 0, y: 0, width: w, height: h)
-        dot.frame = NSRect(x: 8, y: h - 14, width: 7, height: 7)
-        titleLabel.frame = NSRect(x: 19, y: h - 17, width: w - 26, height: 14)
-        progressLabel.frame = NSRect(x: 8, y: hasPct ? 10 : 5, width: w - 16, height: 13)
-        barBg.isHidden = !hasPct
-        if let pct = item.progressPercent {
-            let clamped = CGFloat(min(100, max(8, pct))) / 100.0
-            barBg.frame = NSRect(x: 8, y: 5, width: w - 16, height: 3)
-            barFill.frame = NSRect(x: 0, y: 0, width: (w - 16) * clamped, height: 3)
-        }
     }
 }
 
@@ -440,6 +479,7 @@ private final class PetActorNode {
     var particleLayers: [CATextLayer] = []
     var subHudView: SubagentHudCardView?
     var subItem: SubagentItem?
+    var localHudOverride: Bool? = nil
     var accentColor: NSColor = NSColor(calibratedRed: 0.55, green: 0.48, blue: 0.97, alpha: 1)
     var isExiting: Bool = false
 
@@ -608,7 +648,7 @@ private final class PetStageContainerView: NSView {
 
 // MARK: - PetStageWindow (Full-Work-Area GPU Stage + Zero-Polling Click-Through + Adaptive 60fps)
 
-public final class PetStageWindow {
+public final class PetStageWindow: NSObject {
     public let panel: NSPanel
     private let stageView: PetStageContainerView
     private let mainNode: PetActorNode
@@ -679,6 +719,7 @@ public final class PetStageWindow {
         stageView.layer?.addSublayer(mainNode.containerLayer)
 
         self.mainHud = MainPetHudView(frame: .zero)
+        super.init()
         mainHud.setAvatar(avatarImage)
         mainHud.onClickBadge = { [weak self] in
             self?.mainNode.body.doPulse(.wave)
@@ -772,6 +813,7 @@ public final class PetStageWindow {
     // MARK: - Public Controls
 
     public func applySettings(_ next: PetSettings, atlas: SpriteAtlas? = nil, avatarImage: NSImage? = nil) {
+        let prevGlobalSubHud = self.settings.showSubagentHud
         self.settings = next
         if let atlas {
             mainNode.body.atlas = atlas
@@ -793,7 +835,10 @@ public final class PetStageWindow {
 
         for node in subNodes.values {
             node.body.scale = CGFloat(next.subagentScale)
-            node.subHudView?.isHidden = !next.showSubagentHud
+            if next.showSubagentHud != prevGlobalSubHud {
+                node.localHudOverride = nil
+            }
+            refreshSubagentHud(node)
         }
 
         if next.petHidden {
@@ -902,8 +947,7 @@ public final class PetStageWindow {
             if let existing = subNodes[item.id], !existing.isExiting {
                 existing.subItem = item
                 existing.body.setExternalStatus(item.status, workHint: Self.inferWorkHint(item))
-                existing.subHudView?.configure(item: item, accent: existing.accentColor)
-                existing.subHudView?.isHidden = !settings.showSubagentHud
+                refreshSubagentHud(existing)
                 continue
             }
 
@@ -933,15 +977,18 @@ public final class PetStageWindow {
                 node.subItem = item
                 node.accentColor = accent
                 let hud = SubagentHudCardView(frame: .zero)
-                hud.configure(item: item, accent: accent)
-                hud.isHidden = !self.settings.showSubagentHud
                 hud.onClick = { [weak self, weak node] in
                     guard let node, node.body.mode != .sleep else { return }
                     node.body.doPulse(.wave)
                     node.body.setExpression(.wink, duration: 1.6)
                     self?.wakeLoopNow()
                 }
+                hud.onRightClick = { [weak self, weak node] event in
+                    guard let self, let node else { return }
+                    self.popUpSubagentMenu(for: node, event: event)
+                }
                 node.subHudView = hud
+                self.refreshSubagentHud(node)
 
                 self.stageView.layer?.addSublayer(node.containerLayer)
                 self.stageView.addSubview(hud)
@@ -950,6 +997,44 @@ public final class PetStageWindow {
             }
         }
         if !settings.petHidden { wakeLoopNow() }
+    }
+
+    private func refreshSubagentHud(_ node: PetActorNode) {
+        guard let hud = node.subHudView, let item = node.subItem else { return }
+        let wantShow = node.localHudOverride ?? settings.showSubagentHud
+        var showName = settings.showSubagentName
+        var showProgress = settings.showSubagentProgress
+        var showBar = settings.showSubagentBar
+        // 单只强制展示时若全局子项全关，保底显示完整信息避免点击无反馈
+        if node.localHudOverride == true && !showName && !showProgress && !showBar {
+            showName = true; showProgress = true; showBar = true
+        }
+        hud.configure(item: item, accent: node.accentColor, showName: showName, showProgress: showProgress, showBar: showBar)
+        hud.isHidden = !(wantShow && hud.hasVisibleContent)
+    }
+
+    private func popUpSubagentMenu(for node: PetActorNode, event: NSEvent) {
+        let menu = menuProvider()
+        let currentlyVisible = !(node.subHudView?.isHidden ?? true)
+        let toggleItem = NSMenuItem(
+            title: currentlyVisible ? "隐藏此子代理头顶信息" : "显示此子代理头顶信息",
+            action: #selector(menuToggleSingleSubagentHud(_:)),
+            keyEquivalent: ""
+        )
+        toggleItem.target = self
+        toggleItem.representedObject = node.id
+        menu.insertItem(toggleItem, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        NSMenu.popUpContextMenu(menu, with: event, for: stageView)
+    }
+
+    @objc private func menuToggleSingleSubagentHud(_ sender: NSMenuItem) {
+        guard let sid = sender.representedObject as? String, let node = subNodes[sid] else { return }
+        let currentlyVisible = !(node.subHudView?.isHidden ?? true)
+        node.localHudOverride = !currentlyVisible
+        refreshSubagentHud(node)
+        renderNow()
+        wakeLoopNow()
     }
 
     public func stopEverything() {
@@ -1054,8 +1139,7 @@ public final class PetStageWindow {
                 for node in self.subNodes.values where !node.isExiting && node.body.hitTest(pt) {
                     node.body.handleRightClick()
                     self.wakeLoopNow()
-                    let menu = self.menuProvider()
-                    NSMenu.popUpContextMenu(menu, with: event, for: self.stageView)
+                    self.popUpSubagentMenu(for: node, event: event)
                     break
                 }
             }
@@ -1217,7 +1301,7 @@ public final class PetStageWindow {
         var anchors: [(node: PetActorNode, x: CGFloat, y: CGFloat)] = []
         for node in subNodes.values {
             let p = node.render(now: now, temperament: settings.temperament, viewOffset: off)
-            if !node.isExiting, node.subHudView != nil {
+            if !node.isExiting, let hud = node.subHudView, !hud.isHidden {
                 anchors.append((node, p.position.x - off.x, p.headTopY - off.y + 6))
             }
         }

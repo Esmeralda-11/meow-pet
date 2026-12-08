@@ -19,6 +19,7 @@ public protocol BridgeDelegate: AnyObject {
     func quitApplication()
     func store() -> PackStore
     func notifyPackMutated(deletedPackId: String?, deletedVariantId: String?)
+    func notifyPackMoved(fromPackId: String, fromVariantId: String, toPackId: String, toVariantId: String)
 }
 
 public final class LocalBridgeServer {
@@ -366,9 +367,18 @@ public final class LocalBridgeServer {
         case ("POST", "/api/workshop/pack/move"):
             do {
                 let req = try dec.decode(PackManageRequest.self, from: body)
-                try delegate.store().moveVariant(req)
-                delegate.notifyPackMutated(deletedPackId: nil, deletedVariantId: nil)
-                Self.sendJSONDict(["ok": true, "packs": Self.toJSONObject(delegate.packsSnapshot())], respond: respond)
+                let moved = try delegate.store().moveVariant(req)
+                delegate.notifyPackMoved(fromPackId: moved.fromPackId, fromVariantId: moved.fromVariantId, toPackId: moved.toPackId, toVariantId: moved.toVariantId)
+                Self.sendJSONDict([
+                    "ok": true,
+                    "packs": Self.toJSONObject(delegate.packsSnapshot()),
+                    "moved": [
+                        "fromPackId": moved.fromPackId,
+                        "fromVariantId": moved.fromVariantId,
+                        "toPackId": moved.toPackId,
+                        "toVariantId": moved.toVariantId
+                    ]
+                ], respond: respond)
             } catch {
                 respond(400, "application/json; charset=utf-8", Self.jsonError(error.localizedDescription), [:])
             }
