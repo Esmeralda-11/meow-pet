@@ -110,6 +110,26 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"ok": false, "error": msg})
 }
 
+func writeWorkshopError(w http.ResponseWriter, err error) {
+	if err == nil {
+		writeJSONError(w, http.StatusBadRequest, "未知错误")
+		return
+	}
+	if wsErr, ok := err.(*WorkshopHTTPStatusError); ok {
+		st := wsErr.Status
+		if st < 400 || st >= 600 {
+			st = http.StatusBadRequest
+		}
+		writeJSON(w, st, map[string]any{
+			"ok":    false,
+			"code":  wsErr.Code,
+			"error": wsErr.Msg,
+		})
+		return
+	}
+	writeJSONError(w, http.StatusBadRequest, err.Error())
+}
+
 func readBodyLimited(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, MaxJSONBodyBytes)
 	defer r.Body.Close()
@@ -277,8 +297,10 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var in struct {
-			ImageBase64 string `json:"imageBase64"`
-			PNGBase64   string `json:"pngBase64"`
+			ImageBase64  string `json:"imageBase64"`
+			PNGBase64    string `json:"pngBase64"`
+			ImageDataURL string `json:"imageDataUrl"`
+			DataURL      string `json:"dataUrl"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "参数无效")
@@ -287,6 +309,12 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		src := in.ImageBase64
 		if src == "" {
 			src = in.PNGBase64
+		}
+		if src == "" {
+			src = in.ImageDataURL
+		}
+		if src == "" {
+			src = in.DataURL
 		}
 		outPNG, err := SmartCornerCutout(src)
 		if err != nil {
@@ -394,13 +422,8 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
 			return
 		}
-		var req EditFrameRequest
-		if err := json.Unmarshal(raw, &req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "帧编辑参数无效")
-			return
-		}
-		if err := b.controller.Store().EditFrame(req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+		if err := b.controller.Store().Workshop().EditFrameCellOrSheet(raw); err != nil {
+			writeWorkshopError(w, err)
 			return
 		}
 		b.controller.NotifyPackMutated("", "")
@@ -413,18 +436,158 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && p == "/api/workshop/open-app":
 		raw, _ := readBodyLimited(w, r)
 		var in struct {
+			AppID    string `json:"appId"`
 			ClientID string `json:"clientId"`
 			URL      string `json:"url"`
 		}
 		_ = json.Unmarshal(raw, &in)
-		opened := openExternalClientApp(in.ClientID, in.URL)
+		targetID := strings.TrimSpace(in.AppID)
+		if targetID == "" {
+			targetID = strings.TrimSpace(in.ClientID)
+		}
+		opened, err := openExternalClientApp(targetID, in.URL)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "opened": opened})
 		return
-	case r.Method == http.MethodPost && (p == "/api/workshop/analyze" || p == "/api/workshop/synthesize"):
-		b.handlePythonDelegate(w, r, "photo-synthesizer.py", p)
+	case r.Method == http.MethodPost && p == "/api/workshop/analyze":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		res, err := b.controller.Store().Workshop().AnalyzePhotos(raw)
+		if err != nil {
+			writeWorkshopError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 		return
-	case r.Method == http.MethodPost && (strings.HasPrefix(p, "/api/workshop/cartoon/") || strings.HasPrefix(p, "/api/workshop/row-redraw/")):
-		b.handleCartoonOrRowDelegate(w, r, p)
+	case r.Method == http.MethodPost && p == "/api/workshop/synthesize":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		pack, variant, res, err := b.controller.Store().Workshop().SynthesizePhotos(raw)
+		if err != nil {
+			writeWorkshopError(w, err)
+			return
+		}
+		b.controller.NotifyPackMutated("", "")
+		if act, _ := res["activate"].(bool); act {
+			pid, vid, hidden := pack.ID, variant.ID, false
+			_, _ = b.controller.ApplySettingsPatch(PetSettingsPatch{PackID: &pid, VariantID: &vid, PetHidden: &hidden})
+		}
+		b.BroadcastSSE("state", b.controller.StateSnapshot())
+		res["packs"] = b.controller.PacksSnapshot()
+		writeJSON(w, http.StatusOK, res)
+		return
+	case r.Method == http.MethodPost && p == "/api/workshop/cartoon/prepare-bundle":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		res, err := b.controller.Store().Workshop().PrepareCartoonBundle(raw)
+		if err != nil {
+			writeWorkshopError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	case r.Method == http.MethodPost && p == "/api/workshop/cartoon/generate":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		res, err := b.controller.Store().Workshop().GenerateCartoon(raw)
+		if err != nil {
+			writeWorkshopError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	case r.Method == http.MethodPost && p == "/api/workshop/cartoon/import-result":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		res, err := b.controller.Store().Workshop().ImportCartoonResult(raw)
+		if err != nil {
+			writeWorkshopError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	case r.Method == http.MethodPost && p == "/api/workshop/cartoon/commit":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		pack, variant, activate, err := b.controller.Store().Workshop().CommitCartoonSession(raw)
+		if err != nil {
+			writeWorkshopError(w, err)
+			return
+		}
+		b.controller.NotifyPackMutated("", "")
+		if activate {
+			pid, vid, hidden := pack.ID, variant.ID, false
+			_, _ = b.controller.ApplySettingsPatch(PetSettingsPatch{PackID: &pid, VariantID: &vid, PetHidden: &hidden})
+		}
+		b.BroadcastSSE("state", b.controller.StateSnapshot())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"pack":    pack,
+			"variant": variant,
+			"packs":   b.controller.PacksSnapshot(),
+		})
+		return
+	case r.Method == http.MethodPost && p == "/api/workshop/row-redraw/prepare-bundle":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		res, err := b.controller.Store().Workshop().PrepareRowRedrawBundle(raw)
+		if err != nil {
+			writeWorkshopError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	case r.Method == http.MethodPost && p == "/api/workshop/row-redraw/generate":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		res, err := b.controller.Store().Workshop().GenerateRowRedraw(raw)
+		if err != nil {
+			writeWorkshopError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	case r.Method == http.MethodPost && p == "/api/workshop/row-redraw/apply":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		res, err := b.controller.Store().Workshop().ApplyRowRedraw(raw)
+		if err != nil {
+			writeWorkshopError(w, err)
+			return
+		}
+		b.controller.NotifyPackMutated("", "")
+		b.BroadcastSSE("state", b.controller.StateSnapshot())
+		writeJSON(w, http.StatusOK, res)
 		return
 	case r.Method == http.MethodGet && (p == "/" || p == "/workshop" || p == "/workshop/"):
 		data, ok := b.controller.Store().ReadWorkshopBytes("index.html")
@@ -534,112 +697,358 @@ func (b *BridgeServer) servePackAsset(w http.ResponseWriter, rest string, isTemp
 	_, _ = w.Write(data)
 }
 
-func (b *BridgeServer) handlePythonDelegate(w http.ResponseWriter, r *http.Request, scriptName, routePath string) {
-	raw, err := readBodyLimited(w, r)
-	if err != nil {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-		return
+func fileExistsRegular(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
 	}
-	action := "analyze"
-	if strings.HasSuffix(routePath, "/synthesize") {
-		action = "synthesize"
-	}
-	out, err := b.controller.Store().RunPythonTool(scriptName, []string{"--" + action}, raw, 180*time.Second)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if action == "synthesize" {
-		b.controller.NotifyPackMutated("", "")
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(out)
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
 }
 
-func (b *BridgeServer) handleCartoonOrRowDelegate(w http.ResponseWriter, r *http.Request, routePath string) {
-	raw, err := readBodyLimited(w, r)
-	if err != nil {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-		return
+func dirExists(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
 	}
-	actionMap := map[string]string{
-		"/api/workshop/cartoon/prepare-bundle":    "prepare-bundle",
-		"/api/workshop/cartoon/generate":          "generate-cartoon",
-		"/api/workshop/cartoon/import-result":     "import-result",
-		"/api/workshop/cartoon/commit":            "commit-session",
-		"/api/workshop/row-redraw/prepare-bundle": "prepare-row-bundle",
-		"/api/workshop/row-redraw/generate":       "generate-row",
-		"/api/workshop/row-redraw/apply":          "apply-row",
-	}
-	action := actionMap[routePath]
-	if action == "" {
-		writeJSONError(w, http.StatusNotFound, "未知工坊操作")
-		return
-	}
-	out, err := b.controller.Store().RunPythonTool("cartoon_pipeline.py", []string{"--action", action}, raw, 300*time.Second)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if action == "commit-session" || action == "apply-row" {
-		b.controller.NotifyPackMutated("", "")
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(out)
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
 }
 
-func detectWorkshopCapabilities() map[string]any {
-	hasAgy := false
-	if _, err := exec.LookPath("agy"); err == nil {
-		hasAgy = true
+func findAgyBinary() string {
+	if explicit := strings.TrimSpace(os.Getenv("AGY_BIN")); explicit != "" && !isWindowsStoreStubPath(explicit) {
+		if fileExistsRegular(explicit) {
+			return explicit
+		}
 	}
 	home, _ := os.UserHomeDir()
-	existsDir := func(name string) bool {
-		_, err := os.Stat(filepath.Join(home, name))
-		return err == nil
+	localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	var cands []string
+	if runtime.GOOS == "windows" {
+		if home != "" {
+			cands = append(cands,
+				filepath.Join(home, ".local", "bin", "agy.exe"),
+				filepath.Join(home, ".local", "bin", "agy.cmd"),
+			)
+		}
+		if localAppData != "" {
+			cands = append(cands,
+				filepath.Join(localAppData, "Programs", "Antigravity", "bin", "agy.exe"),
+				filepath.Join(localAppData, "Programs", "Antigravity", "bin", "agy.cmd"),
+				filepath.Join(localAppData, "Programs", "Antigravity", "resources", "app", "bin", "agy.cmd"),
+			)
+		}
+	} else if home != "" {
+		cands = append(cands,
+			filepath.Join(home, ".local", "bin", "agy"),
+			"/opt/homebrew/bin/agy",
+			"/usr/local/bin/agy",
+		)
 	}
+	for _, c := range cands {
+		if !isWindowsStoreStubPath(c) && fileExistsRegular(c) {
+			return c
+		}
+	}
+	if p, err := exec.LookPath("agy"); err == nil && !isWindowsStoreStubPath(p) {
+		return p
+	}
+	return ""
+}
+
+func findInstalledClientAppPath(clientID string) string {
+	norm := strings.ToLower(strings.TrimSpace(clientID))
+	home, _ := os.UserHomeDir()
+
+	if runtime.GOOS == "darwin" {
+		var appNames []string
+		switch norm {
+		case "antigravity":
+			appNames = []string{"Antigravity.app"}
+		case "workbuddy":
+			appNames = []string{"WorkBuddy.app", "WorkBuddy AI.app"}
+		case "qoder":
+			appNames = []string{"Qoder.app"}
+		case "codex":
+			appNames = []string{"Codex.app"}
+		case "doubao":
+			appNames = []string{"Doubao.app", "豆包.app"}
+		}
+		roots := []string{"/Applications"}
+		if home != "" {
+			roots = append(roots, filepath.Join(home, "Applications"))
+		}
+		for _, r := range roots {
+			for _, n := range appNames {
+				cand := filepath.Join(r, n)
+				if dirExists(cand) {
+					return cand
+				}
+			}
+		}
+		return ""
+	}
+
+	localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	if localAppData == "" && home != "" {
+		localAppData = filepath.Join(home, "AppData", "Local")
+	}
+	appData := strings.TrimSpace(os.Getenv("APPDATA"))
+	progFiles := strings.TrimSpace(os.Getenv("ProgramFiles"))
+	progFilesX86 := strings.TrimSpace(os.Getenv("ProgramFiles(x86)"))
+
+	var relCands []string
+	switch norm {
+	case "antigravity":
+		relCands = []string{
+			filepath.Join("Programs", "Antigravity", "Antigravity.exe"),
+			filepath.Join("Antigravity", "Antigravity.exe"),
+		}
+	case "workbuddy":
+		relCands = []string{
+			filepath.Join("Programs", "WorkBuddy", "WorkBuddy.exe"),
+			filepath.Join("Programs", "WorkBuddy AI", "WorkBuddy.exe"),
+			filepath.Join("Programs", "WorkBuddy AI", "WorkBuddy AI.exe"),
+			filepath.Join("WorkBuddy", "WorkBuddy.exe"),
+		}
+	case "qoder":
+		relCands = []string{
+			filepath.Join("Programs", "Qoder", "Qoder.exe"),
+			filepath.Join("Qoder", "Qoder.exe"),
+		}
+	case "codex":
+		relCands = []string{
+			filepath.Join("Programs", "Codex", "Codex.exe"),
+			filepath.Join("Codex", "Codex.exe"),
+		}
+	case "doubao":
+		relCands = []string{
+			filepath.Join("Doubao", "Doubao.exe"),
+			filepath.Join("Doubao", "Application", "Doubao.exe"),
+			filepath.Join("Programs", "Doubao", "Doubao.exe"),
+		}
+	default:
+		return ""
+	}
+
+	roots := []string{localAppData, progFiles, progFilesX86, appData}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		for _, rel := range relCands {
+			cand := filepath.Join(root, rel)
+			if fileExistsRegular(cand) {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+// detectWorkshopCapabilities 与 macOS PackStore.swift 100% 对齐客户端 ID 与字段契约
+func detectWorkshopCapabilities() map[string]any {
+	agyBin := findAgyBinary()
+	agyReady := agyBin != ""
+
+	home, _ := os.UserHomeDir()
+	hasUserDir := func(name string) bool {
+		return home != "" && dirExists(filepath.Join(home, name))
+	}
+
+	antigravityExe := findInstalledClientAppPath("antigravity")
+	workbuddyExe := findInstalledClientAppPath("workbuddy")
+	qoderExe := findInstalledClientAppPath("qoder")
+	codexExe := findInstalledClientAppPath("codex")
+	doubaoExe := findInstalledClientAppPath("doubao")
+
+	antigravityApp := antigravityExe != ""
+	workbuddyInstalled := workbuddyExe != "" || hasUserDir(".workbuddy")
+	qoderInstalled := qoderExe != "" || hasUserDir(".qoder")
+	codexInstalled := codexExe != "" || hasUserDir(".codex")
+	if !codexInstalled {
+		if p, err := exec.LookPath("codex"); err == nil && !isWindowsStoreStubPath(p) {
+			codexInstalled = true
+		}
+	}
+	doubaoInstalled := doubaoExe != ""
+
+	agyMode := "guided"
+	if agyReady {
+		agyMode = "direct"
+	}
+
 	clients := []map[string]any{
-		{"id": "antigravity", "name": "Antigravity", "installed": hasAgy || existsDir(".gemini"), "direct": hasAgy},
-		{"id": "workbuddy", "name": "WorkBuddy", "installed": existsDir(".workbuddy"), "direct": false},
-		{"id": "qoder", "name": "Qoder", "installed": existsDir(".qoder"), "direct": false},
-		{"id": "codex", "name": "Codex", "installed": existsDir(".codex"), "direct": false},
-		{"id": "doubao", "name": "豆包", "installed": false, "direct": false},
-		{"id": "other", "name": "其他画图", "installed": true, "direct": false},
-		{"id": "custom-api", "name": "自填接口", "installed": true, "direct": true},
+		{
+			"id":         "antigravity",
+			"name":       "Antigravity",
+			"mode":       agyMode,
+			"installed":  antigravityApp || agyReady || hasUserDir(".gemini"),
+			"ready":      agyReady || antigravityApp,
+			"canOpenApp": antigravityApp,
+		},
+		{
+			"id":         "workbuddy",
+			"name":       "WorkBuddy",
+			"mode":       "guided",
+			"installed":  workbuddyInstalled,
+			"ready":      workbuddyInstalled,
+			"canOpenApp": workbuddyExe != "",
+		},
+		{
+			"id":         "qoder",
+			"name":       "Qoder",
+			"mode":       "guided",
+			"installed":  qoderInstalled,
+			"ready":      qoderInstalled,
+			"canOpenApp": qoderExe != "",
+		},
+		{
+			"id":         "codex",
+			"name":       "Codex",
+			"mode":       "guided",
+			"installed":  codexInstalled,
+			"ready":      codexInstalled,
+			"canOpenApp": codexExe != "",
+		},
+		{
+			"id":         "doubao",
+			"name":       "豆包",
+			"mode":       "guided",
+			"installed":  doubaoInstalled,
+			"ready":      doubaoInstalled,
+			"canOpenApp": true,
+		},
+		{
+			"id":         "web",
+			"name":       "其他画图",
+			"mode":       "guided",
+			"installed":  true,
+			"ready":      true,
+			"canOpenApp": false,
+		},
+		{
+			"id":         "api",
+			"name":       "自填接口",
+			"mode":       "direct",
+			"installed":  true,
+			"ready":      true,
+			"canOpenApp": false,
+		},
 	}
+
 	return map[string]any{
-		"ok":        true,
-		"platform":  runtime.GOOS,
-		"hasPython": findPythonExe() != "",
-		"clients":   clients,
+		"ok":           true,
+		"platform":     runtime.GOOS,
+		"pythonReady":  true,
+		"agyAvailable": agyReady,
+		"agyPath":      agyBin,
+		"clients":      clients,
 	}
 }
 
-func openExternalClientApp(clientID, targetURL string) bool {
+func openExternalClientApp(clientID, targetURL string) (bool, error) {
 	if strings.HasPrefix(targetURL, "https://") || strings.HasPrefix(targetURL, "http://127.0.0.1") {
-		return openSystemTarget(targetURL)
+		return openURLInBrowser(targetURL), nil
 	}
-	if clientID == "doubao" {
-		return openSystemTarget("https://www.doubao.com/")
+	norm := strings.ToLower(strings.TrimSpace(clientID))
+	if appPath := findInstalledClientAppPath(norm); appPath != "" {
+		var cmd *exec.Cmd
+		if runtime.GOOS == "darwin" {
+			cmd = exec.Command("open", appPath)
+		} else {
+			cmd = exec.Command(appPath)
+		}
+		configureBackgroundCmd(cmd)
+		if err := cmd.Start(); err == nil {
+			return true, nil
+		}
 	}
-	return false
+	if norm == "doubao" {
+		if openURLInBrowser("https://www.doubao.com/") {
+			return true, nil
+		}
+	}
+	displayNames := map[string]string{
+		"antigravity": "Antigravity",
+		"workbuddy":   "WorkBuddy",
+		"qoder":       "Qoder",
+		"codex":       "Codex",
+		"doubao":      "豆包",
+	}
+	if title, ok := displayNames[norm]; ok {
+		return false, fmt.Errorf("本机暂未检测到 %s，请手动打开对应软件后拖入参考图", title)
+	}
+	return false, fmt.Errorf("不支持自动打开该软件")
 }
 
-func openSystemTarget(target string) bool {
+// revealFileInExplorer 打开资源管理器并高亮选中目标文件（隐藏控制台窗口属性，零黑框闪烁）
+func revealFileInExplorer(targetFile string) bool {
+	absPath, err := filepath.Abs(strings.TrimSpace(targetFile))
+	if err != nil || absPath == "" {
+		return false
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+		winPath := strings.ReplaceAll(filepath.Clean(absPath), "/", `\`)
+		cmd = exec.Command("explorer.exe", "/select,"+winPath)
 	case "darwin":
-		cmd = exec.Command("open", target)
+		cmd = exec.Command("open", "-R", absPath)
 	default:
-		cmd = exec.Command("xdg-open", target)
+		cmd = exec.Command("xdg-open", filepath.Dir(absPath))
 	}
+	configureBackgroundCmd(cmd)
 	return cmd.Start() == nil
+}
+
+// openDirectoryInExplorer 打开资源管理器展示目标文件夹（隐藏控制台窗口属性，零黑框闪烁）
+func openDirectoryInExplorer(dirPath string) bool {
+	absDir, err := filepath.Abs(strings.TrimSpace(dirPath))
+	if err != nil || absDir == "" {
+		return false
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		winDir := strings.ReplaceAll(filepath.Clean(absDir), "/", `\`)
+		cmd = exec.Command("explorer.exe", winDir)
+	case "darwin":
+		cmd = exec.Command("open", absDir)
+	default:
+		cmd = exec.Command("xdg-open", absDir)
+	}
+	configureBackgroundCmd(cmd)
+	return cmd.Start() == nil
+}
+
+// openURLInBrowser 调用系统默认浏览器打开网址（Windows 使用 rundll32 url.dll,FileProtocolHandler，零黑框闪烁）
+func openURLInBrowser(targetURL string) bool {
+	u := strings.TrimSpace(targetURL)
+	if u == "" {
+		return false
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
+	case "darwin":
+		cmd = exec.Command("open", u)
+	default:
+		cmd = exec.Command("xdg-open", u)
+	}
+	configureBackgroundCmd(cmd)
+	return cmd.Start() == nil
+}
+
+func openSystemTarget(target string) bool {
+	t := strings.TrimSpace(target)
+	if t == "" {
+		return false
+	}
+	low := strings.ToLower(t)
+	if strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://") {
+		return openURLInBrowser(t)
+	}
+	return openDirectoryInExplorer(t)
 }
 
 func WakeExistingInstanceIfRunning(port int) bool {

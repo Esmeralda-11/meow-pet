@@ -39,6 +39,9 @@ var (
 	procGetWindowLongPtrW        = user32.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtrW        = user32.NewProc("SetWindowLongPtrW")
 	procSystemParametersInfoW    = user32.NewProc("SystemParametersInfoW")
+	procGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
+	procMonitorFromPoint         = user32.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
 	procSetTimer                 = user32.NewProc("SetTimer")
 	procKillTimer                = user32.NewProc("KillTimer")
 	procSetCapture               = user32.NewProc("SetCapture")
@@ -100,8 +103,13 @@ const (
 	wmAppResetPos   = 0x8003
 	wmTrayCallback  = 0x8010
 
-	spiGetWorkArea = 0x0030
-	ulwAlpha       = 0x00000002
+	spiGetWorkArea          = 0x0030
+	smXVirtualScreen        = 76
+	smYVirtualScreen        = 77
+	smCXVirtualScreen       = 78
+	smCYVirtualScreen       = 79
+	monitorDefaultToNearest = 2
+	ulwAlpha                = 0x00000002
 	dibRGBColors   = 0
 	biRGB          = 0
 
@@ -156,6 +164,13 @@ type winRect struct {
 	Top    int32
 	Right  int32
 	Bottom int32
+}
+
+type monitorInfo struct {
+	cbSize    uint32
+	rcMonitor winRect
+	rcWork    winRect
+	dwFlags   uint32
 }
 
 type winMsg struct {
@@ -278,8 +293,9 @@ type OverlayHost struct {
 	trayIcon  uintptr
 	trayAdded bool
 
-	workArea winRect
-	canvas   *dibSurface
+	primaryWork winRect
+	virtualRect winRect
+	canvas      *dibSurface
 	textBuf  *dibSurface
 	fontMain uintptr
 	fontSm   uintptr
@@ -320,7 +336,8 @@ func (o *OverlayHost) Run() error {
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	o.hInst = hInst
-	o.workArea = getPrimaryWorkArea()
+	o.primaryWork = getPrimaryWorkArea()
+	o.virtualRect = getVirtualScreenRect()
 
 	className, _ := syscall.UTF16PtrFromString("MeowPetLayeredOverlayClass")
 	winTitle, _ := syscall.UTF16PtrFromString("MeowPet")
@@ -493,8 +510,23 @@ func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		o.syncFromController()
 		return 0
 	case wmAppResetPos:
+		o.primaryWork = getPrimaryWorkArea()
+		o.virtualRect = getVirtualScreenRect()
 		if o.mainBody != nil {
+			if o.draggingBody == o.mainBody {
+				o.draggingBody = nil
+				procReleaseCapture.Call()
+			}
+			o.mainBody.SetWorkArea(
+				float64(o.primaryWork.Left),
+				float64(o.primaryWork.Top),
+				float64(o.primaryWork.Right),
+				float64(o.primaryWork.Bottom),
+			)
 			o.mainBody.ResetToBottomRight()
+			for _, sa := range o.subActors {
+				o.snapActorToNearestMonitor(sa.body)
+			}
 			o.renderFrame(true)
 		}
 		return 0
@@ -502,12 +534,13 @@ func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		procPostQuitMessage.Call(0)
 		return 0
 	case wmDisplayChange:
-		o.workArea = getPrimaryWorkArea()
+		o.primaryWork = getPrimaryWorkArea()
+		o.virtualRect = getVirtualScreenRect()
 		if o.mainBody != nil {
-			o.mainBody.SetWorkArea(float64(o.workArea.Left), float64(o.workArea.Top), float64(o.workArea.Right), float64(o.workArea.Bottom))
+			o.snapActorToNearestMonitor(o.mainBody)
 		}
 		for _, sa := range o.subActors {
-			sa.body.SetWorkArea(float64(o.workArea.Left), float64(o.workArea.Top), float64(o.workArea.Right), float64(o.workArea.Bottom))
+			o.snapActorToNearestMonitor(sa.body)
 		}
 		o.renderFrame(true)
 		return 0
@@ -578,10 +611,10 @@ func (o *OverlayHost) syncFromController() {
 		o.activePack = st.PackID
 		o.activeVar = st.VariantID
 		if o.mainBody == nil {
-			startX := float64(o.workArea.Right) - 120
+			startX := float64(o.primaryWork.Right) - 120
 			o.mainBody = NewCatActor("main", false, atlas,
-				float64(o.workArea.Left), float64(o.workArea.Top),
-				float64(o.workArea.Right), float64(o.workArea.Bottom),
+				float64(o.primaryWork.Left), float64(o.primaryWork.Top),
+				float64(o.primaryWork.Right), float64(o.primaryWork.Bottom),
 				st.MainScale, startX, true)
 		} else {
 			o.mainBody.Atlas = atlas
@@ -614,8 +647,15 @@ func (o *OverlayHost) syncSubagents(items []SubagentItem, subScale float64) {
 		existing[sa.item.ID] = sa
 	}
 	next := make([]*subagentActor, 0, len(items))
-	baseX := float64(o.workArea.Right) - 210
+	hostWork := o.primaryWork
+	baseX := float64(hostWork.Right) - 210
 	if o.mainBody != nil {
+		hostWork = winRect{
+			Left:   int32(math.Round(o.mainBody.WorkLeft)),
+			Top:    int32(math.Round(o.mainBody.WorkTop)),
+			Right:  int32(math.Round(o.mainBody.WorkRight)),
+			Bottom: int32(math.Round(o.mainBody.WorkBottom)),
+		}
 		baseX = o.mainBody.X - 110
 	}
 	for i, it := range items {
@@ -628,10 +668,10 @@ func (o *OverlayHost) syncSubagents(items []SubagentItem, subScale float64) {
 		}
 		// 优先挑选其他猫咪充当子代理，若只有 1 只则复用当前主猫
 		atlas := o.ctrl.PickSubagentAtlas(i)
-		sx := clampFloat(baseX-float64(i)*96, float64(o.workArea.Left)+70, float64(o.workArea.Right)-70)
+		sx := clampFloat(baseX-float64(i)*96, float64(hostWork.Left)+70, float64(hostWork.Right)-70)
 		body := NewCatActor(it.ID, true, atlas,
-			float64(o.workArea.Left), float64(o.workArea.Top),
-			float64(o.workArea.Right), float64(o.workArea.Bottom),
+			float64(hostWork.Left), float64(hostWork.Top),
+			float64(hostWork.Right), float64(hostWork.Bottom),
 			subScale, sx, true)
 		body.SetExternalStatus(it.Status)
 		var ov *bool
@@ -674,8 +714,11 @@ func (o *OverlayHost) onTick() {
 	snap := o.ctrl.StateSnapshot()
 	st := snap.Settings
 
-	// 全局鼠标位置用于 16 方向视线跟随与撸猫抚摸
+	// 全局鼠标位置用于 16 方向视线跟随、撸猫抚摸与跨屏拖拽工作区动态追踪
 	if pt, ok := getCursorScreenPos(); ok {
+		if o.draggingBody != nil {
+			o.syncDraggingMonitor(pt)
+		}
 		px, py := float64(pt.X), float64(pt.Y)
 		o.mainBody.UpdateCursor(px, py, nowSec)
 		for _, sa := range o.subActors {
@@ -713,6 +756,30 @@ func (o *OverlayHost) hitTestActor(px, py float64) (*CatActor, *subagentActor) {
 	return nil, nil
 }
 
+func (o *OverlayHost) snapActorToNearestMonitor(body *CatActor) {
+	if body == nil {
+		return
+	}
+	cx, cy := body.X, body.Y
+	if body.State == StateHeld {
+		cx, cy = body.HoldX, body.HoldY
+	}
+	rc := getMonitorWorkAreaForPoint(int32(math.Round(cx)), int32(math.Round(cy)))
+	if body == o.draggingBody && body.State == StateHeld {
+		body.UpdateDragWorkArea(float64(rc.Left), float64(rc.Top), float64(rc.Right), float64(rc.Bottom))
+	} else {
+		body.SetWorkArea(float64(rc.Left), float64(rc.Top), float64(rc.Right), float64(rc.Bottom))
+	}
+}
+
+func (o *OverlayHost) syncDraggingMonitor(pt winPoint) {
+	if o.draggingBody == nil {
+		return
+	}
+	rc := getMonitorWorkAreaForPoint(pt.X, pt.Y)
+	o.draggingBody.UpdateDragWorkArea(float64(rc.Left), float64(rc.Top), float64(rc.Right), float64(rc.Bottom))
+}
+
 func (o *OverlayHost) onPointerDown() {
 	pt, ok := getCursorScreenPos()
 	if !ok {
@@ -725,6 +792,9 @@ func (o *OverlayHost) onPointerDown() {
 	}
 	o.draggingBody = body
 	body.PointerDown(px, py, nowSeconds())
+	if body.State == StateHeld {
+		o.syncDraggingMonitor(pt)
+	}
 	procSetCapture.Call(o.hwnd)
 	o.ensureTimer(20)
 	o.renderFrame(true)
@@ -737,6 +807,7 @@ func (o *OverlayHost) onPointerMove() {
 	}
 	px, py := float64(pt.X), float64(pt.Y)
 	if o.draggingBody != nil {
+		o.syncDraggingMonitor(pt)
 		o.draggingBody.PointerMove(px, py, nowSeconds())
 		o.renderFrame(true)
 	}
@@ -746,7 +817,10 @@ func (o *OverlayHost) onPointerUp() {
 	if o.draggingBody == nil {
 		return
 	}
-	pt, _ := getCursorScreenPos()
+	pt, ok := getCursorScreenPos()
+	if ok {
+		o.syncDraggingMonitor(pt)
+	}
 	o.draggingBody.PointerUp(float64(pt.X), float64(pt.Y), nowSeconds())
 	o.draggingBody = nil
 	procReleaseCapture.Call()
@@ -776,30 +850,53 @@ func (o *OverlayHost) renderFrame(force bool) {
 		subPoses[i] = sa.body.CurrentPose(nowSec, st.Temperament)
 	}
 
-	// 计算紧凑包围盒（仅覆盖猫与头顶胶囊，极大降低每帧合成与内存占用）
+	// 计算紧凑包围盒（相对全多屏虚拟桌面 o.virtualRect 裁剪，跨左/上负坐标屏幕与高分副屏零裁切）
 	minX := mainPose.DrawLeft - 140
 	maxX := mainPose.DrawLeft + float64(mainPose.DrawW) + 140
-	minY := mainPose.HeadTopY - 108
+	minY := math.Min(mainPose.HeadTopY-108, mainPose.ShadowY-mainPose.ShadowRY-8)
 	maxY := math.Max(mainPose.DrawTop+float64(mainPose.DrawH), mainPose.ShadowY+mainPose.ShadowRY) + 18
-
-	for _, sp := range subPoses {
-		minX = math.Min(minX, sp.DrawLeft-115)
-		maxX = math.Max(maxX, sp.DrawLeft+float64(sp.DrawW)+115)
-		minY = math.Min(minY, sp.HeadTopY-84)
-		maxY = math.Max(maxY, math.Max(sp.DrawTop+float64(sp.DrawH), sp.ShadowY+sp.ShadowRY)+16)
+	for _, p := range o.mainBody.Particles {
+		minX = math.Min(minX, p.X-18)
+		maxX = math.Max(maxX, p.X+18)
+		minY = math.Min(minY, p.Y-18)
+		maxY = math.Max(maxY, p.Y+18)
 	}
 
-	wl, wt := float64(o.workArea.Left), float64(o.workArea.Top)
-	wr, wb := float64(o.workArea.Right), float64(o.workArea.Bottom)+8
-	minX = math.Max(wl, math.Floor(minX))
-	minY = math.Max(wt, math.Floor(minY))
-	maxX = math.Min(wr, math.Ceil(maxX))
-	maxY = math.Min(wb, math.Ceil(maxY))
+	for i, sp := range subPoses {
+		minX = math.Min(minX, sp.DrawLeft-115)
+		maxX = math.Max(maxX, sp.DrawLeft+float64(sp.DrawW)+115)
+		minY = math.Min(minY, math.Min(sp.HeadTopY-84, sp.ShadowY-sp.ShadowRY-8))
+		maxY = math.Max(maxY, math.Max(sp.DrawTop+float64(sp.DrawH), sp.ShadowY+sp.ShadowRY)+16)
+		for _, p := range o.subActors[i].body.Particles {
+			minX = math.Min(minX, p.X-18)
+			maxX = math.Max(maxX, p.X+18)
+			minY = math.Min(minY, p.Y-18)
+			maxY = math.Max(maxY, p.Y+18)
+		}
+	}
+
+	vr := o.virtualRect
+	if vr.Right <= vr.Left || vr.Bottom <= vr.Top {
+		vr = getVirtualScreenRect()
+		o.virtualRect = vr
+	}
+	vl, vt := float64(vr.Left), float64(vr.Top)
+	vrRight, vb := float64(vr.Right), float64(vr.Bottom)+8
+	minX = math.Max(vl, math.Floor(minX))
+	minY = math.Max(vt, math.Floor(minY))
+	maxX = math.Min(vrRight, math.Ceil(maxX))
+	maxY = math.Min(vb, math.Ceil(maxY))
+	if maxX <= minX {
+		maxX = minX + 256
+	}
+	if maxY <= minY {
+		maxY = minY + 256
+	}
 
 	needW := maxInt(256, ((int(maxX-minX)+63)/64)*64)
 	needH := maxInt(256, ((int(maxY-minY)+63)/64)*64)
-	maxScreenW := maxInt(256, int(wr-wl))
-	maxScreenH := maxInt(256, int(wb-wt))
+	maxScreenW := maxInt(256, int(vrRight-vl))
+	maxScreenH := maxInt(256, int(vb-vt))
 	if needW > maxScreenW {
 		needW = maxScreenW
 	}
@@ -808,17 +905,17 @@ func (o *OverlayHost) renderFrame(force bool) {
 	}
 	winX := int(minX)
 	winY := int(minY)
-	if winX+needW > int(wr) {
-		winX = maxInt(int(wl), int(wr)-needW)
+	if winX+needW > int(vrRight) {
+		winX = maxInt(int(vl), int(vrRight)-needW)
 	}
-	if winY+needH > int(wb) {
-		winY = maxInt(int(wt), int(wb)-needH)
+	if winY+needH > int(vb) {
+		winY = maxInt(int(vt), int(vb)-needH)
 	}
 
 	// 静态帧去重：若完全无视觉变化则跳过重绘与 UpdateLayeredWindow
 	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%d:%d|%s|%s|%d|%d|%v:%v:%v:%v:%v:%v:%v",
 		winX, winY, needW, needH,
-		mainPose.Row, mainPose.Col, mainPose.Mirrored, int(mainPose.DrawLeft), int(mainPose.DrawTop),
+		mainPose.Row, mainPose.Col, mainPose.Mirrored, int(math.Round(mainPose.DrawLeft)), int(math.Round(mainPose.DrawTop)),
 		snap.Status, o.speechText, len(o.mainBody.Particles), len(o.subActors),
 		st.ShowSpeechBubble, st.ShowStatusPill, st.ShowTelemetryBar,
 		st.ShowSubagentHud, st.ShowSubagentName, st.ShowSubagentProgress, st.ShowSubagentBar,
@@ -1319,6 +1416,46 @@ func getPrimaryWorkArea() winRect {
 		return winRect{Left: 0, Top: 0, Right: 1440, Bottom: 860}
 	}
 	return rc
+}
+
+func getVirtualScreenRect() winRect {
+	vx, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
+	vy, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
+	vw, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
+	vh, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
+	left := int32(vx)
+	top := int32(vy)
+	width := int32(vw)
+	height := int32(vh)
+	if width <= 0 || height <= 0 {
+		return getPrimaryWorkArea()
+	}
+	return winRect{
+		Left:   left,
+		Top:    top,
+		Right:  left + width,
+		Bottom: top + height,
+	}
+}
+
+func getMonitorWorkAreaForPoint(x, y int32) winRect {
+	var hMon uintptr
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		// Windows x64 ABI: 8 字节 POINT 结构体按值打包进单个 64 位寄存器传递
+		packedPt := uintptr(uint64(uint32(x)) | (uint64(uint32(y)) << 32))
+		hMon, _, _ = procMonitorFromPoint.Call(packedPt, monitorDefaultToNearest)
+	} else {
+		hMon, _, _ = procMonitorFromPoint.Call(uintptr(uint32(x)), uintptr(uint32(y)), monitorDefaultToNearest)
+	}
+	if hMon != 0 {
+		var mi monitorInfo
+		mi.cbSize = uint32(unsafe.Sizeof(mi)) // 40 bytes
+		ret, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
+		if ret != 0 && mi.rcWork.Right > mi.rcWork.Left && mi.rcWork.Bottom > mi.rcWork.Top {
+			return mi.rcWork
+		}
+	}
+	return getPrimaryWorkArea()
 }
 
 func getCursorScreenPos() (winPoint, bool) {

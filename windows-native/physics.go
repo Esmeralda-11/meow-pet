@@ -631,9 +631,24 @@ func (b *CatActor) SetWorkArea(l, t, r, bot float64) {
 	b.FloorY = bot - 10.0
 	if b.State != StateAirborne && b.State != StateHeld {
 		b.Y = b.FloorY
+	} else if b.State == StateAirborne {
+		b.Y = clampFloat(b.Y, t+24, b.FloorY)
 	}
 	w, _ := b.DisplaySize()
-	b.X = clampFloat(b.X, l+w*0.5+8, r-w*0.5-8)
+	minX := l + w*0.5 + 14
+	maxX := r - w*0.5 - 14
+	if maxX < minX {
+		maxX = minX
+	}
+	b.X = clampFloat(b.X, minX, maxX)
+	if b.State == StateStrolling || b.State == StateSprinting {
+		b.DestinationX = clampFloat(b.DestinationX, minX, maxX)
+	}
+}
+
+func (b *CatActor) UpdateDragWorkArea(l, t, r, bot float64) {
+	b.WorkLeft, b.WorkTop, b.WorkRight, b.WorkBottom = l, t, r, bot
+	b.FloorY = bot - 10.0
 }
 
 func (b *CatActor) DisplaySize() (float64, float64) {
@@ -844,8 +859,13 @@ func (b *CatActor) PointerUp(px, py, now float64) bool {
 				vy = clampFloat((last.y-first.y)/dt, -950, 950)
 			}
 		}
-		_, h := b.DisplaySize()
-		b.X = b.HoldX
+		w, h := b.DisplaySize()
+		minX := b.WorkLeft + w*0.5 + 14
+		maxX := b.WorkRight - w*0.5 - 14
+		if maxX < minX {
+			maxX = minX
+		}
+		b.X = clampFloat(b.HoldX, minX, maxX)
 		b.Y = b.HoldY + h*(1.0-holdAnchorTopRatio)
 		if b.Y >= b.FloorY {
 			b.Y = b.FloorY
@@ -931,7 +951,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		b.HoldY += (b.HoldTargetY - b.HoldY) * alpha
 		b.HoldVX = (b.HoldX - prevX) / dt
 		b.HoldVY = (b.HoldY - prevY) / dt
-		b.X = clampFloat(b.HoldX, minX, maxX)
+		b.X = b.HoldX
 		squashTarget = -0.05
 	case StateAirborne:
 		b.VY += gravityAccel * dt

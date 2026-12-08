@@ -244,6 +244,7 @@
           </div>
 
           <div id="create-client-pills" class="client-pills" role="radiogroup" aria-label="生图软件"></div>
+          <p id="no-local-ai-hint" class="quiet-note" style="margin:0" hidden></p>
 
           <!-- 直出模式（Antigravity / 自填接口） -->
           <div id="cartoon-direct-box" class="direct-bar">
@@ -433,7 +434,7 @@
               <div class="relay-cell">
                 <div class="relay-head">2. 去软件发送</div>
                 <button type="button" id="btn-row-open-app" class="btn btn-sm relay-action">打开 WorkBuddy</button>
-                <p class="relay-short">拖入刚打开的参考图，按 ⌘V 发送</p>
+                <p id="row-relay-send-short" class="relay-short">拖入刚打开的参考图，按 ⌘V 发送</p>
               </div>
 
               <div id="row-import-drop" class="relay-cell relay-drop" tabindex="0" role="button" aria-label="拖回画好的动作条">
@@ -516,7 +517,7 @@
       </div>
 
       <div class="card settings-group">
-        <div class="set-row"><span class="set-label">穿透锁定（⌥⇧W）</span><input id="chk-click-lock" type="checkbox" /></div>
+        <div class="set-row"><span id="lbl-click-lock" class="set-label">穿透锁定（⌥⇧W）</span><input id="chk-click-lock" type="checkbox" /></div>
         <div class="set-row">
           <span class="set-label">命令确认</span>
           <div id="seg-safety-gate" class="seg">

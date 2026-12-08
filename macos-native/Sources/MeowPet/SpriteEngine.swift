@@ -970,6 +970,74 @@ public final class CatMotionActor {
         setExpression(.happy, duration: 1.8)
     }
 
+    /// Seamlessly translates an actively dragged actor's coordinates, velocity samples, and particles
+    /// into the target screen's work-area coordinate system without velocity spikes or visual jumps.
+    public func translateForScreenMigration(
+        delta: CGPoint,
+        newStageSize: CGSize,
+        newHoldTarget: CGPoint,
+        now: Double
+    ) {
+        stageSize = newStageSize
+        pressPoint = CGPoint(x: pressPoint.x + delta.x, y: pressPoint.y + delta.y)
+        holdX += delta.x
+        holdY += delta.y
+        holdTarget = newHoldTarget
+        x += delta.x
+        y = max(floorY, y + delta.y)
+        destinationX += delta.x
+        if hasInitializedHeadY {
+            smoothedHeadTopY += delta.y
+        }
+        cursorPt = newHoldTarget
+        cursorInsideStage = true
+        cursorUpdatedAt = now
+        for i in holdSamples.indices {
+            holdSamples[i].x += delta.x
+            holdSamples[i].y += delta.y
+        }
+        for i in particles.indices {
+            particles[i].x += delta.x
+            particles[i].y += delta.y
+        }
+    }
+
+    /// Smoothly relocates a non-dragged companion actor into a new screen's work-area bounds.
+    public func relocateCompanionToStage(oldStageSize: CGSize, newStageSize: CGSize) {
+        let prevX = x
+        let prevY = y
+        stageSize = newStageSize
+        let sz = displaySize
+        let minX = max(24, sz.width * 0.45)
+        let maxX = max(minX + 10, newStageSize.width - sz.width * 0.45)
+        let ratioX: CGFloat = oldStageSize.width > 1 ? (prevX / oldStageSize.width) : 0.78
+        let mappedX = min(max(minX, ratioX * newStageSize.width), maxX)
+        x = mappedX
+        if state == .held {
+            pressing = false
+            transition(to: .resting)
+        }
+        if state == .airborne {
+            let maxY = max(floorY + 120, newStageSize.height - sz.height * 0.65)
+            y = min(max(floorY, y), maxY)
+        } else {
+            y = floorY
+            squashVel += 0.85
+        }
+        if state == .strolling || state == .sprinting {
+            let destRatio: CGFloat = oldStageSize.width > 1 ? (destinationX / oldStageSize.width) : ratioX
+            destinationX = min(max(minX + 16, destRatio * newStageSize.width), maxX - 16)
+        }
+        let shiftX = x - prevX
+        let shiftY = y - prevY
+        for i in particles.indices {
+            particles[i].x += shiftX
+            particles[i].y += shiftY
+        }
+        hasInitializedHeadY = false
+        cursorInsideStage = false
+    }
+
     private func engageHold(at pt: CGPoint, now: Double) {
         let sz = displaySize
         holdX = x

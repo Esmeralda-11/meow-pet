@@ -496,20 +496,25 @@ private final class PetActorNode {
 
     private var lastFrameKey: Int = -1
     private var lastTransformSig: String = ""
+    private var backingScale: CGFloat = 2.0
 
-    init(id: String, body: CatMotionActor) {
+    init(id: String, body: CatMotionActor, backingScale: CGFloat = NSScreen.main?.backingScaleFactor ?? 2.0) {
         self.id = id
         self.body = body
+        self.backingScale = max(1.0, backingScale)
 
         shadowLayer.contents = Self.sharedShadowImage
         shadowLayer.contentsGravity = .resize
         shadowLayer.opacity = 0.24
+        shadowLayer.contentsScale = self.backingScale
 
         spriteLayer.contentsGravity = .resizeAspect
         spriteLayer.magnificationFilter = .trilinear
         spriteLayer.minificationFilter = .trilinear
-        spriteLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
+        spriteLayer.contentsScale = self.backingScale
 
+        particleRoot.contentsScale = self.backingScale
+        containerLayer.contentsScale = self.backingScale
         containerLayer.addSublayer(shadowLayer)
         containerLayer.addSublayer(spriteLayer)
         containerLayer.addSublayer(particleRoot)
@@ -556,7 +561,7 @@ private final class PetActorNode {
         // Lightweight pooled particle layers
         while particleLayers.count < pts.count {
             let tl = CATextLayer()
-            tl.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
+            tl.contentsScale = backingScale
             tl.alignmentMode = .center
             particleRoot.addSublayer(tl)
             particleLayers.append(tl)
@@ -591,6 +596,20 @@ private final class PetActorNode {
 
         CATransaction.commit()
         return pose
+    }
+
+    func updateBackingScale(_ scale: CGFloat) {
+        let next = max(1.0, scale)
+        guard abs(next - backingScale) > 0.01 || abs(spriteLayer.contentsScale - next) > 0.01 else { return }
+        backingScale = next
+        containerLayer.contentsScale = next
+        shadowLayer.contentsScale = next
+        spriteLayer.contentsScale = next
+        particleRoot.contentsScale = next
+        for tl in particleLayers {
+            tl.contentsScale = next
+        }
+        invalidateSpriteCache()
     }
 
     func invalidateSpriteCache() {
@@ -666,6 +685,8 @@ public final class PetStageWindow: NSObject {
     private var timerIsHighFPS: Bool = false
     private var lastTickAt: Double = CFAbsoluteTimeGetCurrent()
     private var screenObserver: NSObjectProtocol?
+    private var currentScreen: NSScreen?
+    private var currentDisplayID: CGDirectDisplayID?
     private var workAreaFrame: NSRect = .zero
     private var isFullStageExpanded: Bool = false
     private var calmSinceAt: Double = 0
@@ -684,7 +705,11 @@ public final class PetStageWindow: NSObject {
         self.settings = settings
         self.menuProvider = menuProvider
 
-        let workArea = Self.overlayBounds()
+        let initialScreen = Self.primaryScreen()
+        self.currentScreen = initialScreen
+        self.currentDisplayID = Self.displayID(of: initialScreen)
+        let initialBacking = max(1.0, initialScreen?.backingScaleFactor ?? 2.0)
+        let workArea = Self.overlayBounds(for: initialScreen)
         self.workAreaFrame = workArea
         let startX = max(90, workArea.width - 120)
         let initialSnug = Self.snugFrame(centerWorkX: startX, workArea: workArea, scale: CGFloat(settings.mainScale))
@@ -704,6 +729,7 @@ public final class PetStageWindow: NSObject {
         panel.acceptsMouseMovedEvents = true
 
         self.stageView = PetStageContainerView(frame: NSRect(origin: .zero, size: initialSnug.size))
+        self.stageView.layer?.contentsScale = initialBacking
         panel.contentView = stageView
 
         let mainBody = CatMotionActor(
@@ -715,7 +741,7 @@ public final class PetStageWindow: NSObject {
             startX: startX,
             skyDrop: false
         )
-        self.mainNode = PetActorNode(id: "main", body: mainBody)
+        self.mainNode = PetActorNode(id: "main", body: mainBody, backingScale: initialBacking)
         stageView.layer?.addSublayer(mainNode.containerLayer)
 
         self.mainHud = MainPetHudView(frame: .zero)
@@ -750,8 +776,34 @@ public final class PetStageWindow: NSObject {
         if let obs = screenObserver { NotificationCenter.default.removeObserver(obs) }
     }
 
-    private static func overlayBounds() -> NSRect {
-        let screen = NSScreen.main ?? NSScreen.screens.first
+    private static func primaryScreen() -> NSScreen? {
+        NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private static func displayID(of screen: NSScreen?) -> CGDirectDisplayID? {
+        guard let num = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return nil
+        }
+        return CGDirectDisplayID(num.uint32Value)
+    }
+
+    private static func isSameScreen(_ a: NSScreen?, _ b: NSScreen?) -> Bool {
+        if a === b { return true }
+        if let idA = displayID(of: a), let idB = displayID(of: b) {
+            return idA == idB
+        }
+        return false
+    }
+
+    private static func screenContaining(_ globalPt: CGPoint) -> NSScreen? {
+        if let exact = NSScreen.screens.first(where: { $0.frame.contains(globalPt) }) {
+            return exact
+        }
+        return NSScreen.screens.first(where: { $0.frame.insetBy(dx: -1.0, dy: -1.0).contains(globalPt) })
+    }
+
+    private static func overlayBounds(for target: NSScreen? = nil) -> NSRect {
+        let screen = target ?? primaryScreen()
         let wa = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let full = screen?.frame ?? wa
         var out = wa
@@ -759,6 +811,64 @@ public final class PetStageWindow: NSObject {
             out.size.height = max(200, out.size.height - 2)
         }
         return out
+    }
+
+    private func applyBackingScale(for screen: NSScreen?) {
+        let scale = max(1.0, screen?.backingScaleFactor ?? panel.backingScaleFactor)
+        stageView.layer?.contentsScale = scale
+        mainNode.updateBackingScale(scale)
+        for node in subNodes.values {
+            node.updateBackingScale(scale)
+        }
+    }
+
+    /// Seamlessly migrates the transparent stage panel to `targetScreen` mid-drag without Space clipping or flicker.
+    @discardableResult
+    private func migrateStageForDrag(
+        to targetScreen: NSScreen,
+        draggedNode: PetActorNode,
+        globalPt: CGPoint,
+        now: Double
+    ) -> Bool {
+        guard targetScreen !== currentScreen && !Self.isSameScreen(targetScreen, currentScreen) else {
+            return false
+        }
+        let oldWork = workAreaFrame
+        let newWork = Self.overlayBounds(for: targetScreen)
+        currentScreen = targetScreen
+        currentDisplayID = Self.displayID(of: targetScreen)
+        workAreaFrame = newWork
+        isFullStageExpanded = true
+        calmSinceAt = 0
+
+        applyBackingScale(for: targetScreen)
+
+        let delta = CGPoint(x: oldWork.origin.x - newWork.origin.x, y: oldWork.origin.y - newWork.origin.y)
+        let newWorkPt = CGPoint(x: globalPt.x - newWork.origin.x, y: globalPt.y - newWork.origin.y)
+        draggedNode.body.translateForScreenMigration(
+            delta: delta,
+            newStageSize: newWork.size,
+            newHoldTarget: newWorkPt,
+            now: now
+        )
+        draggedNode.invalidateSpriteCache()
+
+        if draggedNode !== mainNode {
+            mainNode.body.relocateCompanionToStage(oldStageSize: oldWork.size, newStageSize: newWork.size)
+            mainNode.invalidateSpriteCache()
+        }
+        for node in subNodes.values where !node.isExiting && node !== draggedNode {
+            node.body.relocateCompanionToStage(oldStageSize: oldWork.size, newStageSize: newWork.size)
+            node.invalidateSpriteCache()
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stageView.frame = NSRect(origin: .zero, size: newWork.size)
+        panel.setFrame(newWork, display: true)
+        renderNow(now: now)
+        CATransaction.commit()
+        return true
     }
 
     private static func snugFrame(centerWorkX: CGFloat, workArea: NSRect, scale: CGFloat) -> NSRect {
@@ -792,22 +902,59 @@ public final class PetStageWindow: NSObject {
         }
     }
 
+    private func resolveActiveScreenAfterChange() -> (screen: NSScreen?, stayedOnSameScreen: Bool) {
+        let screens = NSScreen.screens
+        if let cid = currentDisplayID,
+           let matched = screens.first(where: { Self.displayID(of: $0) == cid }) {
+            return (matched, true)
+        }
+        if let cur = currentScreen,
+           let matched = screens.first(where: { $0 === cur }) {
+            return (matched, true)
+        }
+        return (Self.primaryScreen(), false)
+    }
+
     private func updateStageBounds() {
-        let next = Self.overlayBounds()
+        let oldWork = workAreaFrame
+        let (resolvedScreen, stayedOnSameScreen) = resolveActiveScreenAfterChange()
+        currentScreen = resolvedScreen
+        currentDisplayID = Self.displayID(of: resolvedScreen)
+        let next = Self.overlayBounds(for: resolvedScreen)
         workAreaFrame = next
-        mainNode.body.stageSize = next.size
-        mainNode.body.x = min(max(40, mainNode.body.x), max(40, next.width - 40))
-        for node in subNodes.values {
-            node.body.stageSize = next.size
-            node.body.x = min(max(40, node.body.x), max(40, next.width - 40))
+        applyBackingScale(for: resolvedScreen)
+
+        if !stayedOnSameScreen {
+            activeDragActorId = nil
+            mainNode.body.relocateCompanionToStage(oldStageSize: oldWork.size, newStageSize: next.size)
+            for node in subNodes.values {
+                node.body.relocateCompanionToStage(oldStageSize: oldWork.size, newStageSize: next.size)
+                node.invalidateSpriteCache()
+            }
+        } else {
+            mainNode.body.stageSize = next.size
+            mainNode.body.x = min(max(40, mainNode.body.x), max(40, next.width - 40))
+            for node in subNodes.values {
+                node.body.stageSize = next.size
+                node.body.x = min(max(40, node.body.x), max(40, next.width - 40))
+                node.invalidateSpriteCache()
+            }
+        }
+        mainNode.invalidateSpriteCache()
+
+        if settings.petHidden {
+            panel.setFrame(NSRect(x: next.minX, y: next.minY, width: 1, height: 1), display: false)
+            return
         }
         let targetFrame = isFullStageExpanded
             ? next
             : Self.snugFrame(centerWorkX: mainNode.body.x, workArea: next, scale: mainNode.body.scale)
-        panel.setFrame(targetFrame, display: false)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         stageView.frame = NSRect(origin: .zero, size: targetFrame.size)
-        mainNode.invalidateSpriteCache()
+        panel.setFrame(targetFrame, display: true)
         renderNow()
+        CATransaction.commit()
     }
 
     // MARK: - Public Controls
@@ -875,8 +1022,45 @@ public final class PetStageWindow: NSObject {
     }
 
     public func resetCornerPosition() {
+        activeDragActorId = nil
+        let targetScreen = Self.primaryScreen()
+        let oldWork = workAreaFrame
+        let nextWork = Self.overlayBounds(for: targetScreen)
+        let screenChanged = !Self.isSameScreen(targetScreen, currentScreen) || oldWork != nextWork
+
+        currentScreen = targetScreen
+        currentDisplayID = Self.displayID(of: targetScreen)
+        workAreaFrame = nextWork
+        applyBackingScale(for: targetScreen)
+
+        mainNode.body.stageSize = nextWork.size
         mainNode.body.resetToBottomRight()
+        mainNode.invalidateSpriteCache()
+
+        for (idx, node) in subNodes.values.enumerated() {
+            if screenChanged {
+                node.body.relocateCompanionToStage(oldStageSize: oldWork.size, newStageSize: nextWork.size)
+            } else {
+                node.body.stageSize = nextWork.size
+                let laneIdx = node.subItem?.slotIndex ?? idx
+                node.body.x = Self.computeSubagentLaneX(slotIndex: laneIdx, stageWidth: nextWork.width)
+            }
+            node.invalidateSpriteCache()
+        }
+
+        guard !settings.petHidden else { return }
+        let needFull = !subNodes.isEmpty
+        isFullStageExpanded = needFull
+        calmSinceAt = 0
+        let targetFrame = needFull
+            ? nextWork
+            : Self.snugFrame(centerWorkX: mainNode.body.x, workArea: nextWork, scale: mainNode.body.scale)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stageView.frame = NSRect(origin: .zero, size: targetFrame.size)
+        panel.setFrame(targetFrame, display: true)
         renderNow()
+        CATransaction.commit()
         wakeLoopNow()
     }
 
@@ -973,7 +1157,8 @@ public final class PetStageWindow: NSObject {
                 subBody.setExpression(.determined, duration: 2.6)
                 subBody.onSoundCue = { [weak self] cue in self?.playCue(cue) }
 
-                let node = PetActorNode(id: item.id, body: subBody)
+                let subScaleFactor = max(1.0, self.currentScreen?.backingScaleFactor ?? self.panel.backingScaleFactor)
+                let node = PetActorNode(id: item.id, body: subBody, backingScale: subScaleFactor)
                 node.subItem = item
                 node.accentColor = accent
                 let hud = SubagentHudCardView(frame: .zero)
@@ -1091,27 +1276,51 @@ public final class PetStageWindow: NSObject {
             }
         }
 
-        stageView.onMouseDraggedAt = { [weak self] localPt in
+        stageView.onMouseDraggedAt = { [weak self] _ in
             guard let self, let aid = self.activeDragActorId else { return }
-            let pt = self.toWorkPoint(localPt)
+            guard let node = (aid == "main") ? self.mainNode : self.subNodes[aid] else { return }
             let now = CFAbsoluteTimeGetCurrent()
-            let node = (aid == "main") ? self.mainNode : self.subNodes[aid]
-            let wasDragging = (node?.body.state == .held)
-            node?.body.pointerDragged(pt, now: now)
-            if !wasDragging && node?.body.state == .held {
+            let globalPt = NSEvent.mouseLocation
+            let wasDragging = (node.body.state == .held)
+
+            if wasDragging,
+               let targetScreen = Self.screenContaining(globalPt),
+               targetScreen !== self.currentScreen {
+                self.migrateStageForDrag(to: targetScreen, draggedNode: node, globalPt: globalPt, now: now)
+            }
+
+            let pt = CGPoint(x: globalPt.x - self.workAreaFrame.origin.x, y: globalPt.y - self.workAreaFrame.origin.y)
+            node.body.pointerDragged(pt, now: now)
+
+            if !wasDragging && node.body.state == .held {
                 self.pendingSingleClickWork?.cancel()
                 self.pendingSingleClickWork = nil
                 self.ensureFullStageIfNeeded(true)
-                self.renderNow(now: now)
+                if let targetScreen = Self.screenContaining(globalPt),
+                   targetScreen !== self.currentScreen {
+                    self.migrateStageForDrag(to: targetScreen, draggedNode: node, globalPt: globalPt, now: now)
+                } else {
+                    self.renderNow(now: now)
+                }
             }
             self.wakeLoopNow()
         }
 
         stageView.onMouseUpAt = { [weak self] localPt, clicks in
             guard let self, let aid = self.activeDragActorId else { return }
-            let pt = self.toWorkPoint(localPt)
             let now = CFAbsoluteTimeGetCurrent()
             let node = (aid == "main") ? self.mainNode : self.subNodes[aid]
+            let pt: CGPoint
+            if let node, node.body.state == .held {
+                let globalPt = NSEvent.mouseLocation
+                if let targetScreen = Self.screenContaining(globalPt),
+                   targetScreen !== self.currentScreen {
+                    self.migrateStageForDrag(to: targetScreen, draggedNode: node, globalPt: globalPt, now: now)
+                }
+                pt = CGPoint(x: globalPt.x - self.workAreaFrame.origin.x, y: globalPt.y - self.workAreaFrame.origin.y)
+            } else {
+                pt = self.toWorkPoint(localPt)
+            }
             let outcome = node?.body.pointerUpResult(pt, clickCount: clicks, now: now, temperament: self.settings.temperament) ?? "none"
             self.activeDragActorId = nil
             self.updateMouseCapture(atWorkPoint: pt)

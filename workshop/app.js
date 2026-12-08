@@ -45,6 +45,9 @@ const state = {
   packs: [],
   settings: {},
   pendingApprovals: [],
+  platform: initCap.platform,
+  hasLocalAiClient: initCap.hasLocalAiClient,
+  capabilitiesLoaded: false,
 
   // 添加页状态
   importMode: 'auto',
@@ -94,6 +97,18 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+function isWindowsPlatform() {
+  return state.platform === 'windows';
+}
+
+function pasteShortcutLabel() {
+  return isWindowsPlatform() ? 'Ctrl+V' : '⌘V';
+}
+
+function fileManagerSelectVerb() {
+  return isWindowsPlatform() ? '在资源管理器选中' : '在访达选中';
+}
+
 async function api(path, options = {}) {
   let res;
   try {
@@ -102,11 +117,11 @@ async function api(path, options = {}) {
       ...options,
     });
   } catch (err) {
-    throw new Error(translateFriendlyError(err?.message || 'networkerror', 0));
+    throw new Error(translateFriendlyError(err?.message || 'networkerror', 0, path));
   }
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (!res.ok || data.ok === false) {
-    throw new Error(translateFriendlyError(data.error || data.message || '', res.status));
+    throw new Error(translateFriendlyError(data.error || data.message || '', res.status, path));
   }
   return data;
 }
@@ -250,19 +265,33 @@ function persistApiControls(source = 'create') {
   return saveLocalAiSettings({ provider, apiKey, baseUrl, model });
 }
 
+function applyPlatformCopy() {
+  const rowShort = $('row-relay-send-short');
+  if (rowShort) rowShort.textContent = `拖入刚打开的参考图，按 ${pasteShortcutLabel()} 发送`;
+  const lockLbl = $('lbl-click-lock');
+  if (lockLbl) lockLbl.textContent = isWindowsPlatform() ? '穿透锁定（Alt+Shift+W）' : '穿透锁定（⌥⇧W）';
+}
+
 async function loadCapabilities() {
   try {
     const raw = await api('/api/workshop/capabilities');
     const norm = normalizeCapabilities(raw);
+    state.platform = norm.platform;
+    state.hasLocalAiClient = norm.hasLocalAiClient;
+    state.capabilitiesLoaded = true;
     state.clients = norm.clients;
     state.selectedClientId = norm.defaultClientId;
     state.benchClientId = norm.defaultClientId;
   } catch {
     const norm = normalizeCapabilities(null);
+    state.platform = norm.platform;
+    state.hasLocalAiClient = norm.hasLocalAiClient;
+    state.capabilitiesLoaded = true;
     state.clients = norm.clients;
     state.selectedClientId = norm.defaultClientId;
     state.benchClientId = norm.defaultClientId;
   }
+  applyPlatformCopy();
   renderCreateClientUI();
   renderBenchClientUI();
   syncPromptBox(true);
@@ -270,7 +299,14 @@ async function loadCapabilities() {
 
 function renderClientPillGroup(container, activeId, onSelect) {
   container.innerHTML = '';
+  const seenIds = new Set();
+  const seenNames = new Set();
   for (const client of state.clients) {
+    const idKey = String(client?.id || '').trim().toLowerCase();
+    const nameKey = String(client?.name || '').trim().toLowerCase();
+    if (!idKey || seenIds.has(idKey) || (nameKey && seenNames.has(nameKey))) continue;
+    seenIds.add(idKey);
+    if (nameKey) seenNames.add(nameKey);
     const btn = document.createElement('button');
     btn.type = 'button';
     const active = client.id === activeId;
@@ -311,6 +347,15 @@ function renderCreateClientUI() {
   const client = getClientById(state.selectedClientId);
   const direct = isDirectClient(client);
 
+  const noAiHint = $('no-local-ai-hint');
+  if (noAiHint) {
+    const showHint = state.capabilitiesLoaded && !state.hasLocalAiClient;
+    noAiHint.hidden = !showHint;
+    if (showHint) {
+      noAiHint.textContent = '没装本地 AI？选上方「保留原照」可零 AI 直接做成会动的桌宠；或选「其他画图」打包参考图发给任意网页画图工具再拖回。';
+    }
+  }
+
   $('cartoon-direct-box').hidden = !direct;
   $('cartoon-relay-box').hidden = direct;
   $('direct-api-inline').hidden = client.id !== 'api';
@@ -342,10 +387,12 @@ function hasActiveStyleImage() {
 
 function updateRelayCopyByStyle() {
   const hasImg = hasActiveStyleImage();
+  const pasteKey = pasteShortcutLabel();
   const prepBtn = $('btn-relay-prepare');
   const sendShort = $('relay-send-short');
   if (prepBtn) prepBtn.textContent = hasImg ? '打包 2 张图并复制指令' : '打包猫咪参考图并复制指令';
-  if (sendShort) sendShort.textContent = hasImg ? '拖入刚打开的 2 张图，按 ⌘V 发送' : '拖入刚打开的参考图，按 ⌘V 发送';
+  if (sendShort) sendShort.textContent = hasImg ? `拖入刚打开的 2 张图，按 ${pasteKey} 发送` : `拖入刚打开的参考图，按 ${pasteKey} 发送`;
+  applyPlatformCopy();
 }
 
 function selectBenchClient(clientId) {
@@ -1469,7 +1516,7 @@ async function runPrepareCartoonBundle() {
     }
 
     const picLabel = pair.length >= 2 ? '2 张图' : '猫咪参考图';
-    msgEl.textContent = res.revealed ? `已复制指令并在访达选中 ${picLabel}` : `已打包${picLabel}并复制指令`;
+    msgEl.textContent = res.revealed ? `已复制指令并${fileManagerSelectVerb()} ${picLabel}` : `已打包${picLabel}并复制指令`;
     msgEl.className = 'relay-state';
   } catch (err) {
     msgEl.textContent = err.message;
@@ -1881,7 +1928,7 @@ async function runRowPrepareBundle() {
     });
     await copyTextSafe(promptText);
     state.rowBundlePrepared = true;
-    msgEl.textContent = res.revealed ? '已复制指令并在访达打开参考图' : '已打包参考图并复制指令';
+    msgEl.textContent = res.revealed ? `已复制指令并${isWindowsPlatform() ? '在资源管理器选中' : '在访达打开'}参考图` : '已打包参考图并复制指令';
     msgEl.className = 'relay-state';
   } catch (err) {
     msgEl.textContent = err.message;
@@ -2176,7 +2223,7 @@ function bindEvents() {
       e.preventDefault();
       const activeEl = document.activeElement;
       const client = getClientById(state.selectedClientId);
-      const relayVisible = state.createStyle === 'cartoon' && !isDirectClient(client);
+      const relayVisible = state.createStyle !== 'photo' && !isDirectClient(client);
       const focusedRelay = activeEl && $('relay-import-drop').contains(activeEl);
       const focusedStep1 = activeEl && $('step-photos').contains(activeEl);
 

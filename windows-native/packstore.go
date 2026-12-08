@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
@@ -39,6 +38,7 @@ type PackStore struct {
 	SettingsPath string
 	RepoRoot     string
 	ToolsDir     string
+	Engine       *WorkshopEngine
 	packs        []PetPack
 }
 
@@ -59,9 +59,19 @@ func NewPackStore() *PackStore {
 		RepoRoot:     detectRepoRoot(home),
 	}
 	ps.ToolsDir = detectToolsDir(home, ps.RepoRoot)
+	ps.Engine = NewWorkshopEngine(ps)
 	_ = os.MkdirAll(ps.PacksDir, 0o755)
 	ps.ReloadPacks()
 	return ps
+}
+
+func (ps *PackStore) Workshop() *WorkshopEngine {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.Engine == nil {
+		ps.Engine = NewWorkshopEngine(ps)
+	}
+	return ps.Engine
 }
 
 func detectRepoRoot(homeDir string) string {
@@ -133,7 +143,7 @@ func MakeSafeSlug(raw, fallback string) string {
 		}
 	}
 	out := strings.Trim(b.String(), "-")
-	if out == "" || out == "dahei" {
+	if out == "" || out == "dahei" || out == "__new__" {
 		if fallback == "" {
 			fallback = "cat"
 		}
@@ -480,6 +490,12 @@ func decodeBase64Payload(raw string) ([]byte, string, error) {
 		}
 		s = s[idx+1:]
 	}
+	s = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
+			return -1
+		}
+		return r
+	}, s)
 	b, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
 		b, err = base64.RawStdEncoding.DecodeString(s)
@@ -548,9 +564,10 @@ func (ps *PackStore) ImportSprite(req ImportSpriteRequest) (PetPack, PetVariant,
 		return PetPack{}, PetVariant{}, err
 	}
 
-	packID := strings.TrimSpace(req.PackID)
-	if !IsValidIdentifier(packID) {
-		packID = MakeSafeSlug(req.PackName, "my-cats")
+	rawPackID := strings.TrimSpace(req.PackID)
+	packID := rawPackID
+	if packID == "__new__" || !IsValidIdentifier(packID) {
+		packID = MakeSafeSlug(req.PackName, "custom-pack")
 	}
 	varName := strings.TrimSpace(req.VariantName)
 	if varName == "" {
@@ -638,6 +655,10 @@ func (ps *PackStore) ImportSprite(req ImportSpriteRequest) (PetPack, PetVariant,
 		}
 		if !replaced {
 			pack.Variants = append(pack.Variants, newVar)
+		}
+		if pTitle := strings.TrimSpace(req.PackName); pTitle != "" && (rawPackID == "" || rawPackID == "__new__") {
+			pack.Name = pTitle
+			pack.SlotLabel = pTitle
 		}
 		if pack.DefaultVariant == "" {
 			pack.DefaultVariant = varID
@@ -1036,101 +1057,50 @@ func (ps *PackStore) EditFrame(req EditFrameRequest) error {
 	return nil
 }
 
-// Pure-Go corner-flood chroma cutout (zero Python dependency for instant basic cutout!)
+// SmartCornerCutout 纯 Go 四角+四边多簇自适应抠图（带边缘抗锯齿羽化与 <8% 主体面积安全保护）
 func SmartCornerCutout(rawB64 string) ([]byte, error) {
-	imgBytes, _, err := decodeBase64Payload(rawB64)
+	src, _, err := weDecodeImageFromBase64(rawB64)
 	if err != nil {
 		return nil, err
 	}
-	src, _, err := image.Decode(bytes.NewReader(imgBytes))
-	if err != nil {
-		return nil, err
-	}
-	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
-	out := image.NewNRGBA(image.Rect(0, 0, w, h))
-	xdraw.Draw(out, out.Bounds(), src, b.Min, xdraw.Src)
+	cut := smartCutoutImage(src)
+	return weEncodePNG(cut)
+}
 
-	// 若图像四周已有明显透明像素，直接原样输出 PNG
-	corners := [][2]int{{0, 0}, {w - 1, 0}, {0, h - 1}, {w - 1, h - 1}}
-	transparentCorners := 0
-	var bgR, bgG, bgB int
-	opaqueCorners := 0
-	for _, c := range corners {
-		p := out.NRGBAAt(c[0], c[1])
-		if p.A < 32 {
-			transparentCorners++
-		} else {
-			bgR += int(p.R)
-			bgG += int(p.G)
-			bgB += int(p.B)
-			opaqueCorners++
-		}
-	}
-	if transparentCorners < 3 && opaqueCorners > 0 {
-		tr := uint8(bgR / opaqueCorners)
-		tg := uint8(bgG / opaqueCorners)
-		tb := uint8(bgB / opaqueCorners)
-		visited := make([]bool, w*h)
-		queue := make([]int, 0, w*2+h*2)
-		isBg := func(x, y int) bool {
-			p := out.NRGBAAt(x, y)
-			if p.A < 32 {
-				return true
-			}
-			dr := int(p.R) - int(tr)
-			dg := int(p.G) - int(tg)
-			db := int(p.B) - int(tb)
-			return dr*dr+dg*dg+db*db <= 38*38
-		}
-		push := func(x, y int) {
-			idx := y*w + x
-			if !visited[idx] && isBg(x, y) {
-				visited[idx] = true
-				queue = append(queue, idx)
-			}
-		}
-		for x := 0; x < w; x++ {
-			push(x, 0)
-			push(x, h-1)
-		}
-		for y := 0; y < h; y++ {
-			push(0, y)
-			push(w-1, y)
-		}
-		for head := 0; head < len(queue); head++ {
-			cur := queue[head]
-			x, y := cur%w, cur/w
-			out.SetNRGBA(x, y, color.NRGBA{0, 0, 0, 0})
-			if x > 0 {
-				push(x-1, y)
-			}
-			if x+1 < w {
-				push(x+1, y)
-			}
-			if y > 0 {
-				push(x, y-1)
-			}
-			if y+1 < h {
-				push(x, y+1)
-			}
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, out); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+func isWindowsStoreStubPath(p string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), "/", `\`))
+	return strings.Contains(norm, `\windowsapps\`) || strings.HasSuffix(norm, `\windowsapps`)
 }
 
 func findPythonExe() string {
+	if explicit := strings.TrimSpace(os.Getenv("MEOW_PYTHON")); explicit != "" && !isWindowsStoreStubPath(explicit) {
+		if st, err := os.Stat(explicit); err == nil && !st.IsDir() {
+			return explicit
+		}
+	}
 	cands := []string{"python3", "python", "py"}
 	if runtime.GOOS == "windows" {
 		cands = []string{"python", "py", "python3"}
 	}
 	for _, c := range cands {
 		if p, err := exec.LookPath(c); err == nil {
+			// Windows 下严禁触发微软商店假占位存根 \WindowsApps\python.exe，直接跳过绝不执行
+			if runtime.GOOS == "windows" && isWindowsStoreStubPath(p) {
+				continue
+			}
 			return p
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			matches, _ := filepath.Glob(filepath.Join(localAppData, "Programs", "Python", "Python3*", "python.exe"))
+			for i := len(matches) - 1; i >= 0; i-- {
+				if !isWindowsStoreStubPath(matches[i]) {
+					if st, err := os.Stat(matches[i]); err == nil && !st.IsDir() {
+						return matches[i]
+					}
+				}
+			}
 		}
 	}
 	return ""
@@ -1143,13 +1113,14 @@ func (ps *PackStore) RunPythonTool(scriptName string, extraArgs []string, payloa
 	}
 	py := findPythonExe()
 	if py == "" {
-		return nil, errors.New("当前电脑未安装 Python 3（此功能需要 Python 3 + Pillow，纯桌面养猫与直接导入精灵图不受影响）")
+		return nil, errors.New("当前电脑未安装 Python 3（纯原生工坊已内置图像处理引擎，无需安装此组件）")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	args := append([]string{scriptPath}, extraArgs...)
 	cmd := exec.CommandContext(ctx, py, args...)
+	configureBackgroundCmd(cmd)
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Env = append(os.Environ(),
 		"MEOW_PET_HOME="+ps.HomeDir,

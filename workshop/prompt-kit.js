@@ -18,6 +18,26 @@ export const ROW_ACTION_HINTS = {
 const AI_CONFIG_STORAGE_KEY = 'meow_pet_workshop_ai_config_v1';
 const LOCAL_APP_IDS = new Set(['antigravity', 'workbuddy', 'qoder', 'codex', 'doubao']);
 const CANONICAL_CLIENT_ORDER = ['antigravity', 'workbuddy', 'qoder', 'codex', 'doubao', 'web', 'api'];
+const LEGACY_CLIENT_ID_ALIASES = {
+  other: 'web',
+  'other-web': 'web',
+  'custom-api': 'api',
+  custom_api: 'api',
+  customapi: 'api',
+};
+
+function detectRuntimePlatform(rawPlatform) {
+  const explicit = String(rawPlatform || '').trim().toLowerCase();
+  if (explicit.startsWith('win')) return 'windows';
+  if (explicit === 'darwin' || explicit.startsWith('mac')) return 'darwin';
+  if (explicit) return explicit;
+  if (typeof navigator !== 'undefined') {
+    const navPlat = String(navigator.platform || '').toLowerCase();
+    const navUa = String(navigator.userAgent || '').toLowerCase();
+    if (navPlat.includes('win') || navUa.includes('windows')) return 'windows';
+  }
+  return 'darwin';
+}
 
 export const DEFAULT_CLIENTS = [
   { id: 'antigravity', name: 'Antigravity', mode: 'direct', installed: false, ready: false, canOpenApp: false },
@@ -55,23 +75,47 @@ export function normalizeCapabilities(raw) {
   const incoming = Array.isArray(raw?.clients) ? raw.clients : [];
   const byId = new Map();
   for (const base of DEFAULT_CLIENTS) byId.set(base.id, { ...base });
+
   for (const item of incoming) {
-    if (!item || !item.id) continue;
-    const prev = byId.get(item.id) || {
-      id: item.id,
-      name: item.name || item.id,
-      mode: item.mode || 'guided',
+    if (!item || (!item.id && !item.name)) continue;
+    const rawId = String(item.id || '').trim().toLowerCase();
+    let canonId = LEGACY_CLIENT_ID_ALIASES[rawId] || rawId;
+    const normName = String(item.name || '').trim().toLowerCase();
+
+    if (!byId.has(canonId) && normName) {
+      for (const [existingId, existingVal] of byId.entries()) {
+        if (String(existingVal.name || '').trim().toLowerCase() === normName) {
+          canonId = existingId;
+          break;
+        }
+      }
+    }
+    if (!canonId) continue;
+
+    const prev = byId.get(canonId) || {
+      id: canonId,
+      name: item.name || canonId,
+      mode: 'guided',
       installed: false,
       ready: false,
       canOpenApp: false,
     };
-    byId.set(item.id, {
+    const inferredMode = item.mode
+      || (typeof item.direct === 'boolean' ? (item.direct ? 'direct' : 'guided') : prev.mode);
+    const installed = typeof item.installed === 'boolean' ? item.installed : prev.installed;
+    const ready = typeof item.ready === 'boolean'
+      ? item.ready
+      : (canonId === 'antigravity' && inferredMode === 'direct' ? Boolean(item.direct) : installed);
+    const canOpenApp = typeof item.canOpenApp === 'boolean' ? item.canOpenApp : prev.canOpenApp;
+
+    byId.set(canonId, {
       ...prev,
-      name: item.name || prev.name,
-      mode: item.mode || prev.mode,
-      installed: Boolean(item.installed),
-      ready: Boolean(item.ready),
-      canOpenApp: Boolean(item.canOpenApp),
+      id: canonId,
+      name: prev.name || item.name || canonId,
+      mode: inferredMode,
+      installed: Boolean(installed),
+      ready: Boolean(ready),
+      canOpenApp: Boolean(canOpenApp),
     });
   }
 
@@ -84,7 +128,7 @@ export function normalizeCapabilities(raw) {
     }
   }
 
-  const all = Array.from(byId.values()).map((c) => {
+  const ranked = Array.from(byId.values()).map((c) => {
     const isLocalApp = LOCAL_APP_IDS.has(c.id);
     const showReadyDot = isLocalApp && Boolean(c.ready);
     const rankGroup = showReadyDot ? 0 : (!isLocalApp && c.ready ? 1 : (isLocalApp && c.installed ? 2 : 3));
@@ -97,7 +141,20 @@ export function normalizeCapabilities(raw) {
     };
   });
 
-  all.sort((a, b) => (a._rankGroup - b._rankGroup) || (a._orderIdx - b._orderIdx));
+  ranked.sort((a, b) => (a._rankGroup - b._rankGroup) || (a._orderIdx - b._orderIdx));
+
+  // 按 id 与 name 双重去重兜底，确保任何平台绝不出现重复软件胶囊按钮
+  const seenIds = new Set();
+  const seenNames = new Set();
+  const all = [];
+  for (const c of ranked) {
+    const idKey = String(c.id || '').trim().toLowerCase();
+    const nameKey = String(c.name || '').trim().toLowerCase();
+    if (!idKey || seenIds.has(idKey) || (nameKey && seenNames.has(nameKey))) continue;
+    seenIds.add(idKey);
+    if (nameKey) seenNames.add(nameKey);
+    all.push(c);
+  }
 
   // 默认选中规则：若 Antigravity 就绪默认选它，否则选第一个已装本机客户端，最后回退到首个可用项
   const agyClient = all.find((c) => c.id === 'antigravity');
@@ -111,11 +168,16 @@ export function normalizeCapabilities(raw) {
     defaultClientId = firstInstalledLocal ? firstInstalledLocal.id : (all[0]?.id || 'web');
   }
 
+  const hasLocalAiClient = all.some(
+    (c) => LOCAL_APP_IDS.has(c.id) && (Boolean(c.ready) || Boolean(c.installed))
+  );
+
   const clients = all.map(({ _rankGroup, _orderIdx, ...rest }) => rest);
   return {
-    platform: raw?.platform || 'darwin',
+    platform: detectRuntimePlatform(raw?.platform),
     pythonReady: raw?.pythonReady !== false,
     agyAvailable: Boolean(raw?.agyAvailable || agyClient?.ready),
+    hasLocalAiClient,
     clients,
     defaultClientId,
   };
@@ -279,44 +341,65 @@ export function buildSingleRowPrompt({ rowCode = 'R00', rowIndex = 0, catName = 
   ].join('\n');
 }
 
-export function translateFriendlyError(rawMessage, httpStatus = 0) {
+function isRemoteAiGenerationEndpoint(endpoint) {
+  const ep = String(endpoint || '').trim().toLowerCase();
+  if (!ep) return false;
+  return /\/(cartoon\/generate|row-redraw\/generate|ai-generate)(?:$|\?)/.test(ep);
+}
+
+export function translateFriendlyError(rawMessage, httpStatus = 0, endpoint = '') {
   const msg = String(rawMessage || '').trim();
+  const isRemoteGen = isRemoteAiGenerationEndpoint(endpoint);
+  const explicitKeyFailure = /invalid[_\s-]*api[_\s-]*key|api[_\s-]*key[_\s-]*(invalid|missing|incorrect|error|无效|错误)|incorrect[_\s-]*api[_\s-]*key|x-goog-api-key|missing_api_key|api_auth/i.test(msg);
+
   if (/failed to fetch|networkerror|load failed|network request failed|econnrefused/i.test(msg)) {
     return '连接不到本机喵宠服务，请确认喵宠桌面程序正在运行后再试';
   }
-  if (httpStatus === 413 || /payload too large|entity too large|413/i.test(msg)) {
+  if (httpStatus === 413 || /payload too large|entity too large/i.test(msg)) {
     return '上传的图片体积过大，请减少单次图片张数或换用尺寸稍小的照片';
   }
-  if (httpStatus === 401 || httpStatus === 403 || /api[_\s-]?key|unauthor|invalid.*key|permission|401|403/i.test(msg)) {
+
+  // 仅当真正调用远端生图接口返回 401/403 或明确报 API 密钥鉴权失败时，才提示密钥未通过验证
+  if (
+    (isRemoteGen && (httpStatus === 401 || httpStatus === 403 || /unauthor|forbidden|api[_\s-]?key|invalid.*key|http\s*401|http\s*403/i.test(msg))) ||
+    (!endpoint && (httpStatus === 401 || httpStatus === 403 || explicitKeyFailure))
+  ) {
+    if (/[\u4e00-\u9fa5]/.test(msg) && /密钥|权限|登录|授权/.test(msg) && !/Traceback|Exception/i.test(msg) && msg.length <= 160) {
+      return msg;
+    }
     return '接口密钥未通过验证，请检查密钥是否填写完整，或确认该账号支持生图';
   }
-  if (httpStatus === 429 || /quota|rate[_\s-]?limit|too many requests|429/i.test(msg)) {
+
+  if (isRemoteGen && (httpStatus === 429 || /quota|rate[_\s-]?limit|too many requests|resource_exhausted|http\s*429/i.test(msg))) {
     return '当前接口额度已用尽或请求太频繁，建议稍后再试，或改选其他画图软件接力';
   }
-  if (/agy.*not found|no such file.*agy|antigravity.*not|command not found/i.test(msg)) {
+  if (/agy.*not found|no such file.*agy|未能启动本机\s*Antigravity|未找到本机\s*Antigravity/i.test(msg)) {
     return '本机暂未就绪 Antigravity 直出环境，请改选其他画图软件或使用自填接口';
   }
-  if (/python|pil|pillow|module not found/i.test(msg)) {
+  if (/Traceback \(most recent call last\)|ModuleNotFoundError|ImportError|No module named\s+['"]?(PIL|numpy|scipy)/i.test(msg)) {
     return '本机图像处理组件暂未就绪，请重启喵宠桌面程序后再试';
   }
-  if (httpStatus === 404 || /not found|404/i.test(msg)) {
-    return '当前桌面服务暂不支持这项操作，请确认喵宠已更新到最新版本';
-  }
-  if (/至少需保留/.test(msg)) {
-    return msg;
-  }
-  if (/timeout|timed out|超时|aborted/i.test(msg)) {
-    return '等待出图超时了，建议在「更多设置」切到「极速卡通」或稍后重试';
-  }
-  if (/empty|no image|invalid image|未能识别|无法解析/i.test(msg)) {
-    return '没有识别到有效的猫咪画面，请换一张清晰完整的图片再试';
-  }
+
+  // 后端已给出明确中文业务原因时优先原样透出，绝不误映射成密钥报错
   if (
     /[\u4e00-\u9fa5]/.test(msg) &&
-    !/\/api\/|Traceback|Exception|SyntaxError|TypeError|at\s+\w+|https?:\/\//i.test(msg) &&
-    msg.length <= 96
+    !/Traceback|SyntaxError|TypeError|ReferenceError|\bat\s+[A-Za-z0-9_.$]+\s*\(/i.test(msg) &&
+    msg.length <= 240
   ) {
     return msg;
+  }
+
+  if (/permission denied|access is denied|eperm|eacces/i.test(msg)) {
+    return '本地目录读写权限受限，请检查用户目录写入权限后重试';
+  }
+  if (httpStatus === 404) {
+    return '当前桌面服务暂不支持这项操作，请确认喵宠已更新到最新版本';
+  }
+  if (/timeout|timed out|deadline exceeded|aborted/i.test(msg)) {
+    return '处理等待超时了，请稍后重试';
+  }
+  if (/empty|no image|invalid image/i.test(msg)) {
+    return '没有识别到有效的猫咪画面，请换一张清晰完整的图片再试';
   }
   if (httpStatus >= 500) {
     return '处理图片时遇到一点问题，请稍后重试，或换一张清晰的猫咪照片';
