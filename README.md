@@ -79,3 +79,9 @@
 1. **开源仓库 100% 纯净**：本仓库遵循 MIT 协议，仅含初始纪念猫「大黑」（`assets/templates/dahei/`）作为出厂种子与画风母版，零私人猫咪素材与个人路径信息。
 2. **本地自由编辑 + 末猫保底**：运行后自动复制大黑到 `~/.meow-pet/packs/dahei/` 作为普通可编辑分组；你可随时添加自家猫咪、给大黑改名/改帧，并在存在其他猫咪时移除大黑（全站保底至少保留 1 只猫，且支持一键恢复初始大黑）。
 3. **升级零覆盖**：私人猫咪统一保存在 `~/.meow-pet/packs/`（支持 `MEOW_PET_HOME` 自定义），重装或更新仓库绝不覆盖用户数据。
+
+## 致谢与灵感来源
+
+MeowPet 在桌面猫宠互动与 AI 助手联动的产品形态上，受到了开源社区优秀项目 [`hwt675217/hachimi-pet`](https://github.com/hwt675217/hachimi-pet) 与 [`Pal-AI-Lab/Coopanion`](https://github.com/Pal-AI-Lab/Coopanion) 的启发，谨向原作者与社区贡献者致以诚挚感谢。
+
+为追求极致轻量化（彻底告别 Electron 常驻内存开销），并打造「3 步照片变专属猫宠」工坊与多端原生体验，MeowPet 采用纯原生 Swift 6（macOS）与纯原生 Go + Win32（Windows）从零独立实现，并以 MIT 协议开源。

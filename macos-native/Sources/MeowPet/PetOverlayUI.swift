@@ -471,7 +471,7 @@ private final class SubagentHudCardView: NSView {
 
 private final class PetActorNode {
     let id: String
-    let body: PetPhysicsBody
+    let body: CatMotionActor
     let containerLayer = CALayer()
     let shadowLayer = CALayer()
     let spriteLayer = CALayer()
@@ -497,7 +497,7 @@ private final class PetActorNode {
     private var lastFrameKey: Int = -1
     private var lastTransformSig: String = ""
 
-    init(id: String, body: PetPhysicsBody) {
+    init(id: String, body: CatMotionActor) {
         self.id = id
         self.body = body
 
@@ -706,7 +706,7 @@ public final class PetStageWindow: NSObject {
         self.stageView = PetStageContainerView(frame: NSRect(origin: .zero, size: initialSnug.size))
         panel.contentView = stageView
 
-        let mainBody = PetPhysicsBody(
+        let mainBody = CatMotionActor(
             actorId: "main",
             isSubagent: false,
             atlas: atlas,
@@ -722,7 +722,7 @@ public final class PetStageWindow: NSObject {
         super.init()
         mainHud.setAvatar(avatarImage)
         mainHud.onClickBadge = { [weak self] in
-            self?.mainNode.body.doPulse(.wave)
+            self?.mainNode.body.triggerGesture(.pawWave)
             self?.mainNode.body.setExpression(.happy, duration: 1.6)
             self?.wakeLoopNow()
         }
@@ -819,7 +819,7 @@ public final class PetStageWindow: NSObject {
             mainNode.body.atlas = atlas
             mainNode.invalidateSpriteCache()
             if hasAppliedInitialSettings {
-                mainNode.body.sqv += 1.1
+                mainNode.body.squashVel += 1.1
                 mainNode.body.setExpression(.happy, duration: 1.1)
             }
         }
@@ -892,7 +892,7 @@ public final class PetStageWindow: NSObject {
             mainNode.body.setExpression(expr, duration: 2.6)
         }
         if let motion = ev.motion, !motion.isEmpty {
-            mainNode.body.doWord(motion)
+            mainNode.body.performMotionCommand(motion)
         }
         mainHud.updateStatus(status: ev.status, badge: ev.badge, thinking: ev.thinkingText)
         if let speech = ev.speechText, !speech.isEmpty {
@@ -912,7 +912,7 @@ public final class PetStageWindow: NSObject {
             mainNode.body.setExpression(expr, duration: 2.4)
         }
         if let m = motion, !m.isEmpty {
-            mainNode.body.doWord(m)
+            mainNode.body.performMotionCommand(m)
         }
         if !settings.petHidden { wakeLoopNow() }
     }
@@ -960,7 +960,7 @@ public final class PetStageWindow: NSObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self] in
                 guard let self, self.subNodes[item.id] == nil else { return }
                 self.ensureFullStageIfNeeded(true)
-                let subBody = PetPhysicsBody(
+                let subBody = CatMotionActor(
                     actorId: item.id,
                     isSubagent: true,
                     atlas: resolved.atlas,
@@ -978,8 +978,8 @@ public final class PetStageWindow: NSObject {
                 node.accentColor = accent
                 let hud = SubagentHudCardView(frame: .zero)
                 hud.onClick = { [weak self, weak node] in
-                    guard let node, node.body.mode != .sleep else { return }
-                    node.body.doPulse(.wave)
+                    guard let node, node.body.state != .napping else { return }
+                    node.body.triggerGesture(.pawWave)
                     node.body.setExpression(.wink, duration: 1.6)
                     self?.wakeLoopNow()
                 }
@@ -1073,7 +1073,7 @@ public final class PetStageWindow: NSObject {
             if self.mainNode.body.pointerDown(pt, now: now) {
                 self.activeDragActorId = "main"
                 // Only expand full stage if already grabbed (mid-air catch); plain click stays in snug box without flashing drag!
-                if self.mainNode.body.mode == .drag {
+                if self.mainNode.body.state == .held {
                     self.ensureFullStageIfNeeded(true)
                     self.renderNow(now: now)
                 }
@@ -1083,7 +1083,7 @@ public final class PetStageWindow: NSObject {
             for (sid, node) in self.subNodes where !node.isExiting {
                 if node.body.pointerDown(pt, now: now) {
                     self.activeDragActorId = sid
-                    if node.body.mode == .drag { self.ensureFullStageIfNeeded(true) }
+                    if node.body.state == .held { self.ensureFullStageIfNeeded(true) }
                     node.body.setExpression(.wink, duration: 1.5)
                     self.wakeLoopNow()
                     return
@@ -1096,9 +1096,9 @@ public final class PetStageWindow: NSObject {
             let pt = self.toWorkPoint(localPt)
             let now = CFAbsoluteTimeGetCurrent()
             let node = (aid == "main") ? self.mainNode : self.subNodes[aid]
-            let wasDragging = (node?.body.mode == .drag)
+            let wasDragging = (node?.body.state == .held)
             node?.body.pointerDragged(pt, now: now)
-            if !wasDragging && node?.body.mode == .drag {
+            if !wasDragging && node?.body.state == .held {
                 self.pendingSingleClickWork?.cancel()
                 self.pendingSingleClickWork = nil
                 self.ensureFullStageIfNeeded(true)
@@ -1281,9 +1281,9 @@ public final class PetStageWindow: NSObject {
         _ = mainHud.tickTypewriter(now: now)
 
         let needFullStage = !subNodes.isEmpty ||
-            mainNode.body.mode == .drag || mainNode.body.mode == .air ||
-            mainNode.body.mode == .walk || mainNode.body.mode == .run ||
-            mainNode.body.mode == .crouch
+            mainNode.body.state == .held || mainNode.body.state == .airborne ||
+            mainNode.body.state == .strolling || mainNode.body.state == .sprinting ||
+            mainNode.body.state == .coiling
         ensureFullStageIfNeeded(needFullStage)
         renderNow(now: now)
 

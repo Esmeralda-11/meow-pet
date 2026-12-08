@@ -55,7 +55,7 @@ public final class SpriteAtlas {
                         cw = first.width
                         ch = first.height
                     } else {
-                        // Detach from ImageIO lazy backing immediately into a single owned bitmap (prevents 200MB+ ImageIO crop duplication!)
+                        // Detach from ImageIO lazy backing into an owned bitmap so per-cell crops stay lightweight
                         loadedSheet = Self.materializeOwnedBitmap(first) ?? first
                         cw = max(1, first.width / self.cols)
                         ch = max(1, first.height / self.rows)
@@ -108,7 +108,6 @@ public final class SpriteAtlas {
         if let cached = cellCache[key] { return cached }
         let rect = CGRect(x: c * cellW, y: r * cellH, width: cellW, height: cellH)
         guard let cropped = sheet.cropping(to: rect) else { return sheet }
-        // Copy only the 192x208 cell pixels (~156KB) into a tiny standalone CGImage so CALayer uploads 156KB instead of the 14MB full sheet!
         let out = Self.copyCellBitmap(cropped, mirrored: mirrored) ?? cropped
         if cellCache.count > 96 { cellCache.removeAll(keepingCapacity: true) }
         cellCache[key] = out
@@ -126,8 +125,8 @@ public final class SpriteAtlas {
             return frame(row: 0, col: 0) ?? Self.makeFallbackCatImage()
         }()
 
-        let canvasPx = Int(pointSize * 2.0) // 44x44 @2x
-        let innerMax = CGFloat(canvasPx) - 8.0 // 36x36 inner max
+        let canvasPx = Int(pointSize * 2.0)
+        let innerMax = CGFloat(canvasPx) - 8.0
         let cropped = Self.cropOpaqueBounds(base, alphaThreshold: 8) ?? base
 
         guard let ctx = CGContext(
@@ -139,8 +138,7 @@ public final class SpriteAtlas {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
-            let fallback = NSImage(cgImage: base, size: NSSize(width: pointSize, height: pointSize))
-            return fallback
+            return NSImage(cgImage: base, size: NSSize(width: pointSize, height: pointSize))
         }
         ctx.interpolationQuality = .high
         let sc = min(innerMax / CGFloat(max(1, cropped.width)), innerMax / CGFloat(max(1, cropped.height)))
@@ -166,7 +164,6 @@ public final class SpriteAtlas {
             if let ratio = Self.singleImageTopRatio(sheet) { topYRatios = [ratio] }
             return
         }
-        // Downsample moderately if very large for ultra-fast (<4ms) single-pass alpha scan
         let maxScanW = min(sheet.width, 768)
         let scale = CGFloat(maxScanW) / CGFloat(max(1, sheet.width))
         let scanW = max(cols, Int((CGFloat(sheet.width) * scale).rounded()))
@@ -315,18 +312,37 @@ public final class SpriteAtlas {
     }
 }
 
-// MARK: - Physics, Particles, Expressions & Work-Beat Types
+// MARK: - Locomotion States, Micro-Gestures, Particles & Render Pose
 
-public enum PetBodyMode: Equatable {
-    case idle, walk, run, crouch, air, land, drag, sit, sleep, wake, look, dizzy, dance
+public enum CatLocomotionState: Equatable {
+    case resting
+    case strolling
+    case sprinting
+    case perched
+    case napping
+    case coiling
+    case airborne
+    case touchdown
+    case held
+    case dazed
+    case celebrating
+    case awakening
+    case peeking
 }
 
-public enum PetAirKind: Equatable {
-    case jump, drop, throw_
+public enum FlightOrigin: Equatable {
+    case drop
+    case leap
+    case toss
 }
 
-public enum PetPulseKind: Equatable {
-    case none, nod, shake, shiver, wave, spin
+public enum MicroGesture: Equatable {
+    case none
+    case pawWave
+    case nod
+    case headShake
+    case tremble
+    case twirl
 }
 
 public enum PetExpression: String {
@@ -360,7 +376,7 @@ public struct SpriteRenderPose {
     public var size: CGSize
     public var scaleX: CGFloat
     public var scaleY: CGFloat
-    public var rotationDeg: CGFloat // positive = clockwise visually (applied as -rad in Y-up CoreAnimation)
+    public var rotationDeg: CGFloat
     public var shadowCenter: CGPoint
     public var shadowRadiusX: CGFloat
     public var shadowRadiusY: CGFloat
@@ -368,25 +384,221 @@ public struct SpriteRenderPose {
     public var headTopY: CGFloat
 }
 
-// MARK: - PetPhysicsBody (60fps Springs, Drag Sway, Gravity Jump/Throw/Land, 19° Gaze Hysteresis, WorkBeat)
+// MARK: - ActivityRhythmPlanner (64-Bit SplitMix Deterministic Work Activity Scheduler)
 
-public final class PetPhysicsBody {
-    private static let gravity: CGFloat = 2300.0
-    private static let scruffFromTopRatio: CGFloat = 36.0 / 256.0
-    private static let maxYarnBeatSec: Double = 3.5
+public struct ActivityRhythmPlanner {
+    public enum WorkActivityKind: Equatable {
+        case calm
+        case focus
+        case play
+        case rest
+        case glance
+        case greet
+    }
 
-    private static let idleBlinkDurationsMs = [280, 110, 110, 140, 140, 320]
-    private static let waveDurationsMs = [140, 140, 140, 280]
-    private static let failDurationsMs = [220, 170, 170, 170, 170, 170, 170, 360]
-    private static let sleepDurationsMs = [260, 220, 220, 220, 220, 420]
-    private static let yarnDurationsMs = [190, 165, 160, 175, 165, 245]
-    private static let reviewDurationsMs = [440, 210, 210, 240, 210, 520]
-    private static let gentleGlanceDirs = [1, 2, 3, 13, 14, 15]
+    public struct PlannedActivity {
+        public let kind: WorkActivityKind
+        public let localElapsed: Double
+        public let glanceSector: Int
+    }
+
+    public static let maxPlayBurstSec: Double = 3.2
+    private static let calmLookSectors = [1, 2, 3, 4, 12, 13, 14, 15]
+
+    public static func plan(
+        status: String,
+        temperament: String,
+        workHint: String,
+        elapsed: Double,
+        actorSeed: UInt64
+    ) -> PlannedActivity {
+        let jitter = unitSample(seed: actorSeed, stream: 1)
+        let segmentDuration = 6.0 + jitter * 1.6
+        let initialPhase = unitSample(seed: actorSeed, stream: 2) * segmentDuration
+        let timeline = max(0.0, elapsed) + initialPhase
+        let segmentIndex = Int(floor(timeline / segmentDuration))
+        let segmentOffset = timeline - Double(segmentIndex) * segmentDuration
+
+        let table = weightTable(status: status, temperament: temperament, hint: workHint)
+
+        func rawPick(_ seg: Int) -> WorkActivityKind {
+            let u = unitSample(seed: actorSeed ^ 0xc6a4a7935bd1e995, stream: UInt64(max(0, seg)) &+ 17)
+            return chooseWeighted(table: table, u: u)
+        }
+
+        var activity = rawPick(segmentIndex)
+
+        // Prevent consecutive high-intensity play rounds across adjacent segments
+        if activity == .play {
+            var priorStreak = 0
+            var cursor = segmentIndex - 1
+            while cursor >= 0 && priorStreak < 32 {
+                if rawPick(cursor) == .play {
+                    priorStreak += 1
+                    cursor -= 1
+                } else {
+                    break
+                }
+            }
+            if priorStreak % 2 == 1 {
+                let uDemote = unitSample(seed: actorSeed ^ 0x5851f42d4c957f2d, stream: UInt64(max(0, segmentIndex)) &+ 101)
+                activity = settleFromPlay(table: table, u: uDemote)
+            }
+        }
+
+        // Cap any single play burst to 3.2s, settling smoothly into focus/calm afterward
+        var localElapsed = segmentOffset
+        if activity == .play && segmentOffset >= maxPlayBurstSec {
+            let uSettle = unitSample(seed: actorSeed ^ 0x2545f4914f6cdd1d, stream: UInt64(max(0, segmentIndex)) &+ 257)
+            activity = settleFromPlay(table: table, u: uSettle)
+            localElapsed = segmentOffset - maxPlayBurstSec
+        }
+
+        let halfIdx: UInt64 = (localElapsed < segmentDuration * 0.5) ? 0 : 1
+        let rawSector = splitMix64(
+            seed: actorSeed ^ 0x9e6c63d0676a9a99,
+            stream: (UInt64(max(0, segmentIndex)) &* 2) &+ halfIdx &+ 513
+        )
+        let sector = calmLookSectors[Int(rawSector % UInt64(calmLookSectors.count))]
+        return PlannedActivity(kind: activity, localElapsed: localElapsed, glanceSector: sector)
+    }
+
+    private static func weightTable(
+        status: String,
+        temperament: String,
+        hint: String
+    ) -> [(WorkActivityKind, Int)] {
+        if temperament == "quiet" {
+            if status == "READING" || (status == "WORKING" && hint == "read") {
+                return [(.focus, 62), (.calm, 27), (.glance, 11)]
+            }
+            if status == "WORKING" && hint == "wait" {
+                return [(.rest, 42), (.calm, 40), (.focus, 12), (.glance, 6)]
+            }
+            if status == "RUNNING_CMD" || (status == "WORKING" && hint == "cmd") {
+                return [(.focus, 44), (.calm, 32), (.rest, 15), (.glance, 9)]
+            }
+            if status == "CODING" || (status == "WORKING" && hint == "code") {
+                return [(.focus, 54), (.calm, 34), (.glance, 12)]
+            }
+            return [(.calm, 45), (.focus, 41), (.glance, 14)]
+        }
+
+        if temperament == "lively" {
+            switch status {
+            case "THINKING":
+                return [(.play, 30), (.focus, 25), (.calm, 23), (.glance, 15), (.greet, 7)]
+            case "READING":
+                return [(.focus, 48), (.calm, 21), (.glance, 17), (.play, 10), (.greet, 4)]
+            case "CODING":
+                return [(.play, 56), (.focus, 16), (.calm, 11), (.glance, 11), (.greet, 6)]
+            case "RUNNING_CMD":
+                return [(.play, 26), (.focus, 24), (.calm, 18), (.rest, 14), (.glance, 12), (.greet, 6)]
+            default:
+                switch hint {
+                case "read":
+                    return [(.focus, 48), (.calm, 21), (.glance, 17), (.play, 10), (.greet, 4)]
+                case "wait":
+                    return [(.rest, 38), (.calm, 33), (.focus, 12), (.glance, 10), (.greet, 7)]
+                case "cmd":
+                    return [(.play, 26), (.focus, 23), (.rest, 18), (.calm, 17), (.glance, 10), (.greet, 6)]
+                case "code":
+                    return [(.play, 52), (.focus, 18), (.calm, 13), (.glance, 11), (.greet, 6)]
+                default:
+                    return [(.play, 34), (.focus, 23), (.calm, 21), (.glance, 14), (.greet, 8)]
+                }
+            }
+        }
+
+        // Default "daily" temperament
+        switch status {
+        case "THINKING":
+            return [(.calm, 35), (.focus, 33), (.play, 18), (.glance, 14)]
+        case "READING":
+            return [(.focus, 60), (.calm, 25), (.glance, 15)]
+        case "CODING":
+            return [(.play, 50), (.focus, 22), (.calm, 16), (.glance, 9), (.greet, 3)]
+        case "RUNNING_CMD":
+            return [(.focus, 30), (.calm, 22), (.play, 20), (.rest, 18), (.glance, 10)]
+        default:
+            switch hint {
+            case "read":
+                return [(.focus, 58), (.calm, 27), (.glance, 15)]
+            case "wait":
+                return [(.rest, 44), (.calm, 38), (.focus, 12), (.glance, 6)]
+            case "cmd":
+                return [(.focus, 32), (.rest, 24), (.calm, 21), (.play, 15), (.glance, 8)]
+            case "code":
+                return [(.focus, 31), (.play, 29), (.calm, 24), (.glance, 12), (.greet, 4)]
+            default:
+                return [(.focus, 31), (.calm, 27), (.play, 23), (.glance, 13), (.rest, 6)]
+            }
+        }
+    }
+
+    private static func chooseWeighted(table: [(WorkActivityKind, Int)], u: Double) -> WorkActivityKind {
+        let total = table.reduce(0) { $0 + max(0, $1.1) }
+        guard total > 0 else { return .calm }
+        var ticket = min(max(u, 0.0), 0.999999) * Double(total)
+        for (kind, weight) in table where weight > 0 {
+            ticket -= Double(weight)
+            if ticket < 0 { return kind }
+        }
+        return .calm
+    }
+
+    private static func settleFromPlay(table: [(WorkActivityKind, Int)], u: Double) -> WorkActivityKind {
+        let focusW = table.first(where: { $0.0 == .focus })?.1 ?? 0
+        let calmW = table.first(where: { $0.0 == .calm })?.1 ?? 0
+        let sum = focusW + calmW
+        guard sum > 0 else { return .calm }
+        return (u * Double(sum) < Double(focusW)) ? .focus : .calm
+    }
+
+    /// 64-bit SplitMix bijection using Stafford Mix13 multipliers and an odd full-period Weyl step.
+    private static func splitMix64(seed: UInt64, stream: UInt64) -> UInt64 {
+        var z = seed &+ (stream &* 0xd1b54a32d192ed03)
+        z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+        return z ^ (z >> 31)
+    }
+
+    private static func unitSample(seed: UInt64, stream: UInt64) -> Double {
+        Double(splitMix64(seed: seed, stream: stream) >> 11) * (1.0 / 9007199254740992.0)
+    }
+}
+
+// MARK: - CatMotionActor (60fps Springs, Hold Sway, Gravity Leap/Toss/Touchdown, 17.5° Gaze Hysteresis)
+
+public final class CatMotionActor {
+    private static let gravityAccel: CGFloat = 2080.0
+    private static let holdAnchorTopRatio: CGFloat = 0.15
+    private static let gazeHysteresisDeg: Double = 17.5
+
+    private static let squashStiffness: CGFloat = 245.0
+    private static let squashDamping: CGFloat = 13.2
+    private static let heldLeanStiffness: CGFloat = 84.0
+    private static let heldLeanDamping: CGFloat = 5.4
+    private static let airborneLeanStiffness: CGFloat = 66.0
+    private static let airborneLeanDamping: CGFloat = 7.8
+    private static let groundedLeanStiffness: CGFloat = 148.0
+    private static let groundedLeanDamping: CGFloat = 11.6
+
+    private static let dazeImpactThreshold: CGFloat = 920.0
+    private static let strollSpeed: CGFloat = 72.0
+    private static let sprintSpeed: CGFloat = 228.0
+
+    private static let blinkFrameMs = [300, 95, 105, 125, 130, 310]
+    private static let pawWaveFrameMs = [135, 130, 145, 260]
+    private static let dazedFrameMs = [200, 160, 160, 165, 165, 165, 165, 340]
+    private static let napFrameMs = [280, 240, 230, 230, 240, 440]
+    private static let playFrameMs = [180, 155, 155, 170, 160, 230]
+    private static let focusFrameMs = [420, 200, 205, 225, 205, 490]
 
     public let actorId: String
     public let isSubagent: Bool
     public var atlas: SpriteAtlas
-    public var personaSeed: UInt32
+    public var actorSeed: UInt64
     public var scale: CGFloat = 0.85
 
     // Stage bounds (AppKit Y-up, origin bottom-left)
@@ -400,27 +612,27 @@ public final class PetPhysicsBody {
     public var vy: CGFloat = 0.0
     public var facing: CGFloat = -1.0 // +1 right, -1 left
 
-    // Drag scruff kinematics
+    // Hold / drag kinematics
     public private(set) var pressing: Bool = false
     private var pressStartTime: Double = 0
     private var pressPoint: CGPoint = .zero
-    private var dragX: CGFloat = 0
-    private var dragY: CGFloat = 0
-    private var dragTarget: CGPoint = .zero
-    private var dragVx: CGFloat = 0
-    private var dragVy: CGFloat = 0
-    private var dragHistory: [(t: Double, x: CGFloat, y: CGFloat)] = []
+    private var holdX: CGFloat = 0
+    private var holdY: CGFloat = 0
+    private var holdTarget: CGPoint = .zero
+    private var holdVx: CGFloat = 0
+    private var holdVy: CGFloat = 0
+    private var holdSamples: [(t: Double, x: CGFloat, y: CGFloat)] = []
 
-    // Mode, external AI status, expression & pulse overlays
-    public private(set) var mode: PetBodyMode = .idle
-    public private(set) var modeT: Double = 0
-    public private(set) var airKind: PetAirKind = .drop
+    // Locomotion state, external AI status, expression & micro-gesture overlays
+    public private(set) var state: CatLocomotionState = .resting
+    public private(set) var stateElapsed: Double = 0
+    public private(set) var flightOrigin: FlightOrigin = .drop
     public private(set) var expr: PetExpression = .neutral
     private var exprRemaining: Double = 0
 
-    public private(set) var pulse: PetPulseKind = .none
-    private var pulseT: Double = 0
-    private var pulseDuration: Double = 0
+    public private(set) var gesture: MicroGesture = .none
+    private var gestureElapsed: Double = 0
+    private var gestureDuration: Double = 0
 
     public var externalStatus: String = "IDLE"
     public var workHint: String = ""
@@ -428,14 +640,14 @@ public final class PetPhysicsBody {
     private var statusElapsed: Double = 0
 
     // Springs & smooth head tracking
-    public private(set) var sq: CGFloat = 0
-    public var sqv: CGFloat = 0
-    public private(set) var tilt: CGFloat = 0
-    public private(set) var tiltV: CGFloat = 0
+    public private(set) var squash: CGFloat = 0
+    public var squashVel: CGFloat = 0
+    public private(set) var leanDeg: CGFloat = 0
+    public var leanVel: CGFloat = 0
     private var smoothedHeadTopY: CGFloat = 0
     private var hasInitializedHeadY: Bool = false
 
-    // Gaze (never mutates mode!)
+    // 16-direction gaze tracking (never mutates locomotion state)
     private var cursorPt: CGPoint = .zero
     private var cursorUpdatedAt: Double = -999
     private var cursorInsideStage: Bool = false
@@ -446,18 +658,19 @@ public final class PetPhysicsBody {
     // Petting / stroking accumulator
     private var lastHoverPt: CGPoint?
     private var lastHoverOnCatAt: Double = -99
-    private var strokeAcc: CGFloat = 0
+    private var petStrokePx: CGFloat = 0
     private var lastPurrAt: Double = -99
     private var pettingVisualUntil: Double = -99
 
-    // Roam & autonomous behavior
-    private var walkTargetX: CGFloat = 0
+    // Autonomous roaming & hopping
+    private var destinationX: CGFloat = 0
     private var nextDecisionAt: Double = 18.0
-    private var roamHoldUntil: Double = 0
-    private var crouchNextJumpV: CGFloat = 480.0
-    private var crouchNextJumpVx: CGFloat = 0.0
+    private var roamCooldownUntil: Double = 0
+    private var coilLaunchVy: CGFloat = 465.0
+    private var coilLaunchVx: CGFloat = 0.0
     private var nextSleepZAt: Double = 0.8
-    private var nextRunDustAt: Double = 0.12
+    private var nextSprintDustAt: Double = 0.12
+    private var lastTemperament: String = "daily"
 
     // Clock & particles
     public private(set) var elapsedT: Double = 0
@@ -480,7 +693,7 @@ public final class PetPhysicsBody {
         self.atlas = atlas
         self.stageSize = stageSize
         self.scale = scale
-        self.personaSeed = Self.fnv1a(actorId)
+        self.actorSeed = Self.fnv1a64(actorId)
         self.x = startX
         self.facing = -1.0
         self.blinkNextAt = 3.6 + Double.random(in: 0.0...1.4)
@@ -489,13 +702,13 @@ public final class PetPhysicsBody {
         if skyDrop {
             self.y = max(floorY + 260, stageSize.height - 60)
             self.vy = -120
-            self.mode = .air
-            self.airKind = .drop
-            self.modeT = 0
+            self.state = .airborne
+            self.flightOrigin = .drop
+            self.stateElapsed = 0
         } else {
             self.y = floorY
-            self.mode = .idle
-            self.modeT = 0
+            self.state = .resting
+            self.stateElapsed = 0
         }
     }
 
@@ -507,9 +720,9 @@ public final class PetPhysicsBody {
 
     public func hitRect() -> CGRect {
         let sz = displaySize
-        if mode == .drag {
-            let bottomY = dragY - sz.height * (1.0 - Self.scruffFromTopRatio)
-            return CGRect(x: dragX - sz.width * 0.52, y: bottomY - 6, width: sz.width * 1.04, height: sz.height + 14)
+        if state == .held {
+            let bottomY = holdY - sz.height * (1.0 - Self.holdAnchorTopRatio)
+            return CGRect(x: holdX - sz.width * 0.52, y: bottomY - 6, width: sz.width * 1.04, height: sz.height + 14)
         }
         return CGRect(x: x - sz.width * 0.48, y: y - 4, width: sz.width * 0.96, height: sz.height + 8)
     }
@@ -528,17 +741,18 @@ public final class PetPhysicsBody {
         let targetX = max(sz.width * 0.6 + 24, stageSize.width - sz.width * 0.5 - 64)
         x = targetX
         y = floorY
-        vx = 0; vy = 0
+        vx = 0
+        vy = 0
         facing = -1
         pressing = false
-        mode = .idle
-        modeT = 0
-        sqv += 1.6
+        state = .resting
+        stateElapsed = 0
+        squashVel += 1.6
         setExpression(.happy, duration: 1.5)
-        doPulse(.wave)
+        triggerGesture(.pawWave)
     }
 
-    // MARK: - External AI & Interactive Commands
+    // MARK: - External AI Status & Motion Commands
 
     public func setExternalStatus(_ raw: String, workHint hint: String? = nil) {
         let norm = Self.normalizeStatus(raw)
@@ -548,15 +762,15 @@ public final class PetPhysicsBody {
             statusElapsed = 0
         }
         if norm == "WAITING" || norm == "SLEEP" {
-            if mode != .drag && mode != .air {
-                setMode(.sleep)
+            if state != .held && state != .airborne {
+                transition(to: .napping)
             }
-        } else if mode == .sleep && isActiveWorkStatus(norm) {
-            setMode(.idle)
-            sqv += 1.1
+        } else if state == .napping && isActiveWorkStatus(norm) {
+            transition(to: .resting)
+            squashVel += 1.1
         }
-        if norm == "ERROR" && mode != .drag {
-            doPulse(.shiver)
+        if norm == "ERROR" && state != .held {
+            triggerGesture(.tremble)
             setExpression(.flustered, duration: 2.8)
         }
     }
@@ -566,61 +780,62 @@ public final class PetPhysicsBody {
         exprRemaining = max(0.3, duration)
     }
 
-    public func holdRoam(_ seconds: Double) {
-        roamHoldUntil = max(roamHoldUntil, elapsedT + seconds)
+    public func deferRoam(_ seconds: Double) {
+        roamCooldownUntil = max(roamCooldownUntil, elapsedT + seconds)
     }
 
-    public func doWord(_ word: String) {
-        let w = word.lowercased()
-        switch w {
+    public func performMotionCommand(_ word: String) {
+        switch word.lowercased() {
         case "wave", "greet":
-            doPulse(.wave)
+            triggerGesture(.pawWave)
         case "nod":
-            doPulse(.nod)
+            triggerGesture(.nod)
         case "shake":
-            doPulse(.shake)
-        case "shiver", "error":
-            doPulse(.shiver)
-        case "spin":
-            doPulse(.spin)
-        case "dance":
-            if mode != .drag && mode != .air {
-                setMode(.dance)
+            triggerGesture(.headShake)
+        case "shiver", "tremble", "error":
+            triggerGesture(.tremble)
+        case "spin", "twirl":
+            triggerGesture(.twirl)
+        case "dance", "celebrate":
+            if state != .held && state != .airborne {
+                transition(to: .celebrating)
                 setExpression(.excited, duration: 2.4)
                 spawnParticle(.note, count: 3)
             }
         case "hop", "jump":
-            if mode != .drag && mode != .air {
-                startCrouchToHop(jumpV: 480, vx: 0)
+            if state != .held && state != .airborne {
+                beginCoilLeap(jumpVy: 465, horizontalVx: 0)
             }
-        case "sleep":
-            if mode != .drag && mode != .air { setMode(.sleep) }
+        case "sleep", "nap":
+            if state != .held && state != .airborne {
+                transition(to: .napping)
+            }
         case "stand", "wake":
-            if mode == .sleep || mode == .sit {
-                setMode(.air)
-                airKind = .jump
-                vy = 320
-                sqv -= 1.2
+            if state == .napping || state == .perched {
+                transition(to: .airborne)
+                flightOrigin = .leap
+                vy = 310
+                squashVel -= 1.2
             }
         default:
             break
         }
     }
 
-    public func doPulse(_ kind: PetPulseKind) {
-        pulse = kind
-        pulseT = 0
+    public func triggerGesture(_ kind: MicroGesture) {
+        gesture = kind
+        gestureElapsed = 0
         switch kind {
-        case .wave: pulseDuration = 0.85
-        case .nod: pulseDuration = 0.55
-        case .shake: pulseDuration = 0.65
-        case .shiver: pulseDuration = 0.90
-        case .spin: pulseDuration = 0.65
-        case .none: pulseDuration = 0
+        case .pawWave: gestureDuration = 0.82
+        case .nod: gestureDuration = 0.54
+        case .headShake: gestureDuration = 0.64
+        case .tremble: gestureDuration = 0.88
+        case .twirl: gestureDuration = 0.64
+        case .none: gestureDuration = 0
         }
     }
 
-    // MARK: - Pointer Interactions (Drag Sway, Throw/Jump, Click Hop, Double-Click Dance, Petting, Gaze)
+    // MARK: - Pointer Interactions (Hold Sway, Toss/Leap, Click Hop, Double-Click Celebrate, Petting, Gaze)
 
     public func updateHostCursor(_ pt: CGPoint, insideStage: Bool, now: Double) {
         cursorPt = pt
@@ -630,15 +845,14 @@ public final class PetPhysicsBody {
 
     public func handleHoverMove(_ pt: CGPoint, now: Double) -> Bool {
         updateHostCursor(pt, insideStage: true, now: now)
-        guard !pressing && mode != .drag && mode != .air && mode != .dizzy else {
+        guard !pressing && state != .held && state != .airborne && state != .dazed else {
             lastHoverPt = nil
             return false
         }
         guard hitTest(pt) else {
             lastHoverPt = nil
-            // Gentle time-based decay only after cursor leaves body for >0.45s (prevents 1px edge graze reset)
             if now - lastHoverOnCatAt > 0.45 {
-                strokeAcc = max(0, strokeAcc - 32)
+                petStrokePx = max(0, petStrokePx - 32)
             }
             return false
         }
@@ -646,17 +860,16 @@ public final class PetPhysicsBody {
         if let prev = lastHoverPt {
             let d = hypot(pt.x - prev.x, pt.y - prev.y)
             if d > 1.0 && d < 120 {
-                strokeAcc += d
-                // Proportional threshold (~105-150px = 1.5 gentle strokes across the cat!)
+                petStrokePx += d
                 let threshold = max(85.0, min(155.0, displaySize.width * 1.35))
-                if strokeAcc >= threshold && now - lastPurrAt >= 0.85 {
-                    strokeAcc = 0
+                if petStrokePx >= threshold && now - lastPurrAt >= 0.85 {
+                    petStrokePx = 0
                     lastPurrAt = now
                     pettingVisualUntil = now + 1.25
                     prevGazeSector = nil
-                    spawnParticle(.heart, count: mode == .sleep ? 2 : 3)
-                    sqv += 1.45
-                    if mode != .sleep {
+                    spawnParticle(.heart, count: state == .napping ? 2 : 3)
+                    squashVel += 1.45
+                    if state != .napping {
                         setExpression(Bool.random() ? .love : .shy, duration: 2.2)
                     }
                     onSoundCue?("purr")
@@ -673,12 +886,12 @@ public final class PetPhysicsBody {
         pressing = true
         pressStartTime = now
         pressPoint = pt
-        dragTarget = pt
-        dragHistory.removeAll(keepingCapacity: true)
-        dragHistory.append((now, pt.x, pt.y))
-        // Only grab immediately if catching a falling/flying cat mid-air; never flash drag pose on normal clicks!
-        if mode == .air {
-            grab(at: pt, now: now)
+        holdTarget = pt
+        holdSamples.removeAll(keepingCapacity: true)
+        holdSamples.append((now, pt.x, pt.y))
+        // Catch immediately only when airborne; normal clicks wait for the 6px drag threshold
+        if state == .airborne {
+            engageHold(at: pt, now: now)
         }
         return true
     }
@@ -686,25 +899,25 @@ public final class PetPhysicsBody {
     public func pointerDragged(_ pt: CGPoint, now: Double) {
         guard pressing else { return }
         updateHostCursor(pt, insideStage: true, now: now)
-        dragTarget = pt
+        holdTarget = pt
 
-        if mode != .drag {
+        if state != .held {
             if hypot(pt.x - pressPoint.x, pt.y - pressPoint.y) > 6.0 {
-                grab(at: pt, now: now)
+                engageHold(at: pt, now: now)
             }
             return
         }
 
-        dragHistory.append((now, pt.x, pt.y))
-        while dragHistory.count > 2 && now - dragHistory[0].t > 0.11 {
-            dragHistory.removeFirst()
+        holdSamples.append((now, pt.x, pt.y))
+        while holdSamples.count > 2 && now - holdSamples[0].t > 0.11 {
+            holdSamples.removeFirst()
         }
-        if let first = dragHistory.first {
+        if let first = holdSamples.first {
             let span = max(0.016, now - first.t)
             let rawVx = (pt.x - first.x) / CGFloat(span)
             let rawVy = (pt.y - first.y) / CGFloat(span)
-            dragVx = dragVx * 0.35 + rawVx * 0.65
-            dragVy = dragVy * 0.35 + rawVy * 0.65
+            holdVx = holdVx * 0.35 + rawVx * 0.65
+            holdVy = holdVy * 0.35 + rawVy * 0.65
         }
     }
 
@@ -714,23 +927,22 @@ public final class PetPhysicsBody {
 
     public func triggerDoubleClick() {
         if isSubagent {
-            doPulse(.spin)
+            triggerGesture(.twirl)
             setExpression(.excited, duration: 2.0)
-        } else if mode != .drag && mode != .air {
-            setMode(.dance)
+        } else if state != .held && state != .airborne {
+            transition(to: .celebrating)
             setExpression(.excited, duration: 2.4)
             spawnParticle(.note, count: 3)
         }
         onSoundCue?("happy")
     }
 
-    /// Returns `.singleClick` if caller should debounce single-click before firing (so double-click never collides!).
     public func pointerUpResult(_ pt: CGPoint, clickCount: Int, now: Double, temperament: String) -> String {
         guard pressing else { return "none" }
         pressing = false
 
-        if mode == .drag {
-            releaseDrag()
+        if state == .held {
+            releaseHold()
             return "drag"
         }
 
@@ -753,59 +965,58 @@ public final class PetPhysicsBody {
     }
 
     public func handleRightClick() {
-        guard mode != .drag else { return }
-        doPulse(.wave)
+        guard state != .held else { return }
+        triggerGesture(.pawWave)
         setExpression(.happy, duration: 1.8)
     }
 
-    private func grab(at pt: CGPoint, now: Double) {
+    private func engageHold(at pt: CGPoint, now: Double) {
         let sz = displaySize
-        dragX = x
-        dragY = y + sz.height * (1.0 - Self.scruffFromTopRatio)
-        dragTarget = pt
-        dragVx = 0
-        dragVy = 0
-        dragHistory = [(now, pt.x, pt.y)]
-        setMode(.drag)
+        holdX = x
+        holdY = y + sz.height * (1.0 - Self.holdAnchorTopRatio)
+        holdTarget = pt
+        holdVx = 0
+        holdVy = 0
+        holdSamples = [(now, pt.x, pt.y)]
+        transition(to: .held)
         setExpression(.flustered, duration: 1.4)
-        sqv -= 1.4
+        squashVel -= 1.4
         onSoundCue?("grab")
     }
 
-    private func releaseDrag() {
+    private func releaseHold() {
         let sz = displaySize
-        x = min(max(sz.width * 0.45, dragX), max(sz.width * 0.45, stageSize.width - sz.width * 0.45))
-        y = max(floorY, dragY - sz.height * (1.0 - Self.scruffFromTopRatio))
-        let speed = hypot(dragVx, dragVy)
-        if speed > 220 {
-            airKind = .throw_
-            vx = min(max(dragVx * 0.72, -1350), 1350)
-            vy = min(max(dragVy * 0.72, -500), 1100)
+        x = min(max(sz.width * 0.45, holdX), max(sz.width * 0.45, stageSize.width - sz.width * 0.45))
+        y = max(floorY, holdY - sz.height * (1.0 - Self.holdAnchorTopRatio))
+        let speed = hypot(holdVx, holdVy)
+        if speed > 215 {
+            flightOrigin = .toss
+            vx = min(max(holdVx * 0.72, -1320), 1320)
+            vy = min(max(holdVy * 0.72, -480), 1060)
         } else {
-            airKind = .drop
-            vx = dragVx * 0.25
-            vy = min(dragVy * 0.25, 180)
-            // Ensure even a near-floor drop plays a crisp little settle hop into land (r4c4)
-            if y <= floorY + 6 && vy < 120 {
-                vy = 150
+            flightOrigin = .drop
+            vx = holdVx * 0.25
+            vy = min(holdVy * 0.25, 175)
+            if y <= floorY + 6 && vy < 115 {
+                vy = 145
             }
         }
         if abs(vx) > 30 { facing = vx >= 0 ? 1 : -1 }
-        setMode(.air)
-        dragHistory.removeAll(keepingCapacity: true)
-        dragVx = 0
-        dragVy = 0
-        sqv -= 1.0
+        transition(to: .airborne)
+        holdSamples.removeAll(keepingCapacity: true)
+        holdVx = 0
+        holdVy = 0
+        squashVel -= 1.0
     }
 
     private func handleSingleClick(temperament: String) {
-        holdRoam(5.0)
-        if mode == .sleep || mode == .sit {
-            setMode(.air)
-            airKind = .jump
-            vy = 340
+        deferRoam(5.0)
+        if state == .napping || state == .perched {
+            transition(to: .airborne)
+            flightOrigin = .leap
+            vy = 325
             vx = 0
-            sqv -= 1.5
+            squashVel -= 1.5
             setExpression(.flustered, duration: 1.4)
             onSoundCue?("pop")
             return
@@ -815,56 +1026,61 @@ public final class PetPhysicsBody {
         spawnParticle(Bool.random() ? .heart : .note, count: 1)
         onSoundCue?("pop")
 
-        if temperament != "quiet" && mode == .idle && Bool.random() {
-            startCrouchToHop(jumpV: 480, vx: CGFloat.random(in: -55...55))
+        if temperament != "quiet" && state == .resting && Bool.random() {
+            beginCoilLeap(jumpVy: 465, horizontalVx: CGFloat.random(in: -52...52))
         } else {
-            sqv += 1.6
-            doPulse(.nod)
+            squashVel += 1.6
+            triggerGesture(.nod)
         }
     }
 
-    private func startCrouchToHop(jumpV: CGFloat, vx: CGFloat) {
-        crouchNextJumpV = jumpV
-        crouchNextJumpVx = vx
-        setMode(.crouch)
-        sqv += 1.8
+    private func beginCoilLeap(jumpVy: CGFloat, horizontalVx: CGFloat) {
+        coilLaunchVy = jumpVy
+        coilLaunchVx = horizontalVx
+        transition(to: .coiling)
+        squashVel += 1.8
     }
 
-    // MARK: - 60fps Step Update & Adaptive Sleep Query
+    // MARK: - 60fps Step Update & Adaptive Wake Scheduling
 
     public var needsContinuousTick: Bool {
         if pressing { return true }
-        if mode == .drag || mode == .air || mode == .crouch || mode == .land || mode == .walk || mode == .run || mode == .dance || mode == .dizzy {
+        switch state {
+        case .held, .airborne, .coiling, .touchdown, .strolling, .sprinting, .celebrating, .dazed:
             return true
+        case .resting, .perched, .napping, .awakening, .peeking:
+            break
         }
-        if pulse != .none { return true }
+        if gesture != .none { return true }
         if !particles.isEmpty { return true }
-        if abs(sq) > 0.004 || abs(sqv) > 0.02 || abs(tilt) > 0.18 || abs(tiltV) > 0.5 { return true }
+        if abs(squash) > 0.004 || abs(squashVel) > 0.02 || abs(leanDeg) > 0.18 || abs(leanVel) > 0.5 { return true }
         return false
     }
 
     public func nextDiscreteWakeInterval(now: Double) -> TimeInterval {
-        if mode == .sleep {
-            return Self.remainingMsInCycle(Self.sleepDurationsMs, tSec: modeT) / 1000.0
+        if state == .napping {
+            return Self.remainingMsInCycle(Self.napFrameMs, tSec: stateElapsed) / 1000.0
         }
-        if isActiveWorkStatus(externalStatus) && mode == .idle && pulse == .none {
-            let beat = Self.selectWorkBeat(
+        if isActiveWorkStatus(externalStatus) && state == .resting && gesture == .none {
+            let planned = ActivityRhythmPlanner.plan(
                 status: externalStatus,
                 temperament: lastTemperament,
                 workHint: workHint,
-                t: statusElapsed,
-                personaSeed: personaSeed
+                elapsed: statusElapsed,
+                actorSeed: actorSeed
             )
-            switch beat.kind {
-            case "yarn":
-                return min(0.14, Self.remainingMsInCycle(Self.yarnDurationsMs, tSec: beat.elapsed) / 1000.0)
-            case "review":
-                return Self.remainingMsInCycle(Self.reviewDurationsMs, tSec: beat.elapsed) / 1000.0
-            case "rest":
-                return Self.remainingMsInCycle(Self.sleepDurationsMs, tSec: beat.elapsed) / 1000.0
-            case "greet":
-                return Self.remainingMsInCycle(Self.waveDurationsMs, tSec: beat.elapsed) / 1000.0
-            default:
+            switch planned.kind {
+            case .play:
+                let frameLeft = Self.remainingMsInCycle(Self.playFrameMs, tSec: planned.localElapsed) / 1000.0
+                let burstLeft = max(0.03, ActivityRhythmPlanner.maxPlayBurstSec - planned.localElapsed)
+                return min(0.14, min(frameLeft, burstLeft))
+            case .focus:
+                return Self.remainingMsInCycle(Self.focusFrameMs, tSec: planned.localElapsed) / 1000.0
+            case .rest:
+                return Self.remainingMsInCycle(Self.napFrameMs, tSec: planned.localElapsed) / 1000.0
+            case .greet:
+                return Self.remainingMsInCycle(Self.pawWaveFrameMs, tSec: planned.localElapsed) / 1000.0
+            case .calm, .glance:
                 return 0.14
             }
         }
@@ -872,23 +1088,19 @@ public final class PetPhysicsBody {
             return Double(atlas.animatedDelaysMs.first ?? 120) / 1000.0
         }
         if blinkStartAt >= 0 {
-            return Self.remainingMsInCycle(Self.idleBlinkDurationsMs, tSec: elapsedT - blinkStartAt) / 1000.0
+            return Self.remainingMsInCycle(Self.blinkFrameMs, tSec: elapsedT - blinkStartAt) / 1000.0
         }
         if cursorInsideStage && (now - cursorUpdatedAt) < 2.2 { return 0.16 }
         return max(0.18, min(1.8, blinkNextAt - elapsedT))
     }
 
-    private var lastTemperament: String = "daily"
-
     public func step(dt rawDt: Double, now: Double, roamEnabled: Bool, temperament: String) {
         self.lastTemperament = temperament
-        // Real wall-clock advancement for sprite/work-beat timelines (never freeze yarn/review at 50ms per wake!)
         let clockDt = min(max(rawDt, 0.001), 1.0)
-        // Bounded physics step so springs/gravity stay rock-stable across sleep wakes
         let dt = min(max(rawDt, 0.001), 0.05)
         let dtf = CGFloat(dt)
         elapsedT += clockDt
-        modeT += clockDt
+        stateElapsed += clockDt
         statusElapsed += clockDt
 
         if exprRemaining > 0 {
@@ -896,40 +1108,38 @@ public final class PetPhysicsBody {
             if exprRemaining <= 0 { expr = .neutral }
         }
 
-        if pulse != .none {
-            pulseT += clockDt
-            if pulseT >= pulseDuration {
-                pulse = .none
-                pulseT = 0
+        if gesture != .none {
+            gestureElapsed += clockDt
+            if gestureElapsed >= gestureDuration {
+                gesture = .none
+                gestureElapsed = 0
             }
         }
 
-        // Update mode kinematics
         let sz = displaySize
         let minX = max(24, sz.width * 0.45)
         let maxX = max(minX + 10, stageSize.width - sz.width * 0.45)
         let maxY = max(floorY + 120, stageSize.height - sz.height * 0.65)
 
-        var tiltTarget: CGFloat = 0
-        var sqTarget: CGFloat = 0
+        var leanTarget: CGFloat = 0
+        var squashTarget: CGFloat = 0
 
-        switch mode {
-        case .drag:
-            let alpha = 1.0 - exp(-28.0 * dtf)
-            dragX += (dragTarget.x - dragX) * alpha
-            dragY += (dragTarget.y - dragY) * alpha
-            // Decay velocity gently when pointer holds still
-            if let last = dragHistory.last, now - last.t > 0.06 {
-                let decay = exp(-14.0 * dtf)
-                dragVx *= decay
-                dragVy *= decay
+        switch state {
+        case .held:
+            let alpha = 1.0 - exp(-27.0 * dtf)
+            holdX += (holdTarget.x - holdX) * alpha
+            holdY += (holdTarget.y - holdY) * alpha
+            if let last = holdSamples.last, now - last.t > 0.06 {
+                let decay = exp(-13.5 * dtf)
+                holdVx *= decay
+                holdVy *= decay
             }
-            tiltTarget = min(max(dragVx * 0.035, -40.0), 40.0)
-            sqTarget = -0.06
+            leanTarget = min(max(holdVx * 0.035, -39.0), 39.0)
+            squashTarget = -0.06
 
-        case .air:
-            vy -= Self.gravity * dtf
-            vx *= exp(-0.4 * dtf)
+        case .airborne:
+            vy -= Self.gravityAccel * dtf
+            vx *= exp(-0.38 * dtf)
             x += vx * dtf
             y += vy * dtf
 
@@ -937,93 +1147,93 @@ public final class PetPhysicsBody {
                 x = minX
                 vx = abs(vx) * 0.55
                 facing = 1
-                sqv += 1.2
+                squashVel += 1.2
             } else if x > maxX {
                 x = maxX
                 vx = -abs(vx) * 0.55
                 facing = -1
-                sqv += 1.2
+                squashVel += 1.2
             }
             if y > maxY {
                 y = maxY
                 vy = -abs(vy) * 0.45
-                sqv += 1.0
+                squashVel += 1.0
             }
-            tiltTarget = min(max(vx * 0.025, -30.0), 30.0)
-            sqTarget = -min(0.12, abs(vy) / 6000.0)
+            leanTarget = min(max(vx * 0.025, -29.0), 29.0)
+            squashTarget = -min(0.12, abs(vy) / 5800.0)
 
             if y <= floorY {
                 let impact = abs(vy)
                 y = floorY
-                vx *= 0.25
+                vx *= 0.24
                 vy = 0
-                land(impact: impact)
+                resolveTouchdown(impact: impact)
             }
 
-        case .crouch:
-            sqTarget = 0.28
-            if modeT >= 0.16 {
-                setMode(.air)
-                airKind = .jump
-                vy = crouchNextJumpV
-                vx = crouchNextJumpVx
+        case .coiling:
+            squashTarget = 0.27
+            if stateElapsed >= 0.16 {
+                transition(to: .airborne)
+                flightOrigin = .leap
+                vy = coilLaunchVy
+                vx = coilLaunchVx
                 if abs(vx) > 8 { facing = vx >= 0 ? 1 : -1 }
-                sqv -= 2.4
+                squashVel -= 2.3
             }
 
-        case .land:
-            sqTarget = 0.18
-            if modeT >= 0.24 {
+        case .touchdown:
+            squashTarget = 0.17
+            if stateElapsed >= 0.24 {
                 vx = 0
-                setMode(.idle)
+                transition(to: .resting)
             }
 
-        case .dizzy:
-            if Int(modeT * 10) % 4 == 0 && particles.filter({ $0.kind == .dizzyStar }).count < 3 {
+        case .dazed:
+            if Int(stateElapsed * 10) % 4 == 0 && particles.filter({ $0.kind == .dizzyStar }).count < 3 {
                 spawnParticle(.dizzyStar, count: 1)
             }
-            tiltTarget = sin(CGFloat(modeT * 12.0)) * 5.0
-            if modeT >= 2.4 {
-                setMode(.idle)
-                doPulse(.shake)
+            leanTarget = sin(CGFloat(stateElapsed * 11.6)) * 5.0
+            if stateElapsed >= 2.4 {
+                transition(to: .resting)
+                triggerGesture(.headShake)
                 setExpression(.neutral, duration: 0.4)
             }
 
-        case .dance:
-            sqTarget = sin(CGFloat(modeT * 14.0)) * 0.12
-            tiltTarget = sin(CGFloat(modeT * 7.0)) * 6.0
-            if modeT >= 2.0 {
-                setMode(.idle)
+        case .celebrating:
+            squashTarget = sin(CGFloat(stateElapsed * 13.6)) * 0.12
+            leanTarget = sin(CGFloat(stateElapsed * 6.8)) * 6.0
+            if stateElapsed >= 2.0 {
+                transition(to: .resting)
             }
 
-        case .walk, .run:
-            let isRunning = (mode == .run)
-            let maxSpd: CGFloat = isRunning ? 250.0 : 78.0
-            let dist = walkTargetX - x
+        case .strolling, .sprinting:
+            let sprinting = (state == .sprinting)
+            let maxSpd: CGFloat = sprinting ? Self.sprintSpeed : Self.strollSpeed
+            let dist = destinationX - x
             if abs(dist) <= 6.0 {
-                if isRunning && abs(vx) > 120 {
+                if sprinting && abs(vx) > 110 {
                     spawnParticle(.dust, count: 3)
-                    sqv += 1.4
+                    squashVel += 1.35
                 }
                 vx = 0
-                setMode(.idle)
+                transition(to: .resting)
             } else {
                 let dir: CGFloat = dist >= 0 ? 1.0 : -1.0
                 facing = dir
-                let desired = dir * min(maxSpd, max(36.0, abs(dist) * 3.0))
-                vx += (desired - vx) * min(1.0, dtf * (isRunning ? 10.0 : 8.0))
+                let desired = dir * min(maxSpd, max(34.0, abs(dist) * 3.0))
+                vx += (desired - vx) * min(1.0, dtf * (sprinting ? 9.6 : 7.8))
                 x = min(max(minX, x + vx * dtf), maxX)
-                tiltTarget = dir * (isRunning ? 5.5 : 2.0)
-                if isRunning {
-                    nextRunDustAt -= dt
-                    if nextRunDustAt <= 0 {
-                        nextRunDustAt = 0.14
+                leanTarget = dir * (sprinting ? 5.2 : 1.9)
+                if sprinting {
+                    nextSprintDustAt -= dt
+                    if nextSprintDustAt <= 0 {
+                        nextSprintDustAt = 0.14
                         spawnParticle(.dust, count: 1)
                     }
                 }
             }
 
-        case .sleep:
+        case .napping:
             vx = 0
             nextSleepZAt -= dt
             if nextSleepZAt <= 0 {
@@ -1031,56 +1241,73 @@ public final class PetPhysicsBody {
                 spawnParticle(.z, count: 1)
             }
 
-        case .sit, .wake, .look:
+        case .perched, .awakening, .peeking:
             vx = 0
-            if mode == .wake && modeT >= 0.45 { setMode(.idle) }
-            if mode == .look && modeT >= 2.2 { setMode(.idle) }
-            if mode == .sit && modeT >= 10.0 { setMode(.idle) }
+            if state == .awakening && stateElapsed >= 0.45 { transition(to: .resting) }
+            if state == .peeking && stateElapsed >= 2.2 { transition(to: .resting) }
+            if state == .perched && stateElapsed >= 10.0 { transition(to: .resting) }
 
-        case .idle:
+        case .resting:
             vx = 0
-            if !isSubagent && roamEnabled && temperament != "quiet" && elapsedT >= roamHoldUntil && elapsedT >= nextDecisionAt {
+            if !isSubagent && roamEnabled && temperament != "quiet" && elapsedT >= roamCooldownUntil && elapsedT >= nextDecisionAt {
                 decideAutonomousAction(temperament: temperament, minX: minX, maxX: maxX)
             }
         }
 
-        // Squash/stretch spring (k=280, c=14)
-        let sqAcc = (sqTarget - sq) * 280.0 - sqv * 14.0
-        sqv += sqAcc * dtf
-        sq += sqv * dtf
-        if abs(sq) < 0.001 && abs(sqv) < 0.005 && sqTarget == 0 { sq = 0; sqv = 0 }
+        // Squash / stretch spring (stiffness = 245.0, damping = 13.2)
+        let sqAcc = (squashTarget - squash) * Self.squashStiffness - squashVel * Self.squashDamping
+        squashVel += sqAcc * dtf
+        squash += squashVel * dtf
+        if abs(squash) < 0.001 && abs(squashVel) < 0.005 && squashTarget == 0 {
+            squash = 0
+            squashVel = 0
+        }
 
-        // Tilt spring (drag: k=90 c=5, air: k=70 c=8, ground: k=160 c=12)
-        let tk: CGFloat = (mode == .drag) ? 90.0 : (mode == .air ? 70.0 : 160.0)
-        let tc: CGFloat = (mode == .drag) ? 5.0 : (mode == .air ? 8.0 : 12.0)
-        let tiltAcc = (tiltTarget - tilt) * tk - tiltV * tc
-        tiltV += tiltAcc * dtf
-        tilt += tiltV * dtf
-        if abs(tilt) < 0.05 && abs(tiltV) < 0.1 && tiltTarget == 0 { tilt = 0; tiltV = 0 }
+        // Lean spring (held: 84/5.4, airborne: 66/7.8, grounded: 148/11.6)
+        let leanK: CGFloat
+        let leanC: CGFloat
+        switch state {
+        case .held:
+            leanK = Self.heldLeanStiffness
+            leanC = Self.heldLeanDamping
+        case .airborne:
+            leanK = Self.airborneLeanStiffness
+            leanC = Self.airborneLeanDamping
+        default:
+            leanK = Self.groundedLeanStiffness
+            leanC = Self.groundedLeanDamping
+        }
+        let leanAcc = (leanTarget - leanDeg) * leanK - leanVel * leanC
+        leanVel += leanAcc * dtf
+        leanDeg += leanVel * dtf
+        if abs(leanDeg) < 0.05 && abs(leanVel) < 0.1 && leanTarget == 0 {
+            leanDeg = 0
+            leanVel = 0
+        }
 
-        // Pulse overlays
-        if pulse == .nod {
-            sq += sin(CGFloat(pulseT / max(0.01, pulseDuration)) * .pi * 2.0) * 0.06
-        } else if pulse == .shake || pulse == .shiver {
-            let amp: CGFloat = (pulse == .shiver) ? 3.5 : 7.0
-            tilt += sin(CGFloat(pulseT * 36.0)) * amp * 0.12
+        // Micro-gesture overlays
+        if gesture == .nod {
+            squash += sin(CGFloat(gestureElapsed / max(0.01, gestureDuration)) * .pi * 2.0) * 0.06
+        } else if gesture == .headShake || gesture == .tremble {
+            let amp: CGFloat = (gesture == .tremble) ? 3.5 : 7.0
+            leanDeg += sin(CGFloat(gestureElapsed * 35.0)) * amp * 0.12
         }
 
         updateParticles(dt: dt)
     }
 
-    private func land(impact: CGFloat) {
-        sqv += min(max(impact * 0.0024, 0.8), 4.5)
-        spawnParticle(.dust, count: impact > 500 ? 7 : 3)
+    private func resolveTouchdown(impact: CGFloat) {
+        squashVel += min(max(impact * 0.0023, 0.8), 4.4)
+        spawnParticle(.dust, count: impact > 480 ? 7 : 3)
         onSoundCue?("land")
 
-        if airKind == .throw_ && impact > 1000 {
-            setMode(.dizzy)
+        if flightOrigin == .toss && impact > Self.dazeImpactThreshold {
+            transition(to: .dazed)
             setExpression(.dizzy, duration: 2.5)
             spawnParticle(.dizzyStar, count: 3)
             return
         }
-        setMode(.land)
+        transition(to: .touchdown)
     }
 
     private func decideAutonomousAction(temperament: String, minX: CGFloat, maxX: CGFloat) {
@@ -1094,42 +1321,42 @@ public final class PetPhysicsBody {
             let roll = Double.random(in: 0...1)
             if roll < 0.72 {
                 let delta = CGFloat.random(in: 55...115) * (Bool.random() ? 1 : -1)
-                walkTargetX = min(max(minX + 16, x + delta), maxX - 16)
-                if abs(walkTargetX - x) < 28 {
-                    walkTargetX = (x > stageSize.width * 0.5) ? max(minX + 16, x - 85) : min(maxX - 16, x + 85)
+                destinationX = min(max(minX + 16, x + delta), maxX - 16)
+                if abs(destinationX - x) < 28 {
+                    destinationX = (x > stageSize.width * 0.5) ? max(minX + 16, x - 85) : min(maxX - 16, x + 85)
                 }
-                setMode(.walk)
+                transition(to: .strolling)
             } else if !working && roll < 0.88 {
-                startCrouchToHop(jumpV: 440, vx: CGFloat.random(in: -35...35))
+                beginCoilLeap(jumpVy: 425, horizontalVx: CGFloat.random(in: -34...34))
             }
             return
         }
 
-        // lively temperament
+        // Lively temperament
         nextDecisionAt = elapsedT + Double.random(in: 7.0...14.0)
         let roll = Double.random(in: 0...1)
         if roll < 0.44 {
             let delta = CGFloat.random(in: 90...240) * (Bool.random() ? 1 : -1)
-            walkTargetX = min(max(minX + 16, x + delta), maxX - 16)
-            setMode(.walk)
+            destinationX = min(max(minX + 16, x + delta), maxX - 16)
+            transition(to: .strolling)
         } else if !working && roll < 0.68 {
-            let delta = CGFloat.random(in: 180...360) * (Bool.random() ? 1 : -1)
-            walkTargetX = min(max(minX + 20, x + delta), maxX - 20)
-            setMode(.run)
+            let delta = CGFloat.random(in: 180...350) * (Bool.random() ? 1 : -1)
+            destinationX = min(max(minX + 20, x + delta), maxX - 20)
+            transition(to: .sprinting)
         } else if !working && roll < 0.84 {
-            startCrouchToHop(jumpV: 490, vx: CGFloat.random(in: -70...70))
+            beginCoilLeap(jumpVy: 475, horizontalVx: CGFloat.random(in: -68...68))
         } else if !working && roll < 0.93 {
-            setMode(.sit)
+            transition(to: .perched)
         } else {
-            doPulse(.wave)
+            triggerGesture(.pawWave)
         }
     }
 
-    private func setMode(_ next: PetBodyMode) {
-        if mode != next {
-            mode = next
-            modeT = 0
-            if next != .idle && next != .sit && next != .look && next != .land {
+    private func transition(to next: CatLocomotionState) {
+        if state != next {
+            state = next
+            stateElapsed = 0
+            if next != .resting && next != .perched && next != .peeking && next != .touchdown {
                 prevGazeSector = nil
                 blinkStartAt = -1
             }
@@ -1142,10 +1369,9 @@ public final class PetPhysicsBody {
         let cell = selectCell(now: now, temperament: temperament)
         let sz = displaySize
 
-        // Smooth head-top tracking using exact per-cell opaque top scan
         let topFrac = atlas.topYRatio(row: cell.row, col: cell.col)
-        let spriteBottomY: CGFloat = (mode == .drag)
-            ? (dragY - sz.height * (1.0 - Self.scruffFromTopRatio))
+        let spriteBottomY: CGFloat = (state == .held)
+            ? (holdY - sz.height * (1.0 - Self.holdAnchorTopRatio))
             : y
         let rawHeadTop = spriteBottomY + sz.height * (1.0 - topFrac)
         if !hasInitializedHeadY {
@@ -1157,30 +1383,28 @@ public final class PetPhysicsBody {
             if abs(rawHeadTop - smoothedHeadTopY) < 0.25 { smoothedHeadTopY = rawHeadTop }
         }
 
-        // Breathing when calm on ground
-        let calm = (mode == .idle || mode == .sit || mode == .sleep) && pulse == .none
-        let breath: CGFloat = calm ? sin(CGFloat(elapsedT * 2.4)) * 0.012 : 0.0
+        let calmOnGround = (state == .resting || state == .perched || state == .napping) && gesture == .none
+        let breath: CGFloat = calmOnGround ? sin(CGFloat(elapsedT * 2.4)) * 0.012 : 0.0
 
-        var sx = 1.0 + sq * 0.24 - breath * 0.5
-        let sy = 1.0 - sq * 0.22 + breath
-        if pulse == .spin {
-            sx *= cos(CGFloat(pulseT / max(0.01, pulseDuration)) * .pi * 2.0)
+        var sx = 1.0 + squash * 0.24 - breath * 0.5
+        let sy = 1.0 - squash * 0.22 + breath
+        if gesture == .twirl {
+            sx *= cos(CGFloat(gestureElapsed / max(0.01, gestureDuration)) * .pi * 2.0)
         }
 
         let anchor: CGPoint
         let pos: CGPoint
-        if mode == .drag {
-            anchor = CGPoint(x: 0.5, y: 1.0 - Self.scruffFromTopRatio)
-            pos = CGPoint(x: dragX, y: dragY)
+        if state == .held {
+            anchor = CGPoint(x: 0.5, y: 1.0 - Self.holdAnchorTopRatio)
+            pos = CGPoint(x: holdX, y: holdY)
         } else {
             anchor = CGPoint(x: 0.5, y: 0.0)
             pos = CGPoint(x: x, y: y)
         }
 
-        // Ground shadow scales smoothly with height above floor
         let heightAboveFloor = max(0, spriteBottomY - floorY)
         let shadowRatio = min(max(1.0 - heightAboveFloor / 400.0, 0.25), 1.0)
-        let shadowCenterX = (mode == .drag) ? dragX : x
+        let shadowCenterX = (state == .held) ? holdX : x
         let shadowRX = sz.width * 0.30 * shadowRatio
         let shadowRY = max(3.5, sz.height * 0.048 * shadowRatio)
         let shadowAlpha = 0.24 * shadowRatio
@@ -1196,7 +1420,7 @@ public final class PetPhysicsBody {
             size: sz,
             scaleX: sx,
             scaleY: sy,
-            rotationDeg: tilt,
+            rotationDeg: leanDeg,
             shadowCenter: CGPoint(x: shadowCenterX, y: floorY + 2.0),
             shadowRadiusX: shadowRX,
             shadowRadiusY: shadowRY,
@@ -1221,18 +1445,18 @@ public final class PetPhysicsBody {
     }
 
     private func selectCodex8x11Cell(now: Double, temperament: String) -> (row: Int, col: Int, mirrored: Bool) {
-        // 1. Dragging (ONLY after exceeding 6px drag threshold or mid-air catch!) -> HOLD / Left-sway (c6) / Right-sway (c7)
-        if mode == .drag {
+        // 1. Held state (entered after 6px drag threshold or mid-air catch) -> row 4 col 5/6/7 with empty-frame fallback
+        if state == .held {
             if atlas.hasHoldCell {
                 var col = 5
-                if abs(dragVx) > 28 || abs(tilt) > 3.5 {
-                    let wantLeftSway = dragVx > 28 || (abs(dragVx) <= 28 && tilt > 3.5)
+                if abs(holdVx) > 28 || abs(leanDeg) > 3.5 {
+                    let wantLeftSway = holdVx > 28 || (abs(holdVx) <= 28 && leanDeg > 3.5)
                     if wantLeftSway {
                         col = atlas.hasHoldSwayLeft ? 6 : (atlas.hasHoldSwayRight ? 7 : 5)
                     } else {
                         col = atlas.hasHoldSwayRight ? 7 : (atlas.hasHoldSwayLeft ? 6 : 5)
                     }
-                } else if abs(dragVy) > 45 && (atlas.hasHoldSwayLeft || atlas.hasHoldSwayRight) {
+                } else if abs(holdVy) > 45 && (atlas.hasHoldSwayLeft || atlas.hasHoldSwayRight) {
                     let tick = Int(floor(elapsedT / 0.22)) % 2
                     col = tick == 0 ? (atlas.hasHoldSwayLeft ? 6 : 7) : (atlas.hasHoldSwayRight ? 7 : 6)
                 }
@@ -1241,23 +1465,23 @@ public final class PetPhysicsBody {
             return (4, 2, false)
         }
 
-        // 3. Jump / Air / Crouch / Land
-        if mode == .crouch { return (4, 0, false) }
-        if mode == .air {
+        // 2. Leap / Airborne / Coiling / Touchdown
+        if state == .coiling { return (4, 0, false) }
+        if state == .airborne {
             let col = vy > 130 ? 1 : (vy < -130 ? 3 : 2)
             return (4, col, false)
         }
-        if mode == .land { return (4, 4, false) }
+        if state == .touchdown { return (4, 4, false) }
 
-        // 4. Dizzy / Error
-        if mode == .dizzy || externalStatus == "ERROR" || pulse == .shiver {
-            let col = Self.pickTimedFrame(Self.failDurationsMs, tSec: mode == .dizzy ? modeT : elapsedT)
+        // 3. Dazed / Error
+        if state == .dazed || externalStatus == "ERROR" || gesture == .tremble {
+            let col = Self.pickTimedFrame(Self.dazedFrameMs, tSec: state == .dazed ? stateElapsed : elapsedT)
             return (5, col, false)
         }
 
-        // 5. Walk / Run (asymmetric uses row 1 right, row 2 left!)
-        if mode == .walk || mode == .run {
-            let fps = (mode == .run) ? 10.5 : 8.33
+        // 4. Strolling / Sprinting (asymmetric uses row 1 right, row 2 left)
+        if state == .strolling || state == .sprinting {
+            let fps = (state == .sprinting) ? 10.4 : 8.2
             let col = Int(floor(elapsedT * fps)) % 8
             if facing < 0 {
                 return atlas.asymmetric ? (2, col, false) : (1, col, true)
@@ -1265,56 +1489,55 @@ public final class PetPhysicsBody {
             return (1, col, false)
         }
 
-        // 6. Wave / Dance
-        if mode == .dance || pulse == .wave {
-            let col = Self.pickTimedFrame(Self.waveDurationsMs, tSec: pulse == .wave ? pulseT : modeT)
+        // 5. PawWave / Celebrating
+        if state == .celebrating || gesture == .pawWave {
+            let col = Self.pickTimedFrame(Self.pawWaveFrameMs, tSec: gesture == .pawWave ? gestureElapsed : stateElapsed)
             return (3, col, false)
         }
 
-        // 7. Sleep
-        if mode == .sleep || externalStatus == "WAITING" {
-            let col = Self.pickTimedFrame(Self.sleepDurationsMs, tSec: modeT)
+        // 6. Napping
+        if state == .napping || externalStatus == "WAITING" {
+            let col = Self.pickTimedFrame(Self.napFrameMs, tSec: stateElapsed)
             return (6, col, false)
         }
 
-        // 8. Active Work Choreography (`selectWorkBeat`)
-        if isActiveWorkStatus(externalStatus) && mode == .idle && pulse == .none {
-            let beat = Self.selectWorkBeat(
+        // 7. Active Work Activity Rhythm (`ActivityRhythmPlanner`)
+        if isActiveWorkStatus(externalStatus) && state == .resting && gesture == .none {
+            let planned = ActivityRhythmPlanner.plan(
                 status: externalStatus,
                 temperament: temperament,
                 workHint: workHint,
-                t: statusElapsed,
-                personaSeed: personaSeed
+                elapsed: statusElapsed,
+                actorSeed: actorSeed
             )
-            switch beat.kind {
-            case "yarn":
-                return (7, Self.pickTimedFrame(Self.yarnDurationsMs, tSec: beat.elapsed), false)
-            case "review":
-                return (8, Self.pickTimedFrame(Self.reviewDurationsMs, tSec: beat.elapsed), false)
-            case "rest":
-                return (6, Self.pickTimedFrame(Self.sleepDurationsMs, tSec: beat.elapsed), false)
-            case "greet":
-                return (3, Self.pickTimedFrame(Self.waveDurationsMs, tSec: beat.elapsed), false)
-            case "glance":
+            switch planned.kind {
+            case .play:
+                return (7, Self.pickTimedFrame(Self.playFrameMs, tSec: planned.localElapsed), false)
+            case .focus:
+                return (8, Self.pickTimedFrame(Self.focusFrameMs, tSec: planned.localElapsed), false)
+            case .rest:
+                return (6, Self.pickTimedFrame(Self.napFrameMs, tSec: planned.localElapsed), false)
+            case .greet:
+                return (3, Self.pickTimedFrame(Self.pawWaveFrameMs, tSec: planned.localElapsed), false)
+            case .glance:
                 if atlas.hasGazeRows {
-                    let dir = beat.glanceDirIdx
+                    let dir = planned.glanceSector
                     return dir < 8 ? (9, dir, false) : (10, dir - 8, false)
                 }
                 return (0, 0, false)
-            default:
-                break // fall through to idle blink
+            case .calm:
+                break // fall through to calm gaze / blink
             }
         }
 
-        // 8.5 Joyful petting response (happy closed-eye blink / gentle paw wave while being stroked)
-        if now < pettingVisualUntil && mode != .sleep {
-            let petCol = Self.pickTimedFrame(Self.waveDurationsMs, tSec: now - lastPurrAt)
+        // 8. Joyful petting response
+        if now < pettingVisualUntil && state != .napping {
+            let petCol = Self.pickTimedFrame(Self.pawWaveFrameMs, tSec: now - lastPurrAt)
             return (3, petCol, false)
         }
 
-        // 9. Smooth 16-Direction Mouse Gaze (calm pose ONLY, 19° hysteresis, 2.2s freshness, NEVER mutates mode!)
-        // Suppress gaze while cursor is directly ON the cat body or right after petting so stroking works cleanly!
-        let isCalmPose = (mode == .idle || mode == .sit || mode == .look) && pulse == .none
+        // 9. Smooth 16-Direction Mouse Gaze (17.5° hysteresis, 2.2s freshness, never mutates state)
+        let isCalmPose = (state == .resting || state == .perched || state == .peeking) && gesture == .none
         let cursorOnBody = cursorInsideStage && hitTest(cursorPt)
         let recentlyPetted = (now - lastPurrAt) < 1.8
         if isCalmPose && atlas.hasGazeRows && cursorInsideStage && !cursorOnBody && !recentlyPetted && (now - cursorUpdatedAt) <= 2.2 {
@@ -1333,7 +1556,7 @@ public final class PetPhysicsBody {
                     let prevCenter = Double(prev) * 22.5
                     var diff = abs(deg - prevCenter).truncatingRemainder(dividingBy: 360.0)
                     if diff > 180.0 { diff = 360.0 - diff }
-                    if diff <= 19.0 {
+                    if diff <= Self.gazeHysteresisDeg {
                         sector = prev
                     }
                 }
@@ -1347,16 +1570,16 @@ public final class PetPhysicsBody {
             prevGazeSector = nil
         }
 
-        // 10. Calm Idle Blink Cycle (every 3.6–5.0s)
+        // 10. Calm Blink Cycle
         if blinkStartAt >= 0 {
             let bElapsed = elapsedT - blinkStartAt
-            let totalBlinkSec = Double(Self.idleBlinkDurationsMs.reduce(0, +)) / 1000.0
+            let totalBlinkSec = Double(Self.blinkFrameMs.reduce(0, +)) / 1000.0
             if bElapsed >= totalBlinkSec {
                 blinkStartAt = -1
                 blinkNextAt = elapsedT + Double.random(in: 3.6...5.0)
                 return (0, 0, false)
             }
-            return (0, Self.pickTimedFrame(Self.idleBlinkDurationsMs, tSec: bElapsed), false)
+            return (0, Self.pickTimedFrame(Self.blinkFrameMs, tSec: bElapsed), false)
         } else if elapsedT >= blinkNextAt {
             blinkStartAt = elapsedT
             return (0, 0, false)
@@ -1365,16 +1588,16 @@ public final class PetPhysicsBody {
     }
 
     private func selectCompact4x3Cell() -> (row: Int, col: Int, mirrored: Bool) {
-        switch mode {
-        case .walk, .run:
+        switch state {
+        case .strolling, .sprinting:
             return (1, Int(floor(elapsedT * 8.0)) % 4, facing < 0)
-        case .drag:
-            return (0, 3, dragVx < 0)
-        case .air, .crouch, .land, .dance:
+        case .held:
+            return (0, 3, holdVx < 0)
+        case .airborne, .coiling, .touchdown, .celebrating:
             return (0, 2, facing < 0)
-        case .sleep:
+        case .napping:
             return (2, 2 + (Int(floor(elapsedT * 2.5)) % 2), false)
-        case .dizzy:
+        case .dazed:
             return (0, 3, false)
         default:
             if isActiveWorkStatus(externalStatus) {
@@ -1495,119 +1718,7 @@ public final class PetPhysicsBody {
         }
     }
 
-    // MARK: - Deterministic Work Beat Choreographer
-
-    private static func selectWorkBeat(
-        status: String,
-        temperament: String,
-        workHint: String,
-        t: Double,
-        personaSeed: UInt32
-    ) -> (kind: String, elapsed: Double, glanceDirIdx: Int) {
-        let seedHash = hash32(personaSeed &+ 1)
-        let blockLen = 5.4 + (Double(hash32(seedHash ^ 0x9e3779b9)) / 4294967296.0) * 1.8
-        let phaseOffset = (Double(hash32(seedHash ^ 0x7f4a7c15)) / 4294967296.0) * blockLen
-        let shifted = max(0, t) + phaseOffset
-        let blockIdx = Int(floor(shifted / blockLen))
-        let localT = shifted - Double(blockIdx) * blockLen
-
-        let weights = workBeatWeights(status: status, temperament: temperament, hint: workHint)
-        let u0 = Double(hash32(seedHash ^ 0x45d9f3b)) / 4294967296.0
-        func rawKind(_ b: Int) -> String {
-            let u = (u0 + Double(b + 1) * 0.6180339887498949).truncatingRemainder(dividingBy: 1.0)
-            return pickWeighted(weights: weights, u: u)
-        }
-
-        var kind = rawKind(blockIdx)
-        if kind == "yarn" {
-            var runBefore = 0
-            var k = blockIdx - 1
-            while k >= 0 && runBefore < 64 {
-                if rawKind(k) == "yarn" { runBefore += 1; k -= 1 } else { break }
-            }
-            if runBefore % 2 == 1 {
-                let uAlt = Double(hash32(seedHash ^ UInt32(truncatingIfNeeded: (blockIdx + 1) &* 0x27d4eb2d))) / 4294967296.0
-                kind = pickCalmFallback(weights: weights, u: uAlt)
-            }
-        }
-
-        var beatElapsed = localT
-        if kind == "yarn" && localT >= maxYarnBeatSec {
-            let uTail = Double(hash32(seedHash ^ UInt32(truncatingIfNeeded: (blockIdx + 1) &* 0x6c8e9cf5))) / 4294967296.0
-            kind = pickCalmFallback(weights: weights, u: uTail)
-            beatElapsed = localT - maxYarnBeatSec
-        }
-
-        let glanceSlot = beatElapsed < blockLen * 0.5 ? 0 : 1
-        let idx0 = Int(hash32(seedHash ^ UInt32(truncatingIfNeeded: (blockIdx + 1) &* 0x165667b1))) % gentleGlanceDirs.count
-        let gStep = Int(hash32(seedHash ^ UInt32(truncatingIfNeeded: (blockIdx + 1) &* 0x517cc1b7)))
-        let idx1 = (idx0 + (gStep % 3 == 0 ? 0 : 1 + (gStep % 2))) % gentleGlanceDirs.count
-        return (kind, beatElapsed, gentleGlanceDirs[glanceSlot == 0 ? idx0 : idx1])
-    }
-
-    private static func workBeatWeights(status: String, temperament: String, hint: String) -> [(String, Int)] {
-        if temperament == "quiet" {
-            if status == "READING" || (status == "WORKING" && hint == "read") {
-                return [("review", 64), ("idle", 26), ("glance", 10)]
-            }
-            if status == "WORKING" && hint == "wait" {
-                return [("rest", 40), ("idle", 42), ("review", 12), ("glance", 6)]
-            }
-            if status == "RUNNING_CMD" || (status == "WORKING" && hint == "cmd") {
-                return [("review", 42), ("idle", 34), ("rest", 16), ("glance", 8)]
-            }
-            if status == "CODING" || (status == "WORKING" && hint == "code") {
-                return [("review", 52), ("idle", 36), ("glance", 12)]
-            }
-            return [("idle", 44), ("review", 42), ("glance", 14)]
-        }
-        if temperament == "lively" {
-            switch status {
-            case "THINKING": return [("idle", 24), ("review", 24), ("glance", 14), ("greet", 6), ("yarn", 32)]
-            case "READING": return [("review", 46), ("idle", 22), ("glance", 18), ("greet", 4), ("yarn", 10)]
-            case "CODING": return [("review", 14), ("idle", 10), ("glance", 10), ("greet", 6), ("yarn", 60)]
-            case "RUNNING_CMD": return [("review", 22), ("idle", 18), ("rest", 14), ("glance", 12), ("greet", 6), ("yarn", 28)]
-            default:
-                if hint == "read" { return [("review", 46), ("idle", 22), ("glance", 18), ("greet", 4), ("yarn", 10)] }
-                if hint == "wait" { return [("rest", 36), ("idle", 34), ("review", 12), ("glance", 10), ("greet", 8)] }
-                if hint == "cmd" { return [("review", 22), ("rest", 18), ("idle", 16), ("glance", 10), ("greet", 6), ("yarn", 28)] }
-                if hint == "code" { return [("review", 16), ("idle", 12), ("glance", 10), ("greet", 6), ("yarn", 56)] }
-                return [("review", 22), ("idle", 20), ("glance", 14), ("greet", 8), ("yarn", 36)]
-            }
-        }
-        // daily
-        switch status {
-        case "THINKING": return [("idle", 36), ("review", 32), ("glance", 14), ("yarn", 18)]
-        case "READING": return [("review", 58), ("idle", 26), ("glance", 16)]
-        case "CODING": return [("review", 20), ("idle", 15), ("glance", 8), ("greet", 3), ("yarn", 54)]
-        case "RUNNING_CMD": return [("review", 28), ("idle", 22), ("rest", 18), ("glance", 10), ("yarn", 22)]
-        default:
-            if hint == "read" { return [("review", 56), ("idle", 28), ("glance", 16)] }
-            if hint == "wait" { return [("rest", 42), ("idle", 40), ("review", 12), ("glance", 6)] }
-            if hint == "cmd" { return [("review", 30), ("rest", 24), ("idle", 22), ("glance", 8), ("yarn", 16)] }
-            if hint == "code" { return [("review", 30), ("idle", 24), ("glance", 12), ("greet", 4), ("yarn", 30)] }
-            return [("review", 30), ("idle", 28), ("glance", 12), ("rest", 6), ("yarn", 24)]
-        }
-    }
-
-    private static func pickWeighted(weights: [(String, Int)], u: Double) -> String {
-        let total = weights.reduce(0) { $0 + max(0, $1.1) }
-        guard total > 0 else { return "idle" }
-        var r = min(max(u, 0), 0.999999) * Double(total)
-        for (k, w) in weights where w > 0 {
-            r -= Double(w)
-            if r < 0 { return k }
-        }
-        return "idle"
-    }
-
-    private static func pickCalmFallback(weights: [(String, Int)], u: Double) -> String {
-        let wRev = weights.first(where: { $0.0 == "review" })?.1 ?? 0
-        let wIdle = weights.first(where: { $0.0 == "idle" })?.1 ?? 0
-        let sum = wRev + wIdle
-        guard sum > 0 else { return "idle" }
-        return u * Double(sum) < Double(wRev) ? "review" : "idle"
-    }
+    // MARK: - Timing & Status Helpers
 
     private static func pickTimedFrame(_ durationsMs: [Int], tSec: Double) -> Int {
         let total = durationsMs.reduce(0, +)
@@ -1653,22 +1764,12 @@ public final class PetPhysicsBody {
         return u
     }
 
-    private static func fnv1a(_ str: String) -> UInt32 {
-        var h: UInt32 = 2166136261
+    private static func fnv1a64(_ str: String) -> UInt64 {
+        var h: UInt64 = 14695981039346656037
         for b in str.utf8 {
-            h ^= UInt32(b)
-            h = h &* 16777619
+            h ^= UInt64(b)
+            h = h &* 1099511628211
         }
         return h == 0 ? 1 : h
-    }
-
-    private static func hash32(_ n: UInt32) -> UInt32 {
-        var x = (n &* 0x9e3779b1) ^ 0x85ebca6b
-        x ^= x >> 16
-        x = x &* 0x7feb352d
-        x ^= x >> 15
-        x = x &* 0x846ca68b
-        x ^= x >> 16
-        return x
     }
 }

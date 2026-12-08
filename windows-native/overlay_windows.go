@@ -195,7 +195,7 @@ type blendFunction struct {
 
 type subagentActor struct {
 	item          SubagentItem
-	body          *PetBody
+	body          *CatActor
 	localOverride *bool
 }
 
@@ -284,13 +284,13 @@ type OverlayHost struct {
 	fontMain uintptr
 	fontSm   uintptr
 
-	mainBody     *PetBody
+	mainBody     *CatActor
 	subActors    []*subagentActor
 	activePack   string
 	activeVar    string
 	subOverrides map[string]bool
 
-	draggingBody *PetBody
+	draggingBody *CatActor
 	lastTick     time.Time
 	timerMs      uint32
 	isHidden     bool
@@ -579,14 +579,14 @@ func (o *OverlayHost) syncFromController() {
 		o.activeVar = st.VariantID
 		if o.mainBody == nil {
 			startX := float64(o.workArea.Right) - 120
-			o.mainBody = NewPetBody("main", false, atlas,
+			o.mainBody = NewCatActor("main", false, atlas,
 				float64(o.workArea.Left), float64(o.workArea.Top),
 				float64(o.workArea.Right), float64(o.workArea.Bottom),
 				st.MainScale, startX, true)
 		} else {
 			o.mainBody.Atlas = atlas
-			o.mainBody.SQV += 1.2
-			o.mainBody.DoPulse(PulseWave)
+			o.mainBody.SquashVel += 1.2
+			o.mainBody.TriggerGesture(GesturePawWave)
 		}
 	}
 	o.mainBody.Scale = st.MainScale
@@ -629,7 +629,7 @@ func (o *OverlayHost) syncSubagents(items []SubagentItem, subScale float64) {
 		// 优先挑选其他猫咪充当子代理，若只有 1 只则复用当前主猫
 		atlas := o.ctrl.PickSubagentAtlas(i)
 		sx := clampFloat(baseX-float64(i)*96, float64(o.workArea.Left)+70, float64(o.workArea.Right)-70)
-		body := NewPetBody(it.ID, true, atlas,
+		body := NewCatActor(it.ID, true, atlas,
 			float64(o.workArea.Left), float64(o.workArea.Top),
 			float64(o.workArea.Right), float64(o.workArea.Bottom),
 			subScale, sx, true)
@@ -701,7 +701,7 @@ func (o *OverlayHost) onTick() {
 	o.renderFrame(false)
 }
 
-func (o *OverlayHost) hitTestActor(px, py float64) (*PetBody, *subagentActor) {
+func (o *OverlayHost) hitTestActor(px, py float64) (*CatActor, *subagentActor) {
 	for i := len(o.subActors) - 1; i >= 0; i-- {
 		if o.subActors[i].body.HitTest(px, py) {
 			return o.subActors[i].body, o.subActors[i]
