@@ -1,6 +1,6 @@
 {
   "name": "meow-pet",
-  "displayName": "MeowPet（喵宠）",
+  "displayName": "MeowPet",
   "version": "1.0.0",
   "description": "极轻苹果纯原生桌面猫宠插件：状态跟随、多猫子代理联动、上下文环监控、高危命令门禁与免密钥传照片做猫宠",
   "logo": "assets/logo.png",

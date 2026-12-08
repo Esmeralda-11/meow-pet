@@ -3,30 +3,34 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>喵宠侧栏面板</title>
+  <meta name="color-scheme" content="light dark" />
+  <title>MeowPet</title>
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <main class="panel">
     <header class="head">
-      <div>
-        <h1 class="title">喵宠 MeowPet</h1>
-        <p id="status-line" class="sub">正在检测本机桌宠状态…</p>
+      <div class="brand">
+        <img class="brand-logo" src="/logo.png" alt="MeowPet" />
+        <div class="brand-meta">
+          <h1 class="title">MeowPet</h1>
+          <p id="status-line" class="sub">正在连接本机共享引擎…</p>
+        </div>
       </div>
-      <span id="online-dot" class="dot" aria-label="在线状态指示"></span>
+      <span id="online-dot" class="dot" aria-label="在线状态"></span>
     </header>
 
     <section class="card">
       <div class="row">
-        <button id="btn-power-start" type="button" class="btn primary">启动桌宠</button>
+        <button id="btn-power-start" type="button" class="btn primary">启动</button>
         <button id="btn-power-restart" type="button" class="btn">重启</button>
         <button id="btn-power-stop" type="button" class="btn danger">关闭</button>
       </div>
     </section>
 
     <section id="approval-box" class="card approval" hidden>
-      <div class="card-label">高危命令安全确认</div>
+      <div class="card-label">高危命令确认</div>
       <p id="approval-cmd" class="cmd-preview"></p>
       <div class="row">
         <button id="btn-allow" type="button" class="btn primary">允许执行</button>
@@ -35,27 +39,38 @@
     </section>
 
     <section class="card">
-      <label class="field-label" for="cat-select">当前桌面猫咪</label>
-      <select id="cat-select" class="select"></select>
-      <div class="row">
-        <button id="btn-toggle-hide" type="button" class="btn">隐藏休眠</button>
-        <button id="btn-toggle-roam" type="button" class="btn">自由散步</button>
+      <div class="row spread">
+        <span class="field-label">桌面猫咪</span>
+        <span id="cat-count" class="sub"></span>
       </div>
+      <div id="cat-grid" class="cat-grid"></div>
     </section>
 
     <section class="card">
-      <div class="row spread">
-        <label class="field-label" for="scale-range">桌面缩放比例</label>
-        <span id="scale-val" class="sub">100%</span>
+      <div class="toggle-grid">
+        <button id="btn-toggle-hide" type="button" class="btn">隐藏桌宠</button>
+        <button id="btn-toggle-roam" type="button" class="btn">自由走动</button>
+        <button id="btn-toggle-lock" type="button" class="btn">穿透锁定</button>
+        <button id="btn-reset-pos" type="button" class="btn">回到右下角</button>
       </div>
-      <input id="scale-range" type="range" min="0.4" max="1.4" step="0.05" value="1" />
+      <div class="toggle-grid">
+        <button id="btn-toggle-main-hud" type="button" class="btn">主宠头顶</button>
+        <button id="btn-toggle-sub-hud" type="button" class="btn">子代理头顶</button>
+      </div>
+      <div class="scale-block">
+        <div class="row spread">
+          <span class="field-label">主宠尺寸</span>
+          <span id="scale-val" class="sub mono">100%</span>
+        </div>
+        <input id="scale-range" type="range" min="0.35" max="1.40" step="0.05" value="1" />
+      </div>
     </section>
 
     <footer class="foot">
-      <button id="btn-open-workshop" type="button" class="btn primary full">打开猫咪工坊（传照片做猫宠与设置）</button>
+      <button id="btn-open-workshop" type="button" class="btn primary full">打开猫咪工坊（传照片 / 动作帧 / 全部设置）</button>
       <p id="toast" class="toast" aria-live="polite"></p>
     </footer>
   </main>
-  <script type="module" src="/app.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

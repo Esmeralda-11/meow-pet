@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 喵宠 Antigravity 超轻侧栏守护进程：标准 sidecar_sdk 接入 + MEOW_SIDECAR_STANDALONE_PORT 独立自测
+// MeowPet Antigravity 侧栏守护进程：与桌面 MeowPet.app 共用唯一本机核心引擎 (127.0.0.1:17920)
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const SIDECAR_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = path.resolve(SIDECAR_DIR, '..', '..');
 const LOOPBACK_HOST = '127.0.0.1';
 const BRIDGE_PORT = Number(process.env.MEOW_PET_PORT || 17920);
 const MEOW_HOME = process.env.MEOW_PET_HOME
@@ -18,20 +19,36 @@ const MAX_BODY_BYTES = 1024 * 1024;
 
 const FALLBACK_PACK = {
   id: 'dahei',
-  name: '大黑（模板）',
-  isTemplate: true,
+  name: '大黑',
+  slotLabel: '大黑',
+  isTemplate: false,
   variants: [{ id: 'dahei', name: '大黑', layout: 'codex-v2-8x11', color: '#443736' }]
 };
 
 const fallbackSettings = {
-  packId: 'dahei', variantId: 'dahei', petHidden: false, roam: 'free', mainScale: 1.0, safetyGateEnabled: true
+  packId: 'dahei',
+  variantId: 'dahei',
+  petHidden: false,
+  roam: 'free',
+  mainScale: 1.0,
+  clickThroughLocked: false,
+  showSpeechBubble: true,
+  showStatusPill: true,
+  showTelemetryBar: true,
+  showSubagentHud: true,
+  safetyGateEnabled: true
 };
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8'
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml'
 };
 
 let SdkResponse = null;
@@ -65,6 +82,25 @@ function callBridge(pathname, method = 'GET', rawBody = null) {
     req.setTimeout(1500, () => req.destroy(new Error('timeout')));
     req.on('error', reject);
     if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+function callBridgeBinary(pathname) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: LOOPBACK_HOST, port: BRIDGE_PORT, path: pathname, method: 'GET' }, (res) => {
+      const parts = [];
+      res.on('data', (d) => parts.push(d));
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode || 404,
+          contentType: res.headers['content-type'] || 'application/octet-stream',
+          body: Buffer.concat(parts)
+        });
+      });
+    });
+    req.setTimeout(2000, () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
     req.end();
   });
 }
@@ -109,7 +145,7 @@ function launchPetBinary() {
     child.unref();
     return { ok: true, launched: winBridge };
   }
-  return { ok: false, error: '未找到已安装的喵宠程序，请先运行安装脚本' };
+  return { ok: false, error: '未找到已安装的 MeowPet 程序，请先运行安装脚本' };
 }
 
 async function isBridgeAlive() {
@@ -148,7 +184,7 @@ async function ensurePetRunning({ wake = true } = {}) {
   if (!r.ok) return { ok: false, online: false, error: r.error };
   const up = await waitForHealth(4000);
   if (up && wake) await callBridge('/api/settings', 'POST', { petHidden: false }).catch(() => null);
-  return { ok: up, online: up, error: up ? undefined : '桌宠启动超时，请检查本机权限或端口占用' };
+  return { ok: up, online: up, error: up ? undefined : 'MeowPet 启动超时，请检查本机权限或端口占用' };
 }
 
 function openSystemUrl(url) {
@@ -159,6 +195,24 @@ function openSystemUrl(url) {
     return true;
   } catch {
     return false;
+  }
+}
+
+async function resolveAssetProxy(rawPath) {
+  const clean = String(rawPath || '').trim();
+  if (!clean || clean.includes('..') || clean.includes('\\') || !(clean.startsWith('/local-packs/') || clean.startsWith('/templates/'))) {
+    return makeResponse('Forbidden', { status: 403 });
+  }
+  try {
+    const res = await callBridgeBinary(clean);
+    if (res.status !== 200) return makeResponse('Not Found', { status: 404 });
+    return makeResponse(res.body, {
+      contentType: res.contentType,
+      status: 200,
+      headers: { 'Cache-Control': 'private, max-age=30' }
+    });
+  } catch {
+    return makeResponse('Offline', { status: 503 });
   }
 }
 
@@ -197,6 +251,11 @@ async function resolveApiRequest(pathname, method, bodyObj) {
 }
 
 function readStaticFile(name) {
+  if (name === 'logo.png') {
+    const logoPath = path.join(PLUGIN_ROOT, 'assets', 'logo.png');
+    if (fs.existsSync(logoPath)) return { bytes: fs.readFileSync(logoPath), mime: MIME_TYPES['.png'] };
+    return null;
+  }
   const target = path.resolve(SIDECAR_DIR, name);
   if (!target.startsWith(SIDECAR_DIR + path.sep) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) {
     return null;
@@ -205,17 +264,28 @@ function readStaticFile(name) {
 }
 
 function registerRoutes(registrar) {
-  for (const [route, file] of [['/', 'index.html'], ['/styles.css', 'styles.css'], ['/app.js', 'app.js']]) {
-    registrar.page(route, () => {
+  registrar.page('/', () => {
+    const f = readStaticFile('index.html');
+    if (!f) return makeResponse('Not Found', { status: 404 });
+    return makeResponse(f.bytes.toString('utf8'), { contentType: f.mime, status: 200, headers: { 'Cache-Control': 'no-store' } });
+  });
+
+  for (const [route, file] of [['/styles.css', 'styles.css'], ['/app.js', 'app.js'], ['/logo.png', 'logo.png']]) {
+    registrar.api(route, () => {
       const f = readStaticFile(file);
       if (!f) return makeResponse('Not Found', { status: 404 });
-      return makeResponse(f.bytes, { contentType: f.mime, status: 200, headers: { 'Cache-Control': 'no-store' } });
-    });
+      const body = file.endsWith('.png') ? f.bytes : f.bytes.toString('utf8');
+      return makeResponse(body, { contentType: f.mime, status: 200, headers: { 'Cache-Control': 'no-store' } });
+    }, 'GET');
   }
+
+  registrar.api('/api/asset', async (data) => resolveAssetProxy(data?.path), 'GET');
+
   const apiSpecs = [
     ['/api/state', 'GET'],
     ['/api/packs', 'GET'],
     ['/api/settings', 'POST'],
+    ['/api/reset-position', 'POST'],
     ['/api/packs/reload', 'POST'],
     ['/api/approval/respond', 'POST'],
     ['/api/power', 'POST'],
@@ -235,6 +305,17 @@ export function startStandaloneServer(port) {
     if (urlObj.pathname === '/sidecar/health' || urlObj.pathname === '/health') {
       res.writeHead(200, { 'Content-Type': MIME_TYPES['.json'] });
       return res.end(JSON.stringify({ ok: true, mode: 'standalone', bridgePort: BRIDGE_PORT }));
+    }
+    if (urlObj.pathname === '/preload.js') {
+      res.writeHead(200, { 'Content-Type': MIME_TYPES['.js'] });
+      return res.end('/* standalone noop preload */');
+    }
+    if (urlObj.pathname === '/api/asset') {
+      resolveAssetProxy(urlObj.searchParams.get('path')).then((r) => {
+        res.writeHead(r.status || 200, { 'Content-Type': r.contentType, ...(r.headers || {}) });
+        res.end(r.body);
+      });
+      return;
     }
     if (urlObj.pathname.startsWith('/api/')) {
       const chunks = [];
@@ -275,6 +356,24 @@ export function startStandaloneServer(port) {
   });
 }
 
+function installSelfRetireWatcher() {
+  const entryPath = fileURLToPath(import.meta.url);
+  const readSig = () => {
+    try { const st = fs.statSync(entryPath); return `${Math.floor(st.mtimeMs)}:${st.size}`; }
+    catch { return 'missing'; }
+  };
+  const bootSig = readSig();
+  const timer = setInterval(() => {
+    const cur = readSig();
+    if (cur !== bootSig && cur !== 'missing') {
+      try {
+        if (Date.now() - fs.statSync(entryPath).mtimeMs >= 250) process.exit(0);
+      } catch { /* ignore */ }
+    }
+  }, 3000);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
 const standalonePort = process.env.MEOW_SIDECAR_STANDALONE_PORT;
 if (standalonePort !== undefined && standalonePort !== '') {
   await startStandaloneServer(Number(standalonePort));
@@ -282,10 +381,10 @@ if (standalonePort !== undefined && standalonePort !== '') {
   const sdk = await import('sidecar_sdk').catch(() => null);
   if (sdk && typeof sdk.SidecarApp === 'function') {
     SdkResponse = sdk.Response;
+    installSelfRetireWatcher();
     const app = new sdk.SidecarApp();
     registerRoutes(app);
     await app.run();
-    // 启用或重载插件时若桌宠尚未运行，自动拉起并现身，避免启用插件后桌面无反应
     if (process.env.MEOW_SIDECAR_NO_AUTOLAUNCH !== '1') {
       ensurePetRunning({ wake: false }).catch(() => {});
     }

@@ -12,7 +12,7 @@
 
 命令行快速安装：
 
-- **macOS 一键编译安装**：`bash scripts/install.sh`（自动生成 `~/Applications/喵宠 MeowPet.app` 桌面应用，退出后可在 Spotlight 搜索「喵宠」直接重开；检测到 Magpie 统一管家时自动不向其他客户端散装文件）。
+- **macOS 一键编译安装**：`bash scripts/install.sh`（自动生成纯英文桌面应用 `~/Applications/MeowPet.app`，退出后可在 Spotlight 搜索 `MeowPet` 直接重开，与 Antigravity 侧栏共享同一核心引擎；检测到 Magpie 统一管家时自动不向其他客户端散装文件）。
 - **Windows 一键安装**：`powershell -ExecutionPolicy Bypass -File scripts\install.ps1`。
 - **纯独立桌面模式（不装任何 AI 插件）**：`node cli/install.mjs --client standalone`。
 

@@ -209,7 +209,11 @@ function setupCoreHome(rec, vars, opts) {
 }
 
 function installMacAppBundle(rec, vars, opts) {
-  const appDir = path.join(vars.homeDir, 'Applications', '喵宠 MeowPet.app');
+  const legacyAppDir = path.join(vars.homeDir, 'Applications', '喵宠 MeowPet.app');
+  const appDir = path.join(vars.homeDir, 'Applications', 'MeowPet.app');
+  if (!opts.dryRun && fs.existsSync(legacyAppDir)) {
+    fs.rmSync(legacyAppDir, { recursive: true, force: true });
+  }
   const contentsDir = path.join(appDir, 'Contents');
   const macosDir = path.join(contentsDir, 'MacOS');
   const resDir = path.join(contentsDir, 'Resources');
@@ -218,13 +222,13 @@ function installMacAppBundle(rec, vars, opts) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-  <key>CFBundleDisplayName</key><string>喵宠 MeowPet</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>MeowPet</string>
   <key>CFBundleExecutable</key><string>MeowPet</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIdentifier</key><string>com.meowpet.desktop</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>喵宠</string>
+  <key>CFBundleName</key><string>MeowPet</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0.0</string>
   <key>CFBundleVersion</key><string>1</string>
@@ -247,17 +251,19 @@ fi
 if [ -x "\$BIN" ]; then
   exec "\$BIN" run
 fi
-osascript -e 'display alert "未找到喵宠原生引擎" message "请先重新运行安装脚本后再打开喵宠。"' >/dev/null 2>&1 || true
+osascript -e 'display alert "MeowPet 引擎未安装" message "请先重新运行安装脚本后再打开 MeowPet。"' >/dev/null 2>&1 || true
 exit 1
 `;
 
   rec.writeText(path.join(contentsDir, 'Info.plist'), plist);
   rec.writeText(path.join(macosDir, 'MeowPet'), launcher, { executable: true });
 
-  const logoPng = path.join(REPO_ROOT, 'adapters', 'antigravity', 'assets', 'logo.png');
+  const brandIcon = path.join(REPO_ROOT, 'assets', 'brand', 'app-icon.png');
+  const fallbackLogo = path.join(REPO_ROOT, 'adapters', 'antigravity', 'assets', 'logo.png');
+  const iconSrc = fs.existsSync(brandIcon) ? brandIcon : fallbackLogo;
   const icnsOut = path.join(resDir, 'AppIcon.icns');
   rec.actions.push({ op: 'build-mac-app-icon', target: icnsOut });
-  if (!opts.dryRun && fs.existsSync(logoPng)) {
+  if (!opts.dryRun && fs.existsSync(iconSrc)) {
     fs.mkdirSync(resDir, { recursive: true });
     const iconsetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meow-icon-')) + '.iconset';
     try {
@@ -267,9 +273,9 @@ exit 1
         [32, 'icon_32x32.png'], [64, 'icon_32x32@2x.png'],
         [128, 'icon_128x128.png'], [256, 'icon_128x128@2x.png'],
         [256, 'icon_256x256.png'], [512, 'icon_256x256@2x.png'],
-        [512, 'icon_512x512.png']
+        [512, 'icon_512x512.png'], [1024, 'icon_512x512@2x.png']
       ]) {
-        spawnSync('sips', ['-z', String(sz), String(sz), logoPng, '--out', path.join(iconsetDir, name)], { stdio: 'ignore' });
+        spawnSync('sips', ['-z', String(sz), String(sz), iconSrc, '--out', path.join(iconsetDir, name)], { stdio: 'ignore' });
       }
       spawnSync('iconutil', ['-c', 'icns', iconsetDir, '-o', icnsOut], { stdio: 'ignore' });
     } finally {

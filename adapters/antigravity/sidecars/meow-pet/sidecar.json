@@ -2,19 +2,19 @@
   "command": "node",
   "args": ["entry.mjs"],
   "restart_policy": "always",
-  "display_name": "喵宠 MeowPet",
-  "description": "一键启停与重启原生桌面猫宠、零耗电隐藏/唤醒、切换内置大黑与本地私猫、直达按需浏览器工坊",
+  "display_name": "MeowPet",
+  "description": "与桌面 MeowPet.app 共用唯一核心引擎：一键启停重启、头像快切猫咪、高频控场开关、高危命令确认与直达浏览器工坊",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false
   },
   "ui_config": {
-    "display_name": "喵宠 MeowPet",
+    "display_name": "MeowPet",
     "views": [
       {
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
-        "title": "喵宠 MeowPet"
+        "title": "MeowPet"
       }
     ]
   }
