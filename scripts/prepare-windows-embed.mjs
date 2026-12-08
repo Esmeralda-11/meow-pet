@@ -56,15 +56,15 @@ function main() {
   fs.mkdirSync(brandDst, { recursive: true });
   fs.copyFileSync(iconSrc, path.join(brandDst, 'app-icon.png'));
 
-  // 4. 生成 go-winres 配置（嵌入 PE 图标 + Per-Monitor DPI v2 清单 + 版本元数据）
+  // 4. 生成 go-winres 配置（嵌入多分辨率 PE 图标 + Per-Monitor DPI v2 清单 + 版本元数据）
   fs.rmSync(WINRES_DIR, { recursive: true, force: true });
   fs.mkdirSync(WINRES_DIR, { recursive: true });
-  fs.copyFileSync(iconSrc, path.join(WINRES_DIR, 'app-icon.png'));
+  fs.copyFileSync(iconSrc, path.join(WINRES_DIR, 'app-icon-src.png'));
 
   const winresCfg = {
     RT_GROUP_ICON: {
       APP: {
-        '0000': ['app-icon.png']
+        '0000': ['icon-256.png', 'icon-64.png', 'icon-48.png', 'icon-32.png', 'icon-16.png']
       }
     },
     RT_MANIFEST: {

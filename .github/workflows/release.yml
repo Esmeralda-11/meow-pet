@@ -77,9 +77,25 @@ jobs:
       - name: 准备内嵌大黑模板、工坊网页与抽象猫图标资源
         run: node scripts/prepare-windows-embed.mjs
 
-      - name: 生成 Windows PE 图标与高分屏 DPI 清单 (.syso)
-        shell: pwsh
+      - name: 生成多分辨率 Windows 图标 (256/64/48/32/16) 与 PE 清单 (.syso)
+        shell: powershell
         run: |
+          Add-Type -AssemblyName System.Drawing
+          $srcPath = Join-Path $PWD "windows-native\winres\app-icon-src.png"
+          $src = [System.Drawing.Image]::FromFile($srcPath)
+          foreach ($sz in @(256, 64, 48, 32, 16)) {
+            $bmp = New-Object System.Drawing.Bitmap($sz, $sz)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+            $g.DrawImage($src, 0, 0, $sz, $sz)
+            $outPath = Join-Path $PWD "windows-native\winres\icon-$sz.png"
+            $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose()
+            $bmp.Dispose()
+          }
+          $src.Dispose()
           go install github.com/tc-hib/go-winres@v0.3.3
           Push-Location windows-native
           go-winres make --in winres/winres.json --arch amd64
