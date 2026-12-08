@@ -89,6 +89,217 @@ func makeMessyLivingRoomPhoto(w, h int) *image.NRGBA {
 	return img
 }
 
+func TestReadWorkshopBytesNotHijackedByHomeWorkshop(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmpHome)
+	t.Setenv("MEOW_DEV_WORKSHOP", "")
+
+	// 在 ~/.meow-pet/workshop/ 写入旧版 1.0 劫持网页与旧脚本
+	legacyDir := filepath.Join(tmpHome, "workshop")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatalf("mkdir legacy workshop: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "index.html"), []byte("<html>LEGACY_1_0_HIJACK_404</html>"), 0o644); err != nil {
+		t.Fatalf("write legacy index: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "legacy-v1-only.js"), []byte("window.LEGACY=1;"), 0o644); err != nil {
+		t.Fatalf("write legacy script: %v", err)
+	}
+
+	ps := NewPackStore()
+	data, ok := ps.ReadWorkshopBytes("index.html")
+	if !ok || len(data) == 0 {
+		t.Fatal("expected ReadWorkshopBytes(index.html) to succeed from embedded or 2.0 repo workshop")
+	}
+	if strings.Contains(string(data), "LEGACY_1_0_HIJACK_404") {
+		t.Fatal("ReadWorkshopBytes was hijacked by ~/.meow-pet/workshop/index.html!")
+	}
+	if _, okLegacy := ps.ReadWorkshopBytes("legacy-v1-only.js"); okLegacy {
+		t.Fatal("ReadWorkshopBytes must never read files from ~/.meow-pet/workshop/")
+	}
+
+	// 验证显式开启 MEOW_DEV_WORKSHOP=1 时才读取 RepoRoot/workshop/，关闭时若存在内嵌资源则优先走内嵌资源
+	fakeRepo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(fakeRepo, "workshop"), 0o755); err != nil {
+		t.Fatalf("mkdir fakeRepo workshop: %v", err)
+	}
+	devHTML := "<!doctype html><title>MEOW_DEV_WORKSHOP_ACTIVE</title>"
+	if err := os.WriteFile(filepath.Join(fakeRepo, "workshop", "index.html"), []byte(devHTML), 0o644); err != nil {
+		t.Fatalf("write dev index: %v", err)
+	}
+	ps.RepoRoot = fakeRepo
+
+	if hasEmbeddedFile("workshop/index.html") {
+		defBytes, defOK := ps.ReadWorkshopBytes("index.html")
+		if !defOK || strings.Contains(string(defBytes), "MEOW_DEV_WORKSHOP_ACTIVE") {
+			t.Fatal("expected default ReadWorkshopBytes to prioritize embedded workshop over RepoRoot when MEOW_DEV_WORKSHOP!=1")
+		}
+	}
+
+	t.Setenv("MEOW_DEV_WORKSHOP", "1")
+	devBytes, devOK := ps.ReadWorkshopBytes("index.html")
+	if !devOK || string(devBytes) != devHTML {
+		t.Fatalf("expected MEOW_DEV_WORKSHOP=1 to read RepoRoot/workshop/index.html, got ok=%v body=%q", devOK, string(devBytes))
+	}
+}
+
+func TestSliceBatch2x2GreenEyesWhiteCatAntiEarClipAndMessy(t *testing.T) {
+	// 构造 400×440 荧光绿幕 2×2 四格图：纯白猫 + 鲜绿猫眼（封闭于猫头内），且左上格白猫故意向右画偏越过 50% 中线 (x=200)
+	const w, h = 400, 440
+	sheet := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			sheet.SetNRGBA(x, y, color.NRGBA{0, 255, 0, 255})
+		}
+	}
+	whiteFur := color.NRGBA{246, 246, 250, 255}
+	// 左上格猫故意偏右：cx=164, rx=46 → 右缘到达 x=210 (> 50% 中线 200)，若按 50% 死切会切掉右耳与右脸！
+	// 右侧两只猫位于 cx=306, rx=46 → 左缘 x=260，真实最小投影谷底在 [211..259]（均在 32%..68% 区间内）
+	drawTestCatWithGreenEyes(sheet, 164, 126, 46, 56, whiteFur)
+	drawTestCatWithGreenEyes(sheet, 306, 126, 46, 56, whiteFur)
+	drawTestCatWithGreenEyes(sheet, 110, 344, 46, 56, whiteFur)
+	drawTestCatWithGreenEyes(sheet, 306, 344, 46, 56, whiteFur)
+
+	cells, hadAlpha, stripped, messy, domHex := SliceBatch2x2(sheet)
+	if hadAlpha || !stripped || messy {
+		t.Fatalf("unexpected SliceBatch2x2 flags: hadAlpha=%v stripped=%v messy=%v", hadAlpha, stripped, messy)
+	}
+	if len(domHex) != 7 || !strings.HasPrefix(domHex, "#") {
+		t.Fatalf("invalid dominantHex: %q", domHex)
+	}
+
+	var widths [4]int
+	for i, cell := range cells {
+		if cell == nil || cell.Bounds().Dx() != StandardCellW || cell.Bounds().Dy() != StandardCellH {
+			t.Fatalf("cell %d expected %dx%d, got %v", i, StandardCellW, StandardCellH, cell.Bounds())
+		}
+		if cell.NRGBAAt(0, 0).A != 0 || cell.NRGBAAt(StandardCellW-1, 0).A != 0 {
+			t.Fatalf("cell %d background corners must be transparent", i)
+		}
+		bb, ok := findOpaqueBoundsInRect(cell, cell.Bounds(), 20)
+		if !ok {
+			t.Fatalf("cell %d should contain opaque cat pixels", i)
+		}
+		widths[i] = bb.Dx()
+		// 验证全部脚底基线对齐到 FootBaselineY (200)
+		if math.Abs(float64(bb.Max.Y-FootBaselineY)) > 1.0 {
+			t.Fatalf("cell %d expected foot baseline aligned at %d, got %d", i, FootBaselineY, bb.Max.Y)
+		}
+		// 验证每只白猫内部的绿眼睛均未穿洞
+		greenEyes := 0
+		for y := bb.Min.Y; y < bb.Max.Y; y++ {
+			for x := bb.Min.X; x < bb.Max.X; x++ {
+				c := cell.NRGBAAt(x, y)
+				if c.A == 255 && c.G > 200 && c.R < 50 && c.B < 50 {
+					greenEyes++
+				}
+			}
+		}
+		if greenEyes < 40 {
+			t.Fatalf("cell %d expected enclosed green eyes to remain intact without holes, got %d pixels", i, greenEyes)
+		}
+	}
+	// 防切耳校验：偏右的左上猫 (cell 0) 与正常的右上猫 (cell 1) 紧裁宽度必须完全一致（未被 50% 中线切残）
+	if math.Abs(float64(widths[0]-widths[1])) > 2.0 {
+		t.Fatalf("expected off-center top-left cat not to be ear-clipped: cell0 width=%d vs cell1 width=%d", widths[0], widths[1])
+	}
+
+	// 杂乱实拍生活照必须返回 messy=true
+	_, _, _, messyPhoto, _ := SliceBatch2x2(makeMessyLivingRoomPhoto(360, 360))
+	if !messyPhoto {
+		t.Fatal("expected SliceBatch2x2 to flag messy real photo with messy=true")
+	}
+}
+
+func TestTransformSingleCellScaleFlipOffsetAndTrayMenu(t *testing.T) {
+	// 构造带左侧橙色胎记的不对称猫咪帧（192×208）
+	src := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+	drawTestCatWithGreenEyes(src, 96, 136, 42, 54, color.NRGBA{240, 240, 245, 255})
+	mark := color.NRGBA{240, 110, 35, 255}
+	for y := 126; y <= 146; y++ {
+		for x := 60; x <= 76; x++ {
+			src.SetNRGBA(x, y, mark)
+		}
+	}
+
+	// 1. 水平翻转 flipX=true：左侧橙色胎记应翻转到右半侧 (x > 96)
+	flipped, messy, err := TransformSingleCell(src, 0, 0, 1.0, true, false)
+	if err != nil || messy {
+		t.Fatalf("TransformSingleCell flip failed: messy=%v err=%v", messy, err)
+	}
+	leftOrange, rightOrange := 0, 0
+	for y := 0; y < StandardCellH; y++ {
+		for x := 0; x < StandardCellW; x++ {
+			c := flipped.NRGBAAt(x, y)
+			if c.A > 200 && c.R > 200 && c.G < 140 && c.B < 60 {
+				if x < StandardCellW/2 {
+					leftOrange++
+				} else {
+					rightOrange++
+				}
+			}
+		}
+	}
+	if rightOrange <= leftOrange || rightOrange < 80 {
+		t.Fatalf("expected orange fur patch to flip to right half: left=%d right=%d", leftOrange, rightOrange)
+	}
+
+	// 2. 缩放与偏移 + 边界夹紧验证（scale=1.25, dx=20, dy=-12）
+	baseOut, _, _ := TransformSingleCell(src, 0, 0, 1.0, false, false)
+	baseBB, _ := findOpaqueBoundsInRect(baseOut, baseOut.Bounds(), 20)
+	shifted, _, err := TransformSingleCell(src, 20, -12, 1.25, false, false)
+	if err != nil {
+		t.Fatalf("TransformSingleCell scale/offset failed: %v", err)
+	}
+	shiftBB, ok := findOpaqueBoundsInRect(shifted, shifted.Bounds(), 20)
+	if !ok {
+		t.Fatal("expected non-empty shifted cell")
+	}
+	if shiftBB.Dy() <= int(float64(baseBB.Dy())*1.15) {
+		t.Fatalf("expected scaled height > base height: base=%d scaled=%d", baseBB.Dy(), shiftBB.Dy())
+	}
+	baseCX := float64(baseBB.Min.X+baseBB.Max.X) * 0.5
+	shiftCX := float64(shiftBB.Min.X+shiftBB.Max.X) * 0.5
+	if math.Abs((shiftCX-baseCX)-20.0) > 2.5 {
+		t.Fatalf("expected horizontal center shift ~ +20px, got %.1f -> %.1f", baseCX, shiftCX)
+	}
+	if math.Abs(float64(shiftBB.Max.Y-(FootBaselineY-12))) > 1.5 {
+		t.Fatalf("expected foot anchor shifted by dy=-12 to %d, got %d", FootBaselineY-12, shiftBB.Max.Y)
+	}
+
+	// 3. stripBg=true 时杂乱生活照返回 messy=true
+	_, messyFlag, err := TransformSingleCell(makeMessyLivingRoomPhoto(220, 220), 0, 0, 1.0, false, true)
+	if err != nil || !messyFlag {
+		t.Fatalf("expected messy=true when stripBg=true on messy photo: messy=%v err=%v", messyFlag, err)
+	}
+
+	// 4. 验证双端统一的 11 项精炼状态栏/右键嵌套菜单结构
+	snap := AppStateSnapshot{
+		Settings: DefaultSettings(),
+		Packs: []PetPack{
+			{ID: "my-cats", Name: "我的猫咪", SlotLabel: "我的猫咪", Variants: []PetVariant{{ID: "xueqiu", Name: "雪球"}}},
+			{ID: "dahei", Name: "大黑", SlotLabel: "大黑", Variants: []PetVariant{{ID: "dahei", Name: "大黑"}}},
+		},
+		ActiveToy: ToyState{Kind: "laser"},
+	}
+	items := BuildTrayMenuItems(snap)
+	if len(items) != 11 {
+		t.Fatalf("expected 11 refined menu items, got %d: %+v", len(items), items)
+	}
+	if items[0].Title != "喵宠 · 大黑" || !items[0].Disabled {
+		t.Fatalf("unexpected header item: %+v", items[0])
+	}
+	if items[1].Title != "切换猫咪" || len(items[1].Submenu) == 0 {
+		t.Fatalf("expected nested cat submenu on item 2, got %+v", items[1])
+	}
+	if items[2].Title != "打开猫咪工坊…" || items[3].Title != "激光红点逗猫" || !items[3].Checked || !items[4].Sep {
+		t.Fatalf("unexpected items 3..5: %+v", items[2:5])
+	}
+	if items[5].Title != "自由走动" || items[6].Title != "跳上窗口顶边" || items[7].Title != "隐藏桌面猫咪" || items[8].Title != "回到桌角" || !items[9].Sep || items[10].Title != "退出 MeowPet" {
+		t.Fatalf("unexpected items 6..11: %+v", items[5:])
+	}
+}
+
 func TestBgStripAlphaGreenWhiteAndMessyPhoto(t *testing.T) {
 	// 1. 自带 Alpha 透明像素立绘直接放行（hadAlpha=true, stripped=false, messy=false）
 	alphaCat := image.NewNRGBA(image.Rect(0, 0, 180, 200))
@@ -118,7 +329,6 @@ func TestBgStripAlphaGreenWhiteAndMessyPhoto(t *testing.T) {
 	if IsMessyRealPhoto(greenScreen) {
 		t.Fatal("green screen must not be flagged as messy photo")
 	}
-	// 直接在裁剪前验证：绿眼像素原本位于 (100-16, 124-16) = (84, 108)，裁剪后猫脸内部无任何透明空洞
 	outGreen, hadAlpha, stripped, _, messy := StripSolidBackground(greenScreen)
 	if hadAlpha || !stripped || messy {
 		t.Fatalf("unexpected green strip flags: hadAlpha=%v stripped=%v messy=%v", hadAlpha, stripped, messy)
@@ -126,7 +336,6 @@ func TestBgStripAlphaGreenWhiteAndMessyPhoto(t *testing.T) {
 	if outGreen.NRGBAAt(0, 0).A != 0 || outGreen.NRGBAAt(outGreen.Bounds().Dx()-1, 0).A != 0 {
 		t.Fatal("expected green screen outer corners to be 100% transparent")
 	}
-	// 验证绿眼像素依然保持 255 不透明与高绿通道（绝未穿洞）
 	greenEyePixels := 0
 	for y := 0; y < outGreen.Bounds().Dy(); y++ {
 		for x := 0; x < outGreen.Bounds().Dx(); x++ {
@@ -304,12 +513,11 @@ func TestSingleImagePhysicsPerchToyAndDirtyPowerSaver(t *testing.T) {
 	bar := ActiveWindowTopBar{Valid: true, Left: 300, Right: 1100, TopY: 420}
 	actor.SetActiveWindowTopBar(bar, true)
 	actor.PointerDown(720, 800, now+1.0)
-	actor.PointerMove(700, 315, now+1.05) // 拖拽拎起，阻尼弹簧产生摇摆倾角
+	actor.PointerMove(700, 315, now+1.05)
 	actor.Step(0.04, now+1.09, "free", "daily")
 	if actor.State != StateHeld {
 		t.Fatalf("expected StateHeld during drag, got %v", actor.State)
 	}
-	// 松手靠近顶边 (TopY=420)
 	_, dispH := actor.DisplaySize()
 	releaseHoldY := 420.0 - dispH*(1.0-holdAnchorTopRatio) + 6.0
 	actor.HoldX, actor.HoldY = 700, releaseHoldY
@@ -336,6 +544,183 @@ func TestSingleImagePhysicsPerchToyAndDirtyPowerSaver(t *testing.T) {
 	}
 	if FrameIntervalMsForFps(24, true) != 42 || FrameIntervalMsForFps(60, true) != 16 {
 		t.Fatal("unexpected frame interval mapping for PowerSaverFps")
+	}
+}
+
+func TestWorkshopBatchSliceRefineCommitAndCatPosesHTTP(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+
+	ctrl := NewAppController(17998, true)
+	defer ctrl.QuitApplication()
+	ts := httptest.NewServer(ctrl.bridge)
+	defer ts.Close()
+
+	doJSON := func(method, path string, payload any) (int, map[string]any) {
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, ts.URL+path, body)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return resp.StatusCode, out
+	}
+
+	// 1. batch-slice：杂乱生活照返回 422 messy_photo
+	messyB64 := encodeTestNRGBADataURL(t, makeMessyLivingRoomPhoto(260, 260))
+	c422, r422 := doJSON(http.MethodPost, "/api/workshop/batch-slice", map[string]any{
+		"imageBase64": messyB64,
+		"batchIndex":  1,
+	})
+	if c422 != 422 || r422["code"] != "messy_photo" {
+		t.Fatalf("expected 422 messy_photo from batch-slice, got %d %+v", c422, r422)
+	}
+
+	// 构造纯白底 2×2 批次图
+	batchImg := image.NewNRGBA(image.Rect(0, 0, 400, 440))
+	for y := 0; y < 440; y++ {
+		for x := 0; x < 400; x++ {
+			batchImg.SetNRGBA(x, y, color.NRGBA{255, 255, 255, 255})
+		}
+	}
+	drawTestCatWithGreenEyes(batchImg, 100, 124, 44, 54, color.NRGBA{236, 152, 74, 255})
+	drawTestCatWithGreenEyes(batchImg, 300, 124, 44, 54, color.NRGBA{236, 152, 74, 255})
+	drawTestCatWithGreenEyes(batchImg, 100, 344, 44, 54, color.NRGBA{236, 152, 74, 255})
+	drawTestCatWithGreenEyes(batchImg, 300, 344, 44, 54, color.NRGBA{236, 152, 74, 255})
+	batchB64 := encodeTestNRGBADataURL(t, batchImg)
+
+	cSlice, rSlice := doJSON(http.MethodPost, "/api/workshop/batch-slice", map[string]any{
+		"imageBase64": batchB64,
+		"batchIndex":  1,
+	})
+	if cSlice != 200 || rSlice["ok"] != true || rSlice["bgStripped"] != true {
+		t.Fatalf("batch-slice failed: %d %+v", cSlice, rSlice)
+	}
+	rawCells, _ := rSlice["cells"].([]any)
+	if len(rawCells) != 4 {
+		t.Fatalf("expected 4 sliced cells, got %d", len(rawCells))
+	}
+	batch1Frames := make(map[string]string, 4)
+	for i, item := range rawCells {
+		m, _ := item.(map[string]any)
+		key, _ := m["key"].(string)
+		prev, _ := m["previewBase64"].(string)
+		if !strings.HasPrefix(prev, "data:image/png;base64,") {
+			t.Fatalf("cell %d (%s) missing data:image/png;base64, prefix", i, key)
+		}
+		im, err := decodeNRGBAFromBase64(prev)
+		if err != nil || im.Bounds().Dx() != 192 || im.Bounds().Dy() != 208 {
+			t.Fatalf("cell %d (%s) expected valid 192x208 PNG: err=%v", i, key, err)
+		}
+		batch1Frames[key] = prev
+	}
+
+	// 2. refine-cell：单格缩放 + 翻转 + 偏移
+	cRef, rRef := doJSON(http.MethodPost, "/api/workshop/refine-cell", map[string]any{
+		"imageBase64": batch1Frames["walk_left"],
+		"dx":          8,
+		"dy":          -4,
+		"scale":       1.12,
+		"flipX":       true,
+		"stripBg":     false,
+	})
+	if cRef != 200 || rRef["ok"] != true {
+		t.Fatalf("refine-cell failed: %d %+v", cRef, rRef)
+	}
+	refinedPrev, _ := rRef["previewBase64"].(string)
+	if !strings.HasPrefix(refinedPrev, "data:image/png;base64,") {
+		t.Fatalf("expected data:image/png;base64, prefix from refine-cell, got %q", refinedPrev)
+	}
+	batch1Frames["walk_left"] = refinedPrev
+
+	// 3. commit-batches：仅提交第 1 批（4 格）直接上桌，验证合成 1536×2288 codex-v2-8x11 全 11 行无空行
+	cCom4, rCom4 := doJSON(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
+		"name":     "奶酪团",
+		"packId":   "my-cats",
+		"packName": "我的猫咪",
+		"color":    "#ec984a",
+		"activate": true,
+		"frames":   batch1Frames,
+	})
+	if cCom4 != 200 || rCom4["ok"] != true || rCom4["layout"] != "codex-v2-8x11" {
+		t.Fatalf("commit-batches (4 frames) failed: %d %+v", cCom4, rCom4)
+	}
+	catPackID, _ := rCom4["packId"].(string)
+	catVarID, _ := rCom4["variantId"].(string)
+	_, createdVar, sheetRaw := ctrl.Store().ResolveVariant(catPackID, catVarID)
+	sheetDec, _, err := image.Decode(bytes.NewReader(sheetRaw))
+	if err != nil || sheetDec.Bounds().Dx() != 1536 || sheetDec.Bounds().Dy() != 2288 {
+		t.Fatalf("expected 1536x2288 codex-v2-8x11 sheet, got err=%v bounds=%v", err, sheetDec.Bounds())
+	}
+	atlas4 := NewSpriteAtlas(createdVar, sheetRaw)
+	if !atlas4.HasHoldCell || !atlas4.HasHoldSwayLeft || !atlas4.HasHoldSwayRight || !atlas4.HasGazeRows {
+		t.Fatalf("expected 4-frame commit to synthesize hold & gaze rows cleanly: %+v", atlas4)
+	}
+
+	// 4. commit-batches：补齐全部 12 格原地更新同一只猫，不产生重复角色
+	full12Frames := make(map[string]string, 12)
+	for _, spec := range AllBatchPoseSpecs {
+		full12Frames[spec.Key] = batch1Frames["idle_open"]
+	}
+	full12Frames["walk_left"] = refinedPrev
+	cCom12, rCom12 := doJSON(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
+		"name":      "奶酪团完全体",
+		"packId":    catPackID,
+		"variantId": catVarID,
+		"activate":  true,
+		"frames":    full12Frames,
+	})
+	if cCom12 != 200 || rCom12["ok"] != true || rCom12["variantId"] != catVarID {
+		t.Fatalf("commit-batches (12 frames in-place) failed: %d %+v", cCom12, rCom12)
+	}
+	poseBackupPath := filepath.Join(ctrl.Store().PacksDir, catPackID, "poses", catVarID, "hold.png")
+	if _, err := os.Stat(poseBackupPath); err != nil {
+		t.Fatalf("expected lossless pose backup at %s: %v", poseBackupPath, err)
+	}
+
+	// 5. GET /api/workshop/cat-poses：验证大黑与新建 12 格猫均可完整提取 12 槽位
+	for _, tc := range []struct {
+		pid, vid, wantName string
+	}{
+		{"dahei", "dahei", "大黑"},
+		{catPackID, catVarID, "奶酪团完全体"},
+	} {
+		cPoses, rPoses := doJSON(http.MethodGet, "/api/workshop/cat-poses?packId="+tc.pid+"&variantId="+tc.vid, nil)
+		if cPoses != 200 || rPoses["ok"] != true || rPoses["name"] != tc.wantName {
+			t.Fatalf("cat-poses(%s/%s) failed: %d %+v", tc.pid, tc.vid, cPoses, rPoses)
+		}
+		framesMap, _ := rPoses["frames"].(map[string]any)
+		if len(framesMap) != 12 {
+			t.Fatalf("cat-poses(%s/%s) expected 12 frames, got %d", tc.pid, tc.vid, len(framesMap))
+		}
+		for _, spec := range AllBatchPoseSpecs {
+			val, _ := framesMap[spec.Key].(string)
+			if !strings.HasPrefix(val, "data:image/png;base64,") {
+				t.Fatalf("cat-poses(%s/%s) frame %s missing data URL prefix", tc.pid, tc.vid, spec.Key)
+			}
+			im, err := decodeNRGBAFromBase64(val)
+			if err != nil || im.Bounds().Dx() != 192 || im.Bounds().Dy() != 208 {
+				t.Fatalf("cat-poses(%s/%s) frame %s invalid 192x208 PNG: %v", tc.pid, tc.vid, spec.Key, err)
+			}
+			if countCellOpaquePixels(im) < 6 {
+				t.Fatalf("cat-poses(%s/%s) frame %s should not be blank", tc.pid, tc.vid, spec.Key)
+			}
+		}
 	}
 }
 
@@ -410,6 +795,13 @@ func TestWorkshopAndBridgeHTTPAPI(t *testing.T) {
 	if codeImp != 200 || resImp["ok"] != true {
 		t.Fatalf("unexpected import-cat response: %d %+v", codeImp, resImp)
 	}
+	singlePackID, _ := resImp["packId"].(string)
+	singleVarID, _ := resImp["variantId"].(string)
+	codeSinglePoses, resSinglePoses := doJSON(http.MethodGet, "/api/workshop/cat-poses?packId="+singlePackID+"&variantId="+singleVarID, nil)
+	if codeSinglePoses != 200 || resSinglePoses["ok"] != true {
+		t.Fatalf("expected cat-poses to work on single-image cat too: %d %+v", codeSinglePoses, resSinglePoses)
+	}
+
 	_, stateSnap := doJSON(http.MethodGet, "/api/state", nil)
 	settingsMap, _ := stateSnap["settings"].(map[string]any)
 	if settingsMap["packId"] == "dahei" {

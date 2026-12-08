@@ -130,6 +130,7 @@ static MeowAppControllerObjC *gMeowHost = nil;
 @implementation MeowAppControllerObjC
 
 - (void)setupWithIconData:(NSData *)iconData {
+    (void)iconData;
     NSWindowStyleMask mask = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
     _panel = [[MeowOverlayPanel alloc] initWithContentRect:NSMakeRect(100, 100, 256, 256)
                                                  styleMask:mask
@@ -152,21 +153,17 @@ static MeowAppControllerObjC *gMeowHost = nil;
 
     _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
     if (_statusItem.button) {
-        NSImage *img = (iconData && iconData.length > 0) ? [[NSImage alloc] initWithData:iconData] : nil;
-        if (img) {
-            img.size = NSMakeSize(18, 18);
-            _statusItem.button.image = img;
-        } else {
-            _statusItem.button.title = @"🐱";
-        }
+        _statusItem.button.imagePosition = NSImageOnly;
+        _statusItem.button.imageScaling = NSImageScaleProportionallyDown;
+        _statusItem.button.toolTip = @"喵宠 MeowPet";
         _statusItem.button.target = self;
         _statusItem.button.action = @selector(onStatusBarClicked:);
-        [_statusItem.button sendActionOn:(NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp)];
+        [_statusItem.button sendActionOn:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseUp)];
     }
 
     __weak typeof(self) weakSelf = self;
     _globalMoveMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
-                                                                handler:^(NSEvent *ev) { [weakSelf updateDynamicClickThrough]; }];
+                                                                handler:^(NSEvent *ev) { (void)ev; [weakSelf updateDynamicClickThrough]; }];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(onScreenChanged:)
                                                  name:NSApplicationDidChangeScreenParametersNotification
@@ -175,8 +172,54 @@ static MeowAppControllerObjC *gMeowHost = nil;
     goDarwinOnReady();
 }
 
-- (void)onScreenChanged:(NSNotification *)note { goDarwinOnSync(); }
-- (void)onStatusBarClicked:(id)sender          { goDarwinPointerEvent(4, 0, 0); }
+- (void)onScreenChanged:(NSNotification *)note { (void)note; goDarwinOnSync(); }
+- (void)onStatusBarClicked:(id)sender          { (void)sender; goDarwinPointerEvent(5, 0, 0); }
+
+- (void)applyTrayIconData:(NSData *)rgbaData width:(int)w height:(int)h tooltip:(NSString *)tip hidden:(BOOL)hidden {
+    if (!_statusItem) return;
+    _statusItem.visible = !hidden;
+    if (!_statusItem.button) return;
+    if (tip && tip.length > 0) {
+        _statusItem.button.toolTip = tip;
+    }
+    if (rgbaData && w > 0 && h > 0 && (int)rgbaData.length >= w * h * 4) {
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                        pixelsWide:w
+                                                                        pixelsHigh:h
+                                                                     bitsPerSample:8
+                                                                   samplesPerPixel:4
+                                                                          hasAlpha:YES
+                                                                          isPlanar:NO
+                                                                    colorSpaceName:NSCalibratedRGBColorSpace
+                                                                      bitmapFormat:0
+                                                                       bytesPerRow:(w * 4)
+                                                                      bitsPerPixel:32];
+        unsigned char *dst = [rep bitmapData];
+        const uint8_t *src = (const uint8_t *)rgbaData.bytes;
+        if (dst && src) {
+            int count = w * h;
+            for (int i = 0; i < count; i++) {
+                uint32_t r = src[i * 4 + 0];
+                uint32_t g = src[i * 4 + 1];
+                uint32_t b = src[i * 4 + 2];
+                uint32_t a = src[i * 4 + 3];
+                dst[i * 4 + 0] = (unsigned char)((r * a + 127) / 255);
+                dst[i * 4 + 1] = (unsigned char)((g * a + 127) / 255);
+                dst[i * 4 + 2] = (unsigned char)((b * a + 127) / 255);
+                dst[i * 4 + 3] = (unsigned char)a;
+            }
+            NSSize ptSize = NSMakeSize(22.0, 22.0);
+            rep.size = ptSize;
+            NSImage *img = [[NSImage alloc] initWithSize:ptSize];
+            [img addRepresentation:rep];
+            [img setTemplate:NO];
+            _statusItem.button.title = @"";
+            _statusItem.button.image = img;
+            _statusItem.button.imagePosition = NSImageOnly;
+            _statusItem.button.imageScaling = NSImageScaleProportionallyDown;
+        }
+    }
+}
 
 - (void)updateDynamicClickThrough {
     if (!_panel || !_panel.isVisible) return;
@@ -213,7 +256,7 @@ static MeowAppControllerObjC *gMeowHost = nil;
 
 - (void)onMenuItemClicked:(NSMenuItem *)item {
     NSString *act = item.representedObject;
-    if (!act) return;
+    if (!act || act.length == 0) return;
     const char *utf8 = [act UTF8String];
     if (utf8) {
         char *dup = strdup(utf8);
@@ -222,28 +265,57 @@ static MeowAppControllerObjC *gMeowHost = nil;
     }
 }
 
-- (void)showMenuFromJSON:(NSString *)jsonStr {
-    NSData *data = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data) return;
-    NSArray *arr = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![arr isKindOfClass:[NSArray class]]) return;
-
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"MeowPet"];
+- (NSMenu *)buildMenuFromArray:(NSArray *)arr title:(NSString *)menuTitle {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:(menuTitle ?: @"MeowPet")];
+    menu.autoenablesItems = NO;
     for (NSDictionary *d in arr) {
         if (![d isKindOfClass:[NSDictionary class]]) continue;
         if ([d[@"sep"] boolValue]) {
             [menu addItem:[NSMenuItem separatorItem]];
             continue;
         }
-        NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:(d[@"title"] ?: @"")
-                                                    action:@selector(onMenuItemClicked:)
-                                             keyEquivalent:@""];
-        mi.target = self;
-        mi.representedObject = d[@"action"] ?: @"";
-        if ([d[@"checked"] boolValue]) mi.state = NSControlStateValueOn;
+        NSString *itemTitle = [d[@"title"] isKindOfClass:[NSString class]] ? d[@"title"] : @"";
+        NSArray *subArr = [d[@"submenu"] isKindOfClass:[NSArray class]] ? d[@"submenu"] : nil;
+        BOOL disabled = [d[@"disabled"] boolValue];
+        NSString *actionStr = [d[@"action"] isKindOfClass:[NSString class]] ? d[@"action"] : @"";
+
+        SEL sel = (!disabled && subArr == nil && actionStr.length > 0) ? @selector(onMenuItemClicked:) : NULL;
+        NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:itemTitle action:sel keyEquivalent:@""];
+        if (sel != NULL) {
+            mi.target = self;
+            mi.representedObject = actionStr;
+        }
+        mi.enabled = !disabled;
+        if ([d[@"checked"] boolValue]) {
+            mi.state = NSControlStateValueOn;
+        }
+        if (subArr != nil) {
+            mi.submenu = [self buildMenuFromArray:subArr title:itemTitle];
+        }
         [menu addItem:mi];
     }
-    [menu popUpMenuPositioningItem:nil atLocation:[NSEvent mouseLocation] inView:nil];
+    return menu;
+}
+
+- (void)showMenuFromJSON:(NSString *)jsonStr {
+    [self showMenuFromJSON:jsonStr fromStatusItem:NO];
+}
+
+- (void)showMenuFromJSON:(NSString *)jsonStr fromStatusItem:(BOOL)fromStatusItem {
+    NSData *data = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data) return;
+    NSArray *arr = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![arr isKindOfClass:[NSArray class]]) return;
+
+    NSMenu *menu = [self buildMenuFromArray:arr title:@"MeowPet"];
+    if (fromStatusItem && _statusItem != nil && _statusItem.visible) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [_statusItem popUpStatusItemMenu:menu];
+#pragma clang diagnostic pop
+    } else {
+        [menu popUpMenuPositioningItem:nil atLocation:[NSEvent mouseLocation] inView:nil];
+    }
 }
 
 - (CGFloat)placePill:(NSTextField *)tf text:(NSString *)txt headX:(CGFloat)hx curBottom:(CGFloat)curBottom minW:(CGFloat)minW maxW:(CGFloat)maxW h:(CGFloat)ph {
@@ -333,6 +405,21 @@ void meowDarwinStop(void) {
 
 void meowDarwinRequestSync(void)     { dispatch_async(dispatch_get_main_queue(), ^{ goDarwinOnSync(); }); }
 void meowDarwinRequestResetPos(void) { dispatch_async(dispatch_get_main_queue(), ^{ goDarwinOnResetPos(); }); }
+
+void meowDarwinSetTrayIcon(const void *rgbaPixels, int width, int height, const char *tooltip, int trayHidden) {
+    NSData *data = (rgbaPixels != NULL && width > 0 && height > 0)
+        ? [NSData dataWithBytes:rgbaPixels length:(NSUInteger)(width * height * 4)]
+        : nil;
+    NSString *tip = tooltip ? [NSString stringWithUTF8String:tooltip] : @"喵宠 MeowPet";
+    BOOL hid = (trayHidden != 0);
+    if ([NSThread isMainThread]) {
+        if (gMeowHost) [gMeowHost applyTrayIconData:data width:width height:height tooltip:tip hidden:hid];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gMeowHost) [gMeowHost applyTrayIconData:data width:width height:height tooltip:tip hidden:hid];
+        });
+    }
+}
 
 void meowDarwinSetTimerMs(int intervalMs) {
     if ([NSThread isMainThread]) [gMeowHost setTimerIntervalMs:intervalMs];
@@ -432,12 +519,13 @@ int meowDarwinGetActiveWindowTopBar(double *l, double *r, double *topY) {
     return found;
 }
 
-void meowDarwinShowContextMenu(const char *menuJSON) {
+void meowDarwinShowContextMenu(const char *menuJSON, int fromStatusItem) {
     if (!gMeowHost || !menuJSON) return;
     NSString *s = [NSString stringWithUTF8String:menuJSON];
     if (!s) return;
-    if ([NSThread isMainThread]) [gMeowHost showMenuFromJSON:s];
-    else dispatch_async(dispatch_get_main_queue(), ^{ [gMeowHost showMenuFromJSON:s]; });
+    BOOL fromTray = (fromStatusItem != 0);
+    if ([NSThread isMainThread]) [gMeowHost showMenuFromJSON:s fromStatusItem:fromTray];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [gMeowHost showMenuFromJSON:s fromStatusItem:fromTray]; });
 }
 
 void meowDarwinOpenURL(const char *urlStr) {

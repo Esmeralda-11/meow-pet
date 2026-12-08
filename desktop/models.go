@@ -8,6 +8,10 @@ const (
 	DefaultPort      = 17920
 	TemplatePackID   = "dahei"
 	MaxJSONBodyBytes = 160 * 1024 * 1024
+
+	StandardCellW = 192
+	StandardCellH = 208
+	FootBaselineY = 200
 )
 
 type PetSettings struct {
@@ -55,7 +59,9 @@ func DefaultSettings() PetSettings {
 func (s *PetSettings) Sanitize() {
 	s.MainScale = clampFloat(s.MainScale, 0.35, 1.40)
 	s.SubagentScale = clampFloat(s.SubagentScale, 0.30, 1.35)
-	if s.Roam != "free" && s.Roam != "off" { s.Roam = "free" }
+	if s.Roam != "free" && s.Roam != "off" {
+		s.Roam = "free"
+	}
 	switch s.Temperament {
 	case "quiet", "daily", "lively":
 	default:
@@ -66,11 +72,25 @@ func (s *PetSettings) Sanitize() {
 	default:
 		s.ClientFilter = "auto"
 	}
-	if s.PowerSaverFps != 24 && s.PowerSaverFps != 60 { s.PowerSaverFps = 24 }
-	if s.HydrationMinutes != 0 && s.HydrationMinutes != 60 && s.HydrationMinutes != 90 { s.HydrationMinutes = 0 }
-	if s.BedtimeHour < -1 || s.BedtimeHour > 23 { s.BedtimeHour = -1 }
-	if trimStr(s.PackID) == "" { s.PackID = "dahei" } else { s.PackID = trimStr(s.PackID) }
-	if trimStr(s.VariantID) == "" { s.VariantID = "dahei" } else { s.VariantID = trimStr(s.VariantID) }
+	if s.PowerSaverFps != 24 && s.PowerSaverFps != 60 {
+		s.PowerSaverFps = 24
+	}
+	if s.HydrationMinutes != 0 && s.HydrationMinutes != 60 && s.HydrationMinutes != 90 {
+		s.HydrationMinutes = 0
+	}
+	if s.BedtimeHour < -1 || s.BedtimeHour > 23 {
+		s.BedtimeHour = -1
+	}
+	if trimStr(s.PackID) == "" {
+		s.PackID = "dahei"
+	} else {
+		s.PackID = trimStr(s.PackID)
+	}
+	if trimStr(s.VariantID) == "" {
+		s.VariantID = "dahei"
+	} else {
+		s.VariantID = trimStr(s.VariantID)
+	}
 }
 
 type PetSettingsPatch struct {
@@ -104,32 +124,84 @@ type PetSettingsPatch struct {
 }
 
 func (p PetSettingsPatch) Apply(t *PetSettings) {
-	if p.PackID != nil { t.PackID = *p.PackID }
-	if p.VariantID != nil { t.VariantID = *p.VariantID }
-	if p.PetHidden != nil { t.PetHidden = *p.PetHidden }
-	if p.TrayHidden != nil { t.TrayHidden = *p.TrayHidden }
-	if p.Roam != nil { t.Roam = *p.Roam }
-	if p.Temperament != nil { t.Temperament = *p.Temperament }
-	if p.MainScale != nil { t.MainScale = *p.MainScale }
-	if p.SubagentScale != nil { t.SubagentScale = *p.SubagentScale }
-	if p.ShowTelemetryBar != nil { t.ShowTelemetryBar = *p.ShowTelemetryBar }
-	if p.ShowSpeechBubble != nil { t.ShowSpeechBubble = *p.ShowSpeechBubble }
-	if p.ShowStatusPill != nil { t.ShowStatusPill = *p.ShowStatusPill }
-	if p.ShowSubagentHud != nil { t.ShowSubagentHud = *p.ShowSubagentHud }
-	if p.ShowSubagentName != nil { t.ShowSubagentName = *p.ShowSubagentName }
-	if p.ShowSubagentProgress != nil { t.ShowSubagentProgress = *p.ShowSubagentProgress }
-	if p.ShowSubagentBar != nil { t.ShowSubagentBar = *p.ShowSubagentBar }
-	if p.SoundOn != nil { t.SoundOn = *p.SoundOn }
-	if p.SafetyGateEnabled != nil { t.SafetyGateEnabled = *p.SafetyGateEnabled }
-	if p.InterceptRiskyOnly != nil { t.InterceptRiskyOnly = *p.InterceptRiskyOnly }
-	if p.InterceptAllCommands != nil { t.InterceptAllCommands = *p.InterceptAllCommands }
-	if p.ClickThroughLocked != nil { t.ClickThroughLocked = *p.ClickThroughLocked }
-	if p.ClientFilter != nil { t.ClientFilter = *p.ClientFilter }
-	if p.PerchOnWindows != nil { t.PerchOnWindows = *p.PerchOnWindows }
-	if p.PowerSaverFps != nil { t.PowerSaverFps = *p.PowerSaverFps }
-	if p.HydrationMinutes != nil { t.HydrationMinutes = *p.HydrationMinutes }
-	if p.BedtimeHour != nil { t.BedtimeHour = *p.BedtimeHour }
-	if p.GeekCompanionEnabled != nil { t.GeekCompanionEnabled = *p.GeekCompanionEnabled }
+	if p.PackID != nil {
+		t.PackID = *p.PackID
+	}
+	if p.VariantID != nil {
+		t.VariantID = *p.VariantID
+	}
+	if p.PetHidden != nil {
+		t.PetHidden = *p.PetHidden
+	}
+	if p.TrayHidden != nil {
+		t.TrayHidden = *p.TrayHidden
+	}
+	if p.Roam != nil {
+		t.Roam = *p.Roam
+	}
+	if p.Temperament != nil {
+		t.Temperament = *p.Temperament
+	}
+	if p.MainScale != nil {
+		t.MainScale = *p.MainScale
+	}
+	if p.SubagentScale != nil {
+		t.SubagentScale = *p.SubagentScale
+	}
+	if p.ShowTelemetryBar != nil {
+		t.ShowTelemetryBar = *p.ShowTelemetryBar
+	}
+	if p.ShowSpeechBubble != nil {
+		t.ShowSpeechBubble = *p.ShowSpeechBubble
+	}
+	if p.ShowStatusPill != nil {
+		t.ShowStatusPill = *p.ShowStatusPill
+	}
+	if p.ShowSubagentHud != nil {
+		t.ShowSubagentHud = *p.ShowSubagentHud
+	}
+	if p.ShowSubagentName != nil {
+		t.ShowSubagentName = *p.ShowSubagentName
+	}
+	if p.ShowSubagentProgress != nil {
+		t.ShowSubagentProgress = *p.ShowSubagentProgress
+	}
+	if p.ShowSubagentBar != nil {
+		t.ShowSubagentBar = *p.ShowSubagentBar
+	}
+	if p.SoundOn != nil {
+		t.SoundOn = *p.SoundOn
+	}
+	if p.SafetyGateEnabled != nil {
+		t.SafetyGateEnabled = *p.SafetyGateEnabled
+	}
+	if p.InterceptRiskyOnly != nil {
+		t.InterceptRiskyOnly = *p.InterceptRiskyOnly
+	}
+	if p.InterceptAllCommands != nil {
+		t.InterceptAllCommands = *p.InterceptAllCommands
+	}
+	if p.ClickThroughLocked != nil {
+		t.ClickThroughLocked = *p.ClickThroughLocked
+	}
+	if p.ClientFilter != nil {
+		t.ClientFilter = *p.ClientFilter
+	}
+	if p.PerchOnWindows != nil {
+		t.PerchOnWindows = *p.PerchOnWindows
+	}
+	if p.PowerSaverFps != nil {
+		t.PowerSaverFps = *p.PowerSaverFps
+	}
+	if p.HydrationMinutes != nil {
+		t.HydrationMinutes = *p.HydrationMinutes
+	}
+	if p.BedtimeHour != nil {
+		t.BedtimeHour = *p.BedtimeHour
+	}
+	if p.GeekCompanionEnabled != nil {
+		t.GeekCompanionEnabled = *p.GeekCompanionEnabled
+	}
 	t.Sanitize()
 }
 
@@ -166,12 +238,18 @@ type PetPack struct {
 
 func (p PetPack) EnrichedForAPI() PetPack {
 	prefix := "/local-packs/" + p.ID
-	if p.IsTemplate { prefix = "/templates/" + p.ID }
+	if p.IsTemplate {
+		prefix = "/templates/" + p.ID
+	}
 	out := p
 	out.Variants = make([]PetVariant, len(p.Variants))
 	for i, v := range p.Variants {
 		v.AssetURL = prefix + "/" + trimLeadingSlash(v.Asset)
-		if v.Thumb != "" { v.ThumbURL = prefix + "/" + trimLeadingSlash(v.Thumb) } else { v.ThumbURL = v.AssetURL }
+		if v.Thumb != "" {
+			v.ThumbURL = prefix + "/" + trimLeadingSlash(v.Thumb)
+		} else {
+			v.ThumbURL = v.AssetURL
+		}
 		out.Variants[i] = v
 	}
 	return out
@@ -181,7 +259,9 @@ func (p PetPack) StrippedForDisk() PetPack {
 	out := p
 	out.IsTemplate = false
 	out.Variants = make([]PetVariant, len(p.Variants))
-	for i, v := range p.Variants { out.Variants[i] = v.StrippedForDisk() }
+	for i, v := range p.Variants {
+		out.Variants[i] = v.StrippedForDisk()
+	}
 	return out
 }
 
@@ -212,20 +292,38 @@ type TelemetryPatch struct {
 }
 
 func (p TelemetryPatch) Apply(t *TelemetryInfo) {
-	if p.ContextUsed != nil { t.ContextUsed = *p.ContextUsed }
-	if p.ContextLimit != nil { t.ContextLimit = *p.ContextLimit }
+	if p.ContextUsed != nil {
+		t.ContextUsed = *p.ContextUsed
+	}
+	if p.ContextLimit != nil {
+		t.ContextLimit = *p.ContextLimit
+	}
 	if p.ContextPercent != nil {
 		t.ContextPercent = *p.ContextPercent
 	} else if t.ContextLimit > 0 {
 		t.ContextPercent = float64(t.ContextUsed) / float64(t.ContextLimit) * 100.0
 	}
-	if p.Compacted != nil { t.Compacted = *p.Compacted }
-	if p.StreamTokPerSec != nil { t.StreamTokPerSec = *p.StreamTokPerSec }
-	if p.OverallTokPerSec != nil { t.OverallTokPerSec = *p.OverallTokPerSec }
-	if p.OutputTokens != nil { t.OutputTokens = *p.OutputTokens }
-	if p.InputTokens != nil { t.InputTokens = *p.InputTokens }
-	if p.CacheReadTokens != nil { t.CacheReadTokens = *p.CacheReadTokens }
-	if p.TtftSec != nil { t.TtftSec = *p.TtftSec }
+	if p.Compacted != nil {
+		t.Compacted = *p.Compacted
+	}
+	if p.StreamTokPerSec != nil {
+		t.StreamTokPerSec = *p.StreamTokPerSec
+	}
+	if p.OverallTokPerSec != nil {
+		t.OverallTokPerSec = *p.OverallTokPerSec
+	}
+	if p.OutputTokens != nil {
+		t.OutputTokens = *p.OutputTokens
+	}
+	if p.InputTokens != nil {
+		t.InputTokens = *p.InputTokens
+	}
+	if p.CacheReadTokens != nil {
+		t.CacheReadTokens = *p.CacheReadTokens
+	}
+	if p.TtftSec != nil {
+		t.TtftSec = *p.TtftSec
+	}
 }
 
 type SubagentItem struct {
@@ -385,14 +483,172 @@ type EditFrameRequest struct {
 	ThumbBase64       string `json:"thumbBase64"`
 }
 
+type BatchPoseSpec struct {
+	BatchIndex int    `json:"batchIndex"`
+	Slot       string `json:"slot"`
+	Key        string `json:"key"`
+	Label      string `json:"label"`
+}
+
+var AllBatchPoseSpecs = [12]BatchPoseSpec{
+	{BatchIndex: 1, Slot: "左上", Key: "idle_open", Label: "正面端坐待机（睁眼）"},
+	{BatchIndex: 1, Slot: "右上", Key: "idle_blink", Label: "正面温柔眨眼（闭眼/半眯）"},
+	{BatchIndex: 1, Slot: "左下", Key: "walk_right", Label: "向右走侧身"},
+	{BatchIndex: 1, Slot: "右下", Key: "walk_left", Label: "向左走侧身"},
+	{BatchIndex: 2, Slot: "左上", Key: "wave", Label: "举爪招手打招呼"},
+	{BatchIndex: 2, Slot: "右上", Key: "jump", Label: "蓄力跃起腾空跳"},
+	{BatchIndex: 2, Slot: "左下", Key: "hold", Label: "被拎起后颈自然垂挂"},
+	{BatchIndex: 2, Slot: "右下", Key: "tilt", Label: "晕眩/困惑歪头"},
+	{BatchIndex: 3, Slot: "左上", Key: "sleep", Label: "蜷缩安静趴睡（闭眼）"},
+	{BatchIndex: 3, Slot: "右上", Key: "yarn", Label: "开心扑玩毛线球"},
+	{BatchIndex: 3, Slot: "左下", Key: "read", Label: "低头专注审阅"},
+	{BatchIndex: 3, Slot: "右下", Key: "gaze", Label: "抬头/侧望好奇"},
+}
+
+func NormalizeBatchIndex(idx int) int {
+	if idx <= 1 {
+		return 1
+	}
+	if idx >= 3 {
+		return 3
+	}
+	return 2
+}
+
+func BatchPoseSpecsForIndex(batchIndex int) ([4]BatchPoseSpec, int) {
+	norm := NormalizeBatchIndex(batchIndex)
+	base := (norm - 1) * 4
+	var out [4]BatchPoseSpec
+	copy(out[:], AllBatchPoseSpecs[base:base+4])
+	return out, norm
+}
+
+func IsKnownPoseKey(key string) bool {
+	for _, spec := range AllBatchPoseSpecs {
+		if spec.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+type BatchSliceCell struct {
+	Slot          string `json:"slot"`
+	Key           string `json:"key"`
+	Label         string `json:"label"`
+	PreviewBase64 string `json:"previewBase64"`
+}
+
+type CommitBatchesRequest struct {
+	Name        string            `json:"name"`
+	VariantName string            `json:"variantName,omitempty"`
+	PackID      string            `json:"packId"`
+	PackName    string            `json:"packName"`
+	VariantID   string            `json:"variantId"`
+	Color       string            `json:"color"`
+	Activate    bool              `json:"activate"`
+	Frames      map[string]string `json:"frames"`
+	Poses       []string          `json:"poses,omitempty"`
+}
+
+type CatPosesResponse struct {
+	OK        bool              `json:"ok"`
+	PackID    string            `json:"packId"`
+	VariantID string            `json:"variantId"`
+	Name      string            `json:"name"`
+	Color     string            `json:"color"`
+	Layout    string            `json:"layout"`
+	Frames    map[string]string `json:"frames"`
+	Poses     []string          `json:"poses"`
+}
+
+type TrayMenuItem struct {
+	Title    string         `json:"title,omitempty"`
+	Action   string         `json:"action,omitempty"`
+	Checked  bool           `json:"checked,omitempty"`
+	Disabled bool           `json:"disabled,omitempty"`
+	Sep      bool           `json:"sep,omitempty"`
+	Submenu  []TrayMenuItem `json:"submenu,omitempty"`
+}
+
+func ResolveActiveCatName(snap AppStateSnapshot) string {
+	for _, p := range snap.Packs {
+		if p.ID == snap.Settings.PackID {
+			for _, v := range p.Variants {
+				if v.ID == snap.Settings.VariantID && trimStr(v.Name) != "" {
+					return trimStr(v.Name)
+				}
+			}
+		}
+	}
+	for _, p := range snap.Packs {
+		for _, v := range p.Variants {
+			if trimStr(v.Name) != "" {
+				return trimStr(v.Name)
+			}
+		}
+	}
+	return "大黑"
+}
+
+func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
+	st := snap.Settings
+	var catSub []TrayMenuItem
+	for pi, p := range snap.Packs {
+		if pi > 0 {
+			catSub = append(catSub, TrayMenuItem{Sep: true})
+		}
+		grpTitle := trimStr(p.SlotLabel)
+		if grpTitle == "" {
+			grpTitle = trimStr(p.Name)
+		}
+		if grpTitle == "" {
+			grpTitle = p.ID
+		}
+		catSub = append(catSub, TrayMenuItem{Title: grpTitle, Disabled: true})
+		for _, v := range p.Variants {
+			catSub = append(catSub, TrayMenuItem{
+				Title:   v.Name,
+				Action:  "cat:" + p.ID + "/" + v.ID,
+				Checked: p.ID == st.PackID && v.ID == st.VariantID,
+			})
+		}
+	}
+
+	hideTitle := "隐藏桌面猫咪"
+	if st.PetHidden {
+		hideTitle = "显示桌面猫咪"
+	}
+
+	return []TrayMenuItem{
+		{Title: "喵宠 · " + ResolveActiveCatName(snap), Disabled: true},
+		{Title: "切换猫咪", Submenu: catSub},
+		{Title: "打开猫咪工坊…", Action: "open_workshop"},
+		{Title: "激光红点逗猫", Action: "toy_laser", Checked: snap.ActiveToy.Kind == "laser"},
+		{Sep: true},
+		{Title: "自由走动", Action: "toggle_roam", Checked: st.Roam == "free"},
+		{Title: "跳上窗口顶边", Action: "toggle_perch", Checked: st.PerchOnWindows},
+		{Title: hideTitle, Action: "toggle_hide"},
+		{Title: "回到桌角", Action: "reset_pos"},
+		{Sep: true},
+		{Title: "退出 MeowPet", Action: "quit"},
+	}
+}
+
 func trimStr(s string) string {
 	i, j := 0, len(s)
-	for i < j && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') { i++ }
-	for j > i && (s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\r' || s[j-1] == '\n') { j-- }
+	for i < j && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	for j > i && (s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\r' || s[j-1] == '\n') {
+		j--
+	}
 	return s[i:j]
 }
 
 func trimLeadingSlash(s string) string {
-	for len(s) > 0 && s[0] == '/' { s = s[1:] }
+	for len(s) > 0 && s[0] == '/' {
+		s = s[1:]
+	}
 	return s
 }

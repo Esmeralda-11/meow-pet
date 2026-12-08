@@ -146,12 +146,10 @@ function setupCoreHome(rec, vars, opts) {
     }
   }
 
-  const workshopSrc = path.join(REPO_ROOT, 'workshop');
-  const workshopDest = path.join(meowHome, 'workshop');
-  if (fs.existsSync(workshopSrc)) {
-    for (const ent of fs.readdirSync(workshopSrc, { withFileTypes: true })) {
-      if (ent.isFile()) rec.copyFileRaw(path.join(workshopSrc, ent.name), path.join(workshopDest, ent.name));
-    }
+  // 工坊页面已直接内嵌在统一双端原生二进制中，不再向 ~/.meow-pet/workshop 散落旧副本，避免升级后被旧页面劫持
+  const legacyWorkshopDir = path.join(meowHome, 'workshop');
+  if (!opts.dryRun && fs.existsSync(legacyWorkshopDir)) {
+    fs.rmSync(legacyWorkshopDir, { recursive: true, force: true });
   }
 
   rec.writeText(

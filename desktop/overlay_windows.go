@@ -559,6 +559,7 @@ func (o *OverlayHost) queryActiveWindowTopBar() ActiveWindowTopBar {
 func (o *OverlayHost) syncFromController() {
 	snap := o.ctrl.StateSnapshot()
 	st := snap.Settings
+	o.syncTrayTooltipAndVisibility(snap)
 
 	if st.PetHidden != o.isHidden || o.mainBody == nil {
 		o.isHidden = st.PetHidden
@@ -583,9 +584,9 @@ func (o *OverlayHost) syncFromController() {
 		procSetWindowLongPtrW.Call(o.hwnd, gwlExStyle, ex)
 	}
 
-	needReload := o.mainBody == nil || o.activePack != st.PackID || o.activeVar != st.VariantID
+	atlas := o.ctrl.LoadAtlas(st.PackID, st.VariantID)
+	needReload := o.mainBody == nil || o.mainBody.Atlas != atlas || o.activePack != st.PackID || o.activeVar != st.VariantID
 	if needReload {
-		atlas := o.ctrl.LoadAtlas(st.PackID, st.VariantID)
 		o.activePack, o.activeVar = st.PackID, st.VariantID
 		if o.mainBody == nil {
 			startX := float64(o.primaryWork.Right) - 120
@@ -597,6 +598,7 @@ func (o *OverlayHost) syncFromController() {
 			o.mainBody.Atlas = atlas
 			o.mainBody.SquashVel += 1.2
 			o.mainBody.TriggerGesture(GesturePawWave)
+			o.mainBody.MarkDirty()
 		}
 	}
 	o.mainBody.Scale = st.MainScale

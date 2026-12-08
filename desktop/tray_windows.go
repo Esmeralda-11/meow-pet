@@ -10,6 +10,7 @@ import (
 
 const (
 	nimAdd    = 0x00000000
+	nimModify = 0x00000001
 	nimDelete = 0x00000002
 
 	nifMessage = 0x00000001
@@ -27,26 +28,15 @@ const (
 	tpmNoNotify    = 0x0080
 	tpmReturnCmd   = 0x0100
 
-	cmdToggleHide      = 1001
-	cmdToggleLock      = 1002
-	cmdResetCorner     = 1003
-	cmdToggleRoam      = 1004
-	cmdOpenWorkshop    = 1005
-	cmdQuit            = 1006
-	cmdToyLaser        = 1007
-	cmdToyYarn         = 1008
-	cmdTogglePerch     = 1009
-	cmdToggleSpeech    = 1010
-	cmdToggleStatus    = 1011
-	cmdToggleTelemetry = 1012
-	cmdToggleSubHud    = 1013
-	cmdToggleSubName   = 1014
-	cmdToggleSubProg   = 1015
-	cmdToggleSubBar    = 1016
-	cmdShowAllHud      = 1017
-	cmdHideAllHud      = 1018
-	cmdToggleThisSub   = 1020
-	cmdSelectCatBase   = 2000
+	cmdToggleHide    = 1001
+	cmdResetCorner   = 1003
+	cmdToggleRoam    = 1004
+	cmdOpenWorkshop  = 1005
+	cmdQuit          = 1006
+	cmdToyLaser      = 1007
+	cmdTogglePerch   = 1009
+	cmdToggleThisSub = 1020
+	cmdSelectCatBase = 2000
 )
 
 type notifyIconDataW struct {
@@ -71,6 +61,10 @@ func (o *OverlayHost) addTrayIcon() {
 	if o.trayAdded || o.hwnd == 0 {
 		return
 	}
+	snap := o.ctrl.StateSnapshot()
+	if snap.Settings.TrayHidden {
+		return
+	}
 	var nid notifyIconDataW
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
 	nid.hWnd = o.hwnd
@@ -78,9 +72,30 @@ func (o *OverlayHost) addTrayIcon() {
 	nid.uFlags = nifMessage | nifIcon | nifTip
 	nid.uCallbackMessage = wmTrayCallback
 	nid.hIcon = o.trayIcon
-	copyUTF16(nid.szTip[:], "MeowPet 2.0 桌面猫宠")
+	copyUTF16(nid.szTip[:], "喵宠 · "+ResolveActiveCatName(snap))
 	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 	o.trayAdded = true
+}
+
+func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot) {
+	if o.hwnd == 0 {
+		return
+	}
+	if snap.Settings.TrayHidden {
+		o.removeTrayIcon()
+		return
+	}
+	if !o.trayAdded {
+		o.addTrayIcon()
+		return
+	}
+	var nid notifyIconDataW
+	nid.cbSize = uint32(unsafe.Sizeof(nid))
+	nid.hWnd = o.hwnd
+	nid.uID = 1
+	nid.uFlags = nifTip
+	copyUTF16(nid.szTip[:], "喵宠 · "+ResolveActiveCatName(snap))
+	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
 func (o *OverlayHost) removeTrayIcon() {
@@ -103,11 +118,7 @@ func (o *OverlayHost) onTrayMessage(lParam uintptr) {
 			o.showContextMenu(pt.X, pt.Y, nil)
 		}
 	case wmLButtonUp:
-		snap := o.ctrl.StateSnapshot()
-		if snap.Settings.PetHidden {
-			show := false
-			_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &show})
-		} else if pt, ok := getCursorScreenPos(); ok {
+		if pt, ok := getCursorScreenPos(); ok {
 			o.showContextMenu(pt.X, pt.Y, nil)
 		}
 	case wmLButtonDblClk:
@@ -146,31 +157,17 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 		appendMenuSep(hMenu)
 	}
 
-	hideTitle := "隐藏桌宠"
-	if st.PetHidden {
-		hideTitle = "显示桌宠"
-	}
-	appendMenuItem(hMenu, mfString, cmdToggleHide, hideTitle)
-	appendCheckedItem(hMenu, cmdToggleLock, "穿透锁定 (Alt+Shift+W)", st.ClickThroughLocked, true)
-	appendMenuItem(hMenu, mfString, cmdResetCorner, "回到右下角")
-	appendMenuSep(hMenu)
+	// 1. 顶部灰显标题：喵宠 · <当前猫咪名>
+	appendMenuItem(hMenu, mfString|mfGrayed|mfDisabled, 0, "喵宠 · "+ResolveActiveCatName(snap))
 
-	// 逗猫互动
-	appendCheckedItem(hMenu, cmdToyLaser, "逗猫：激光红点", snap.ActiveToy.Kind == "laser", true)
-	appendCheckedItem(hMenu, cmdToyYarn, "逗猫：毛线球", snap.ActiveToy.Kind == "yarn", true)
-	appendCheckedItem(hMenu, cmdTogglePerch, "跳上活跃窗口顶边", st.PerchOnWindows, true)
-	appendMenuSep(hMenu)
-
+	// 2. 切换猫咪 ▶（嵌套子菜单，按分组列出所有猫咪，当前猫带勾选）
 	hCatMenu, _, _ := procCreatePopupMenu.Call()
 	var choices []catChoice
-	multiPack := len(snap.Packs) > 1
 	for pi, p := range snap.Packs {
-		if multiPack {
-			if pi > 0 {
-				appendMenuSep(hCatMenu)
-			}
-			appendMenuItem(hCatMenu, mfString|mfGrayed|mfDisabled, 0, p.Name)
+		if pi > 0 {
+			appendMenuSep(hCatMenu)
 		}
+		appendMenuItem(hCatMenu, mfString|mfGrayed|mfDisabled, 0, firstNonEmpty(p.SlotLabel, p.Name, p.ID))
 		for _, v := range p.Variants {
 			cmdID := uintptr(cmdSelectCatBase + len(choices))
 			choices = append(choices, catChoice{packID: p.ID, variantID: v.ID})
@@ -179,24 +176,28 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 	}
 	appendSubMenu(hMenu, hCatMenu, "切换猫咪")
 
-	hHudMenu, _, _ := procCreatePopupMenu.Call()
-	appendCheckedItem(hHudMenu, cmdToggleSpeech, "对话气泡", st.ShowSpeechBubble, true)
-	appendCheckedItem(hHudMenu, cmdToggleStatus, "状态胶囊", st.ShowStatusPill, true)
-	appendCheckedItem(hHudMenu, cmdToggleTelemetry, "速度 / 上下文", st.ShowTelemetryBar, true)
-	appendMenuSep(hHudMenu)
-	appendCheckedItem(hHudMenu, cmdToggleSubHud, "子代理头顶信息", st.ShowSubagentHud, true)
-	appendCheckedItem(hHudMenu, cmdToggleSubName, "  子代理 · 名称", st.ShowSubagentName, st.ShowSubagentHud)
-	appendCheckedItem(hHudMenu, cmdToggleSubProg, "  子代理 · 进度文字", st.ShowSubagentProgress, st.ShowSubagentHud)
-	appendCheckedItem(hHudMenu, cmdToggleSubBar, "  子代理 · 进度条", st.ShowSubagentBar, st.ShowSubagentHud)
-	appendMenuSep(hHudMenu)
-	appendMenuItem(hHudMenu, mfString, cmdShowAllHud, "全部显示")
-	appendMenuItem(hHudMenu, mfString, cmdHideAllHud, "全部隐藏")
-	appendSubMenu(hMenu, hHudMenu, "头顶信息")
-
-	appendCheckedItem(hMenu, cmdToggleRoam, "自由走动", st.Roam == "free", true)
+	// 3. 打开猫咪工坊…
+	appendMenuItem(hMenu, mfString, cmdOpenWorkshop, "打开猫咪工坊…")
+	// 4. 激光红点逗猫
+	appendCheckedItem(hMenu, cmdToyLaser, "激光红点逗猫", snap.ActiveToy.Kind == "laser", true)
+	// 5. 分割线
 	appendMenuSep(hMenu)
-	appendMenuItem(hMenu, mfString, cmdOpenWorkshop, "变出一只猫 / 打开工坊…")
-	appendMenuItem(hMenu, mfString, cmdQuit, "退出")
+	// 6. 自由走动
+	appendCheckedItem(hMenu, cmdToggleRoam, "自由走动", st.Roam == "free", true)
+	// 7. 跳上窗口顶边
+	appendCheckedItem(hMenu, cmdTogglePerch, "跳上窗口顶边", st.PerchOnWindows, true)
+	// 8. 隐藏桌面猫咪 / 显示桌面猫咪
+	hideTitle := "隐藏桌面猫咪"
+	if st.PetHidden {
+		hideTitle = "显示桌面猫咪"
+	}
+	appendMenuItem(hMenu, mfString, cmdToggleHide, hideTitle)
+	// 9. 回到桌角
+	appendMenuItem(hMenu, mfString, cmdResetCorner, "回到桌角")
+	// 10. 分割线
+	appendMenuSep(hMenu)
+	// 11. 退出 MeowPet
+	appendMenuItem(hMenu, mfString, cmdQuit, "退出 MeowPet")
 
 	procSetForegroundWindow.Call(o.hwnd)
 	cmd, _, _ := procTrackPopupMenu.Call(hMenu, tpmReturnCmd|tpmRightButton|tpmNoNotify, uintptr(screenX), uintptr(screenY), 0, o.hwnd, 0)
@@ -223,9 +224,6 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choi
 	case cmdToggleHide:
 		next := !st.PetHidden
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &next})
-	case cmdToggleLock:
-		next := !st.ClickThroughLocked
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &next})
 	case cmdResetCorner:
 		o.ctrl.ResetCornerPosition()
 	case cmdToyLaser:
@@ -233,12 +231,6 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choi
 			o.ctrl.SetToy(ToyRequest{Toy: "none"})
 		} else {
 			o.ctrl.SetToy(ToyRequest{Toy: "laser", DurationSec: 25})
-		}
-	case cmdToyYarn:
-		if snap.ActiveToy.Kind == "yarn" {
-			o.ctrl.SetToy(ToyRequest{Toy: "none"})
-		} else {
-			o.ctrl.SetToy(ToyRequest{Toy: "yarn", DurationSec: 25})
 		}
 	case cmdTogglePerch:
 		next := !st.PerchOnWindows
@@ -249,60 +241,6 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choi
 			next = "off"
 		}
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{Roam: &next})
-	case cmdToggleSpeech:
-		next := !st.ShowSpeechBubble
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ShowSpeechBubble: &next})
-	case cmdToggleStatus:
-		next := !st.ShowStatusPill
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ShowStatusPill: &next})
-	case cmdToggleTelemetry:
-		next := !st.ShowTelemetryBar
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ShowTelemetryBar: &next})
-	case cmdToggleSubHud:
-		next := !st.ShowSubagentHud
-		patch := PetSettingsPatch{ShowSubagentHud: &next}
-		if next && !st.ShowSubagentName && !st.ShowSubagentProgress && !st.ShowSubagentBar {
-			t := true
-			patch.ShowSubagentName, patch.ShowSubagentProgress, patch.ShowSubagentBar = &t, &t, &t
-		}
-		_, _ = o.ctrl.ApplySettingsPatch(patch)
-	case cmdToggleSubName:
-		next := !st.ShowSubagentName
-		patch := PetSettingsPatch{ShowSubagentName: &next}
-		if !next && !st.ShowSubagentProgress && !st.ShowSubagentBar {
-			f := false
-			patch.ShowSubagentHud = &f
-		}
-		_, _ = o.ctrl.ApplySettingsPatch(patch)
-	case cmdToggleSubProg:
-		next := !st.ShowSubagentProgress
-		patch := PetSettingsPatch{ShowSubagentProgress: &next}
-		if !st.ShowSubagentName && !next && !st.ShowSubagentBar {
-			f := false
-			patch.ShowSubagentHud = &f
-		}
-		_, _ = o.ctrl.ApplySettingsPatch(patch)
-	case cmdToggleSubBar:
-		next := !st.ShowSubagentBar
-		patch := PetSettingsPatch{ShowSubagentBar: &next}
-		if !st.ShowSubagentName && !st.ShowSubagentProgress && !next {
-			f := false
-			patch.ShowSubagentHud = &f
-		}
-		_, _ = o.ctrl.ApplySettingsPatch(patch)
-	case cmdShowAllHud:
-		t := true
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{
-			ShowSpeechBubble: &t, ShowStatusPill: &t, ShowTelemetryBar: &t,
-			ShowSubagentHud: &t, ShowSubagentName: &t, ShowSubagentProgress: &t, ShowSubagentBar: &t,
-		})
-		o.ClearSubagentOverrides()
-	case cmdHideAllHud:
-		f := false
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{
-			ShowSpeechBubble: &f, ShowStatusPill: &f, ShowTelemetryBar: &f, ShowSubagentHud: &f,
-		})
-		o.ClearSubagentOverrides()
 	case cmdOpenWorkshop:
 		u := fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort())
 		if !shellOpenURLWin32(u) {
