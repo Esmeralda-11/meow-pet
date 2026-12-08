@@ -12,9 +12,10 @@ local-packs/
 private/
 __pycache__/
 *.pyc
-windows-native/embedded/*
-!windows-native/embedded/.gitkeep
-windows-native/winres/
-windows-native/appicon.ico
-windows-native/*.syso
-windows-native/MeowPet.exe
+desktop/embedded/*
+!desktop/embedded/.gitkeep
+desktop/winres/
+desktop/appicon.ico
+desktop/*.syso
+desktop/MeowPet.exe
+desktop/meow-pet

@@ -13,23 +13,36 @@ on:
       release_tag:
         description: '发布草稿版本号（仅在勾选创建草稿时生效）'
         type: string
-        default: 'v1.0.0'
+        default: 'v2.0.0'
 
 permissions:
   contents: write
 
 jobs:
   build-macos:
-    name: macOS 通用独立包 (arm64 + x86_64)
+    name: macOS 通用独立包 (arm64 + x86_64 · 统一 Go 引擎)
     runs-on: macos-latest
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
 
+      - name: 配置 Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+
       - name: 配置 Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: 准备内嵌大黑模板、2.0 极简工坊与图标并运行 Go 单元测试
+        run: |
+          node scripts/prepare-desktop-embed.mjs
+          cd desktop
+          go vet ./...
+          go test -v ./...
 
       - name: 编译并打包通用独立版 MeowPet.app
         run: bash scripts/package-macos.sh dist/macos
@@ -57,7 +70,7 @@ jobs:
           retention-days: 30
 
   build-windows:
-    name: Windows 纯原生绿色单文件 (x64)
+    name: Windows 纯原生绿色单文件 (x64 · 统一 Go 引擎)
     runs-on: windows-latest
     steps:
       - name: 检出仓库代码
@@ -74,14 +87,14 @@ jobs:
         with:
           node-version: '22'
 
-      - name: 准备内嵌大黑模板、工坊网页与抽象猫图标资源
-        run: node scripts/prepare-windows-embed.mjs
+      - name: 准备内嵌大黑模板、2.0 极简工坊与抽象猫图标资源
+        run: node scripts/prepare-desktop-embed.mjs
 
       - name: 生成多分辨率 Windows 图标 (256/64/48/32/16) 与 PE 清单 (.syso)
         shell: powershell
         run: |
           Add-Type -AssemblyName System.Drawing
-          $srcPath = Join-Path $PWD "windows-native\winres\app-icon-src.png"
+          $srcPath = Join-Path $PWD "desktop\winres\app-icon-src.png"
           $src = [System.Drawing.Image]::FromFile($srcPath)
           foreach ($sz in @(256, 64, 48, 32, 16)) {
             $bmp = New-Object System.Drawing.Bitmap($sz, $sz)
@@ -90,22 +103,21 @@ jobs:
             $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
             $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
             $g.DrawImage($src, 0, 0, $sz, $sz)
-            $outPath = Join-Path $PWD "windows-native\winres\icon-$sz.png"
+            $outPath = Join-Path $PWD "desktop\winres\icon-$sz.png"
             $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
             $g.Dispose()
             $bmp.Dispose()
           }
           $src.Dispose()
           go install github.com/tc-hib/go-winres@v0.3.3
-          Push-Location windows-native
+          Push-Location desktop
           go-winres make --in winres/winres.json --arch amd64
           Pop-Location
 
       - name: 运行 Go 静态检查、单元测试并编译纯原生 MeowPet.exe
         shell: pwsh
         run: |
-          Push-Location windows-native
-          go mod tidy
+          Push-Location desktop
           go vet ./...
           go test -v ./...
           New-Item -ItemType Directory -Force -Path ..\dist\windows | Out-Null
@@ -175,12 +187,15 @@ jobs:
             TAG="${{ inputs.release_tag }}"
           fi
           cat > release-notes.md <<'EOF'
-          ## MeowPet 桌面猫宠 · 双平台开箱即用包
+          ## MeowPet 2.0 桌面猫宠 · 统一单核双平台开箱即用包
 
-          - **macOS（Apple Silicon + Intel 通用版）**：下载 `MeowPet-macOS-universal.zip` 解压后把 `MeowPet.app` 拖入「应用程序」即可双击运行（零 Xcode / 零 Node.js）。
-          - **Windows 10 / 11（64 位纯原生绿色版）**：下载 `MeowPet-Windows-x64.zip` 解压后直接双击 `MeowPet.exe` 即可运行（零 Node.js / 零 Electron，自带托盘、透明置顶与完整猫咪工坊）。
+          - **双端统一 Go 原生引擎**：macOS 与 Windows 共用同一套核心物理、猫包与工坊逻辑，彻底移除 Python 依赖与本地抠图负担。
+          - **零抠图极简工坊**：只需 1 张 AI 全身立绘，粘贴进来 10ms 静默透明并立刻变活，自带呼吸、轻跳、拎起摇摆与窗口顶边趴着陪伴。
+          - **低配省电**：默认 24 帧省电模式 + 静止 0Hz 停绘，4GB 老电脑流畅常驻。
+          - **macOS（Apple Silicon + Intel 通用版）**：下载 `MeowPet-macOS-universal.zip` 解压后将 `MeowPet.app` 拖入「应用程序」双击即用。
+          - **Windows 10 / 11（64 位纯原生绿色版）**：下载 `MeowPet-Windows-x64.zip` 解压后直接双击 `MeowPet.exe` 即用。
 
-          > 首次打开若系统提示未签名开发者：macOS 请按住 Control 键点击打开（或在「隐私与安全性」点击仍要打开）；Windows 请在提示框点击「更多信息 → 仍要运行」。
+          > 首次打开若系统提示未签名开发者：macOS 请按住 Control 键点击打开（或在「隐私与安全性」点击仍要打开）；Windows 请点击「更多信息 → 仍要运行」。
           EOF
           sed -i 's/^          //' release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then

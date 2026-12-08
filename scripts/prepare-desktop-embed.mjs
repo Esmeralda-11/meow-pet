@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// 为 Windows 原生 Go 编译准备嵌入式静态资产（内置大黑模板、完整猫咪工坊网页、抽象黑猫图标）与 winres 资源配置
+// 为双端统一 Go 引擎 (desktop/) 准备嵌入式静态资产（内置大黑模板、2.0 极简工坊网页、抽象黑猫图标）与 Windows winres 资源配置
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const WIN_DIR = path.join(REPO_ROOT, 'windows-native');
-const EMBED_DIR = path.join(WIN_DIR, 'embedded');
-const WINRES_DIR = path.join(WIN_DIR, 'winres');
+const DESKTOP_DIR = path.join(REPO_ROOT, 'desktop');
+const EMBED_DIR = path.join(DESKTOP_DIR, 'embedded');
+const WINRES_DIR = path.join(DESKTOP_DIR, 'winres');
 
 function cleanDirExceptGitkeep(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -41,13 +41,13 @@ function main() {
     path.join(EMBED_DIR, 'templates', 'dahei')
   );
 
-  // 2. 复制完整猫咪工坊静态资源
+  // 2. 复制 2.0 极简工坊静态资源
   copyTree(
     path.join(REPO_ROOT, 'workshop'),
     path.join(EMBED_DIR, 'workshop')
   );
 
-  // 3. 复制抽象黑猫品牌图标（供托盘 HICON 与 winres .exe 图标共用）
+  // 3. 复制抽象黑猫品牌图标（供 macOS/Windows 托盘与应用图标共用）
   const iconSrc = path.join(REPO_ROOT, 'assets', 'brand', 'app-icon.png');
   if (!fs.existsSync(iconSrc)) {
     throw new Error(`缺少应用图标: ${iconSrc}`);
@@ -56,7 +56,7 @@ function main() {
   fs.mkdirSync(brandDst, { recursive: true });
   fs.copyFileSync(iconSrc, path.join(brandDst, 'app-icon.png'));
 
-  // 4. 生成 go-winres 配置（嵌入多分辨率 PE 图标 + Per-Monitor DPI v2 清单 + 版本元数据）
+  // 4. 生成 go-winres 配置（嵌入多分辨率 PE 图标 + Per-Monitor DPI v2 清单 + 2.0.0 版本元数据）
   fs.rmSync(WINRES_DIR, { recursive: true, force: true });
   fs.mkdirSync(WINRES_DIR, { recursive: true });
   fs.copyFileSync(iconSrc, path.join(WINRES_DIR, 'app-icon-src.png'));
@@ -72,9 +72,9 @@ function main() {
         '0409': {
           identity: {
             name: 'MeowPet',
-            version: '1.0.0.0'
+            version: '2.0.0.0'
           },
-          description: 'MeowPet Native Desktop Cat Pet & AI Workshop',
+          description: 'MeowPet 2.0 Native Desktop Cat Companion',
           'minimum-os': 'win10',
           'execution-level': 'as invoker',
           'dpi-awareness': 'per monitor v2'
@@ -85,15 +85,15 @@ function main() {
       '#1': {
         '0000': {
           fixed: {
-            file_version: '1.0.0.0',
-            product_version: '1.0.0.0'
+            file_version: '2.0.0.0',
+            product_version: '2.0.0.0'
           },
           info: {
             '0409': {
               ProductName: 'MeowPet',
-              FileDescription: 'MeowPet Native Desktop Cat Pet',
-              FileVersion: '1.0.0',
-              ProductVersion: '1.0.0',
+              FileDescription: 'MeowPet 2.0 Native Desktop Cat Companion',
+              FileVersion: '2.0.0',
+              ProductVersion: '2.0.0',
               OriginalFilename: 'MeowPet.exe',
               LegalCopyright: 'MIT License'
             }
@@ -104,7 +104,7 @@ function main() {
   };
   fs.writeFileSync(path.join(WINRES_DIR, 'winres.json'), JSON.stringify(winresCfg, null, 2) + '\n', 'utf8');
 
-  console.log('[prepare-windows-embed] 已就绪：dahei 模板、workshop 工坊、抽象猫图标与 winres.json');
+  console.log('[prepare-desktop-embed] 已就绪：dahei 模板、2.0 工坊、抽象猫图标与 winres.json');
 }
 
 main();

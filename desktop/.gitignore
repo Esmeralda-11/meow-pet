@@ -1,0 +1,9 @@
+desktop/embedded/*
+!desktop/embedded/.gitkeep
+desktop/winres/*
+!desktop/winres/.gitkeep
+!desktop/winres/winres.json
+desktop/appicon.ico
+desktop/*.syso
+desktop/MeowPet.exe
+desktop/meow-pet

@@ -154,13 +154,6 @@ function setupCoreHome(rec, vars, opts) {
     }
   }
 
-  for (const scriptName of ['photo-synthesizer.py', 'cartoon_pipeline.py']) {
-    const src = path.join(REPO_ROOT, 'tools', scriptName);
-    if (fs.existsSync(src)) {
-      rec.copyFileRaw(src, path.join(meowHome, 'tools', scriptName), { executable: true });
-    }
-  }
-
   rec.writeText(
     path.join(meowHome, 'runtime.json'),
     JSON.stringify({ repoRoot: REPO_ROOT, updatedAt: new Date().toISOString() }, null, 2) + '\n'
@@ -175,31 +168,36 @@ function setupCoreHome(rec, vars, opts) {
     temperament: 'daily',
     mainScale: 1.0,
     subagentScale: 0.75,
+    perchOnWindows: true,
+    powerSaverFps: 24,
+    hydrationMinutes: 0,
+    bedtimeHour: -1,
+    geekCompanionEnabled: false,
     safetyGateEnabled: true,
     interceptRiskyOnly: true,
     clientFilter: opts.resolvedClients.length === 1 ? opts.resolvedClients[0] : 'auto'
   };
   rec.writeText(path.join(meowHome, 'settings.json'), JSON.stringify(defaultSettings, null, 2) + '\n', { skipIfExists: true });
 
-  const swiftPkg = path.join(REPO_ROOT, 'macos-native', 'Package.swift');
-  const targetBin = path.join(meowHome, 'bin', 'meow-pet');
+  const desktopGoMod = path.join(REPO_ROOT, 'desktop', 'go.mod');
+  const targetBin = path.join(meowHome, 'bin', process.platform === 'win32' ? 'MeowPet.exe' : 'meow-pet');
   if (process.platform === 'darwin' && !opts.skipBuild) {
-    if (fs.existsSync(swiftPkg)) {
-      rec.actions.push({ op: 'swift-build', target: targetBin });
+    if (fs.existsSync(desktopGoMod)) {
+      rec.actions.push({ op: 'go-build-desktop', target: targetBin });
       if (!opts.dryRun) {
-        const res = spawnSync('swift', ['build', '-c', 'release'], { cwd: path.dirname(swiftPkg), stdio: 'inherit' });
+        const prep = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'prepare-desktop-embed.mjs')], { cwd: REPO_ROOT, stdio: 'inherit' });
+        if (prep.status !== 0) throw new Error('准备桌面端内嵌资源失败');
+        const res = spawnSync('go', ['build', '-trimpath', '-ldflags=-s -w', '-o', targetBin, '.'], {
+          cwd: path.join(REPO_ROOT, 'desktop'),
+          stdio: 'inherit',
+          env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/go/bin:${process.env.PATH || ''}`, CGO_ENABLED: '1' }
+        });
         if (res.status !== 0) {
-          throw new Error(`苹果原生引擎编译失败（退出码 ${res.status}），请检查 Xcode / Swift 工具链后重试`);
+          throw new Error(`统一 Go 原生引擎编译失败（退出码 ${res.status}），请确认已安装 Go 1.23+ 后重试`);
         }
-        let copied = false;
-        for (const cand of ['meow-pet', 'MeowPet']) {
-          const built = path.join(REPO_ROOT, 'macos-native', '.build', 'release', cand);
-          if (fs.existsSync(built)) { rec.copyFileRaw(built, targetBin, { executable: true }); copied = true; break; }
-        }
-        if (!copied) throw new Error('编译完成但未找到 meow-pet 可执行文件');
       }
     } else {
-      rec.actions.push({ op: 'skip-native-build', reason: '未检测到 macos-native/Package.swift，自动使用 Node 跨平台服务兜底' });
+      rec.actions.push({ op: 'skip-native-build', reason: '未检测到 desktop/go.mod，跳过原生编译' });
     }
   }
 
@@ -230,8 +228,8 @@ function installMacAppBundle(rec, vars, opts) {
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>MeowPet</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -244,7 +242,7 @@ function installMacAppBundle(rec, vars, opts) {
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\${PATH}"
 MEOW_HOME="\${MEOW_PET_HOME:-\$HOME/.meow-pet}"
 BIN="\$MEOW_HOME/bin/meow-pet"
-FALLBACK_BIN='${escSingle(path.join(REPO_ROOT, 'macos-native', '.build', 'release', 'meow-pet'))}'
+FALLBACK_BIN='${escSingle(path.join(REPO_ROOT, 'dist', 'macos', 'MeowPet.app', 'Contents', 'MacOS', 'MeowPet'))}'
 if [ ! -x "\$BIN" ] && [ -x "\$FALLBACK_BIN" ]; then
   BIN="\$FALLBACK_BIN"
 fi

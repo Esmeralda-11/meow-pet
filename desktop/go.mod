@@ -1,4 +1,4 @@
-module github.com/Esmeralda-11/meow-pet/windows-native
+module github.com/Esmeralda-11/meow-pet/desktop
 
 go 1.23
 

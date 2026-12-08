@@ -71,32 +71,29 @@ function makeSlug(text, fallback = 'cat') {
 }
 
 function launchEngineDetached() {
-  if (process.platform === 'darwin') {
-    const candidates = [
-      path.join(MEOW_HOME, 'bin', 'meow-pet'),
-      path.join(REPO_ROOT, 'macos-native', '.build', 'release', 'meow-pet')
-    ];
-    for (const bin of candidates) {
-      if (fs.existsSync(bin)) {
-        const child = spawn(bin, ['run'], {
-          detached: true,
-          stdio: 'ignore',
-          env: { ...process.env, MEOW_PET_HOME: MEOW_HOME, MEOW_PET_PORT: String(PORT) }
-        });
-        child.unref();
-        return bin;
-      }
+  const candidates = process.platform === 'win32'
+    ? [
+        path.join(MEOW_HOME, 'bin', 'MeowPet.exe'),
+        path.join(REPO_ROOT, 'dist', 'windows', 'MeowPet.exe'),
+        path.join(REPO_ROOT, 'desktop', 'MeowPet.exe')
+      ]
+    : [
+        path.join(MEOW_HOME, 'bin', 'meow-pet'),
+        '/Applications/MeowPet.app/Contents/MacOS/MeowPet',
+        path.join(os.homedir(), 'Applications', 'MeowPet.app', 'Contents', 'MacOS', 'MeowPet'),
+        path.join(REPO_ROOT, 'dist', 'macos', 'MeowPet.app', 'Contents', 'MacOS', 'MeowPet'),
+        path.join(REPO_ROOT, 'desktop', 'meow-pet')
+      ];
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) {
+      const child = spawn(bin, ['run'], {
+        detached: true,
+        stdio: 'ignore',
+        env: { ...process.env, MEOW_PET_HOME: MEOW_HOME, MEOW_PET_PORT: String(PORT) }
+      });
+      child.unref();
+      return bin;
     }
-  }
-  const winBridge = path.join(REPO_ROOT, 'windows', 'bridge.mjs');
-  if (fs.existsSync(winBridge)) {
-    const child = spawn(process.execPath, [winBridge], {
-      detached: true,
-      stdio: 'ignore',
-      env: { ...process.env, MEOW_PET_HOME: MEOW_HOME, MEOW_PET_PORT: String(PORT) }
-    });
-    child.unref();
-    return winBridge;
   }
   return null;
 }

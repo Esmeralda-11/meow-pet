@@ -19,10 +19,10 @@ function resolveBridgeCommand() {
     const bin = path.resolve(process.env.MEOW_TEST_BIN);
     if (fs.existsSync(bin)) return { cmd: bin, args: ['run'], label: `native:${bin}` };
   }
-  const winBridge = path.join(REPO_ROOT, 'windows', 'bridge.mjs');
-  if (fs.existsSync(winBridge)) return { cmd: process.execPath, args: [winBridge], label: 'windows/bridge.mjs' };
-  const nativeRel = path.join(REPO_ROOT, 'macos-native', '.build', 'release', 'meow-pet');
-  if (fs.existsSync(nativeRel)) return { cmd: nativeRel, args: ['run'], label: 'macos-native/meow-pet' };
+  const macBundle = path.join(REPO_ROOT, 'dist', 'macos', 'MeowPet.app', 'Contents', 'MacOS', 'MeowPet');
+  if (fs.existsSync(macBundle)) return { cmd: macBundle, args: ['run'], label: 'dist/macos/MeowPet' };
+  const deskBin = path.join(REPO_ROOT, 'desktop', process.platform === 'win32' ? 'MeowPet.exe' : 'meow-pet');
+  if (fs.existsSync(deskBin)) return { cmd: deskBin, args: ['run'], label: 'desktop/meow-pet' };
   return null;
 }
 
@@ -100,9 +100,9 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
   const target = resolveBridgeCommand();
   if (!target) {
     if (process.env.MEOW_STRICT_INTEGRATION === '1') {
-      assert.fail('未找到可测 Bridge 运行时（windows/bridge.mjs 或 MEOW_TEST_BIN）');
+      assert.fail('未找到可测 Bridge 运行时（MEOW_TEST_BIN 或 desktop/meow-pet）');
     }
-    t.skip('Bridge 运行时（windows/bridge.mjs 或 MEOW_TEST_BIN）尚未合流到当前分支');
+    t.skip('Bridge 运行时（MEOW_TEST_BIN 或 desktop/meow-pet）尚未构建');
     return;
   }
 
@@ -137,7 +137,7 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     const health = await rawRequest(port, 'GET', '/health');
     assert.equal(health.status, 200);
     assert.equal(health.json.ok, true);
-    assert.ok(['macos-swift', 'windows-node', 'windows-native'].includes(health.json.engine));
+    assert.ok(['meow-go-native', 'macos-swift', 'windows-node', 'windows-native'].includes(health.json.engine));
 
     const packsRes = await rawRequest(port, 'GET', '/api/packs');
     assert.equal(packsRes.status, 200);

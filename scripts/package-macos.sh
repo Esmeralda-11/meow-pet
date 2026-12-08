@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# 构建完全自包含的 macOS MeowPet.app（支持 M 系列 + Intel 通用二进制，朋友下载解压双击即用）
+# 构建完全自包含的 macOS MeowPet.app（统一 Go 单核 + 极薄 Cocoa 原生壳，M 系列 + Intel 通用二进制，零 Python/零 Node）
 set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/go/bin:/usr/local/bin:${PATH}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 RAW_OUT_DIR="${1:-${REPO_ROOT}/dist/macos}"
-ARCH_MODE="${MEOW_MAC_ARCH:-universal}" # universal | arm64 | x86_64
+ARCH_MODE="${MEOW_MAC_ARCH:-universal}" # universal | arm64 | amd64
 
 mkdir -p "${RAW_OUT_DIR}"
 OUT_DIR="$(cd "${RAW_OUT_DIR}" && pwd)"
@@ -16,18 +18,21 @@ APP_DIR="${STAGE_DIR}/MeowPet.app"
 CONTENTS="${APP_DIR}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
 RES_DIR="${CONTENTS}/Resources"
-mkdir -p "${MACOS_DIR}" "${RES_DIR}/templates/dahei/thumbs" "${RES_DIR}/workshop" "${RES_DIR}/tools"
+mkdir -p "${MACOS_DIR}" "${RES_DIR}"
 
-echo "[MeowPet] 编译 macOS 原生引擎 (${ARCH_MODE})..."
-pushd "${REPO_ROOT}/macos-native" >/dev/null
+echo "[MeowPet] 同步嵌入式大黑模板、2.0 极简工坊与图标..."
+node "${REPO_ROOT}/scripts/prepare-desktop-embed.mjs"
+
+echo "[MeowPet] 编译 macOS 统一原生引擎 (${ARCH_MODE})..."
+pushd "${REPO_ROOT}/desktop" >/dev/null
 if [ "${ARCH_MODE}" = "universal" ]; then
-  swift build -c release --arch arm64 --arch x86_64
-  BIN_DIR="$(swift build --show-bin-path -c release --arch arm64 --arch x86_64)"
-  cp "${BIN_DIR}/meow-pet" "${MACOS_DIR}/MeowPet"
+  CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/MeowPet-arm64" .
+  CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/MeowPet-amd64" .
+  lipo -create "${STAGE_DIR}/MeowPet-arm64" "${STAGE_DIR}/MeowPet-amd64" -output "${MACOS_DIR}/MeowPet"
 else
-  swift build -c release --arch "${ARCH_MODE}"
-  BIN_DIR="$(swift build --show-bin-path -c release --arch "${ARCH_MODE}")"
-  cp "${BIN_DIR}/meow-pet" "${MACOS_DIR}/MeowPet"
+  GO_ARCH="${ARCH_MODE}"
+  if [ "${GO_ARCH}" = "x86_64" ]; then GO_ARCH="amd64"; fi
+  CGO_ENABLED=1 GOOS=darwin GOARCH="${GO_ARCH}" go build -trimpath -ldflags="-s -w" -o "${MACOS_DIR}/MeowPet" .
 fi
 popd >/dev/null
 chmod 755 "${MACOS_DIR}/MeowPet"
@@ -46,8 +51,8 @@ cat > "${CONTENTS}/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>MeowPet</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -57,7 +62,6 @@ PLIST
 
 # 2. 生成高清 macOS AppIcon.icns
 ICON_SRC="${REPO_ROOT}/assets/brand/app-icon.png"
-if [ ! -f "${ICON_SRC}" ]; then ICON_SRC="${REPO_ROOT}/adapters/antigravity/assets/logo.png"; fi
 ICONSET="${STAGE_DIR}/AppIcon.iconset"
 mkdir -p "${ICONSET}"
 for pair in "16:icon_16x16.png" "32:icon_16x16@2x.png" "32:icon_32x32.png" "64:icon_32x32@2x.png" \
@@ -69,31 +73,23 @@ for pair in "16:icon_16x16.png" "32:icon_16x16@2x.png" "32:icon_32x32.png" "64:i
 done
 iconutil -c icns "${ICONSET}" -o "${RES_DIR}/AppIcon.icns"
 
-# 3. 打包内置初始模板「大黑」、浏览器工坊前端与可选照片工具
-cp "${REPO_ROOT}/assets/templates/dahei/pack.json" "${RES_DIR}/templates/dahei/pack.json"
-cp "${REPO_ROOT}/assets/templates/dahei/spritesheet.webp" "${RES_DIR}/templates/dahei/spritesheet.webp"
-cp "${REPO_ROOT}/assets/templates/dahei/thumbs/dahei.png" "${RES_DIR}/templates/dahei/thumbs/dahei.png"
-cp "${REPO_ROOT}/workshop/index.html" "${REPO_ROOT}/workshop/styles.css" "${REPO_ROOT}/workshop/app.js" "${REPO_ROOT}/workshop/prompt-kit.js" "${RES_DIR}/workshop/"
-cp "${REPO_ROOT}/tools/photo-synthesizer.py" "${REPO_ROOT}/tools/cartoon_pipeline.py" "${RES_DIR}/tools/"
-chmod 755 "${RES_DIR}/tools/photo-synthesizer.py" "${RES_DIR}/tools/cartoon_pipeline.py"
-
-# 4. 本地 Ad-hoc 签名确保 Apple Silicon 校验通过
+# 3. 本地 Ad-hoc 签名确保 Apple Silicon 校验通过
 codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
 
-# 5. 随包中文说明（ASCII 文件名确保跨平台解压零乱码）
+# 4. 随包中文说明（ASCII 文件名确保跨平台解压零乱码）
 PKG_ROOT="${STAGE_DIR}/pkg"
 mkdir -p "${PKG_ROOT}"
 mv "${APP_DIR}" "${PKG_ROOT}/MeowPet.app"
 cat > "${PKG_ROOT}/README-CN.txt" <<'README'
-MeowPet (macOS 通用原生版 · 支持 Apple Silicon 与 Intel Mac)
+MeowPet 2.0 (macOS 通用原生版 · 支持 Apple Silicon 与 Intel Mac)
 
 【如何使用】
-1. 把 MeowPet.app 拖进「应用程序」文件夹，双击打开即可在桌面看到猫宠。
+1. 把 MeowPet.app 拖进「应用程序」文件夹，双击打开即可在桌面看到猫宠（零 Python / 零 Node.js）。
 2. 首次打开若 macOS 提示“无法验证开发者”：
    - 在访达中右键点击 MeowPet.app → 选择「打开」→ 再次点「打开」；
    - 若仍提示，前往「系统设置 → 隐私与安全性」底部点一次「仍要打开」。
-3. 右键桌面上的猫咪或点击顶部状态栏图标：可切换猫咪、开关头顶信息、隐藏/显示或打开「设置与猫咪工坊」。
-4. 退出后随时在聚焦搜索（Command + 空格）输入 MeowPet 即可重新打开。
+3. 右键猫咪或点击顶部状态栏图标：切换猫咪、激光红点逗猫、打开「猫咪工坊」变出自家小猫、隐藏/显示或退出。
+4. 变出自家猫咪只需 1 张 AI 全身立绘（拖入或粘贴即自动变活，无需任何抠图操作）。
 5. 你的私人猫咪与设置保存在 ~/.meow-pet/packs/，后续升级替换 MeowPet.app 不会丢失任何猫咪。
 README
 
@@ -102,15 +98,15 @@ rm -rf "${OUT_DIR}/MeowPet.app" "${OUT_DIR}/${ZIP_NAME}"
 cp -R "${PKG_ROOT}/MeowPet.app" "${OUT_DIR}/MeowPet.app"
 ditto -c -k --sequesterRsrc "${PKG_ROOT}" "${OUT_DIR}/${ZIP_NAME}"
 
-# 6. 自检压缩包必须真正包含可执行文件与内置大黑资源（防止空包）
+# 5. 自检压缩包完整性（防止空包）
 ZIP_SIZE="$(stat -f%z "${OUT_DIR}/${ZIP_NAME}")"
-if [ "${ZIP_SIZE}" -lt 1000000 ]; then
+if [ "${ZIP_SIZE}" -lt 2000000 ]; then
   echo "[MeowPet] 错误：压缩包体积异常偏小 (${ZIP_SIZE} bytes)" >&2
   exit 1
 fi
 ZIP_LIST="$(unzip -l "${OUT_DIR}/${ZIP_NAME}")"
 grep -q "MeowPet.app/Contents/MacOS/MeowPet" <<< "${ZIP_LIST}"
-grep -q "MeowPet.app/Contents/Resources/templates/dahei/spritesheet.webp" <<< "${ZIP_LIST}"
+grep -q "MeowPet.app/Contents/Resources/AppIcon.icns" <<< "${ZIP_LIST}"
 grep -q "README-CN.txt" <<< "${ZIP_LIST}"
 
 echo "[MeowPet] 打包完成："

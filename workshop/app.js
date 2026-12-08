@@ -1,2637 +1,891 @@
-// 喵宠工坊主逻辑 · Linear × Apple Notes 极简 3 步卡通创建 + 动作帧单行重绘
+// 喵宠 2.0 极简工坊主交互：画廊切猫、30 秒三步变猫、活体微动预览与分层设置
 
 import {
-  DEFAULT_CLIENTS,
-  FINE_STAGE_BATCHES,
-  getFineStageBatch,
-  normalizeCapabilities,
-  isDirectClient,
-  loadLocalAiSettings,
-  saveLocalAiSettings,
-  copyTextSafe,
-  DETAIL_TRAIT_TEMPLATE,
-  buildCartoonPrompt,
-  buildSingleRowPrompt,
-  translateFriendlyError,
+  STYLE_PRESETS, ROW_LABELS_8X11, ROW_LABELS_4X3,
+  buildSingleCatPrompt, loadSessionAiConfig, saveSessionAiConfig,
+  copyTextSafe, sampleDominantCatColor, translateFriendlyError,
 } from './prompt-kit.js';
 
-const ROLE_OPTIONS = [
-  { key: 'front', label: '正面' },
-  { key: 'left_side', label: '左侧面' },
-  { key: 'right_side', label: '右侧面' },
-  { key: 'back', label: '背面' },
-  { key: 'top', label: '顶面' },
-  { key: 'face_closeup', label: '脸部特写' },
-  { key: 'action', label: '动作姿态' },
-];
+const $ = (id) => document.getElementById(id);
+const IS_WIN = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '');
 
-const ROW_DEFS_8X11 = [
-  { row: 0, code: 'R00', cols: [0, 1, 2, 3, 4, 5], label: 'R00 待机' },
-  { row: 1, code: 'R01', cols: [0, 1, 2, 3, 4, 5, 6, 7], label: 'R01 右跑' },
-  { row: 2, code: 'R02', cols: [0, 1, 2, 3, 4, 5, 6, 7], label: 'R02 左跑' },
-  { row: 3, code: 'R03', cols: [0, 1, 2, 3], label: 'R03 挥手' },
-  { row: 4, code: 'R04', cols: [0, 1, 2, 3, 4], label: 'R04 跳跃' },
-  { row: 4, code: 'R04H', cols: [5, 6, 7], label: 'R04 拎起甩动' },
-  { row: 5, code: 'R05', cols: [0, 1, 2, 3, 4, 5, 6, 7], label: 'R05 异常' },
-  { row: 6, code: 'R06', cols: [0, 1, 2, 3, 4, 5], label: 'R06 睡眠' },
-  { row: 7, code: 'R07', cols: [0, 1, 2, 3, 4, 5], label: 'R07 玩毛线' },
-  { row: 8, code: 'R08', cols: [0, 1, 2, 3, 4, 5], label: 'R08 查阅' },
-  { row: 9, code: 'R09', cols: [0, 1, 2, 3, 4, 5, 6, 7], label: 'R09 环视上' },
-  { row: 10, code: 'R10', cols: [0, 1, 2, 3, 4, 5, 6, 7], label: 'R10 环视下' },
-];
-const ROW_LABELS_4X3 = ['R00 待机 / 跳', 'R01 奔跑', 'R02 工作 / 睡眠'];
-
-const initCap = normalizeCapabilities(null);
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'className') el.className = v;
+    else if (k.startsWith('on') && typeof v === 'function') el[k] = v;
+    else if (k === 'disabled') el.disabled = Boolean(v);
+    else el.setAttribute(k, String(v));
+  }
+  for (const ch of children) if (ch !== null && ch !== undefined && ch !== false) el.append(ch);
+  return el;
+}
 
 const state = {
-  packs: [],
-  settings: {},
-  pendingApprovals: [],
-  platform: initCap.platform,
-  hasLocalAiClient: initCap.hasLocalAiClient,
-  capabilitiesLoaded: false,
-
-  // 添加页状态
-  importMode: 'auto',
-  smartFiles: [], // { id, name, dataUrl, roleHint, autoRole, autoRoleLabel, previewDataUrl }
-  smartFlipSide: false,
-  smartAnalysis: null,
-  facets: { front: [], left_side: [], right_side: [], back: [], top: [], face_closeup: [], action: [] },
-  activeFacetTarget: 'front',
-  analyzing: false,
-  synthesizing: false,
-
-  // 卡通流状态
-  createStyle: 'cartoon', // 'cartoon' | 'custom' | 'photo'
-  clients: initCap.clients,
-  selectedClientId: initCap.defaultClientId,
-  cartoonMode: 'fast', // 'fast' | 'full'
-  activeBatchIndex: 1, // 1 | 2 | 3
-  completedBatches: [], // number[]
-  activeSessionId: '',
-  asymmetric: true,
-  customStyleDataUrl: '',
-  customStyleName: '',
-  customStyleVariantKey: '', // 'packId::variantId' 或 ''
-  customStyleText: '',
-  promptManuallyEdited: false,
-  cartoonBusy: false,
-  bundlePrepared: false,
-  cartoonSession: null, // { sessionId, detectedKind, sheetPreviewDataUrl, previews }
-
-  // 动作帧与单行重绘状态
-  benchPackId: '',
-  benchVariantId: '',
-  benchRowDefIdx: 0,
-  benchRow: 0,
-  benchCol: 0,
-  benchActiveCols: [],
-  benchPlaying: true,
-  benchImage: null,
-  benchTimer: 0,
-  benchClientId: initCap.defaultClientId,
-  rowRefDataUrl: '',
-  rowBusy: false,
-  rowBundlePrepared: false,
-  rowRedrawSession: null, // { rowSessionId, previewDataUrl, framePreviews }
-  draggingVariant: null, // { packId, variantId, name }
-  movingVariant: false,
-  movePopoverEl: null,
-  syncSeq: 0,
+  packs: [], settings: {}, pendingApprovals: [], syncSeq: 0, laserTimer: 0,
+  styleId: 'dahei', refPhotoDataUrl: '', promptEdited: false, colorTouched: false,
+  previewImageEl: null, previewBounds: null, previewBase64: '',
+  stageRaf: 0, bounceAt: 0, blinkNextAt: 0, blinkUntil: 0,
+  legacyFileDataUrl: '', legacyNaturalW: 0, legacyNaturalH: 0, menuEl: null,
+  frameModal: { packId: '', variantId: '', cols: 8, rows: 11, row: 0, col: 0, playing: true, timer: 0, sheetCanvas: null, activeCols: [0] },
 };
 
-const $ = (id) => document.getElementById(id);
+const toDataUrl = (b64, mime = 'image/png') => {
+  const s = String(b64 || '').trim();
+  return !s ? '' : (s.startsWith('data:image/') ? s : `data:${mime};base64,${s}`);
+};
 
-function isWindowsPlatform() {
-  return state.platform === 'windows';
-}
-
-function pasteShortcutLabel() {
-  return isWindowsPlatform() ? 'Ctrl+V' : '⌘V';
-}
-
-function fileManagerSelectVerb() {
-  return isWindowsPlatform() ? '在资源管理器选中' : '在访达选中';
+function loadImage(src, crossOrigin = false) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (crossOrigin) img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('无法解析这张图片，请换一张 PNG 或 WebP 图片试试'));
+    img.src = src;
+  });
 }
 
 async function api(path, options = {}) {
   let res;
   try {
-    res = await fetch(path, {
-      headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
-      ...options,
-    });
+    res = await fetch(path, { headers: options.body ? { 'Content-Type': 'application/json' } : undefined, ...options });
   } catch (err) {
-    throw new Error(translateFriendlyError(err?.message || 'networkerror', 0, path));
+    throw Object.assign(new Error(translateFriendlyError(err?.message || 'networkerror', 0, path)), { status: 0 });
   }
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (!res.ok || data.ok === false) {
-    throw new Error(translateFriendlyError(data.error || data.message || '', res.status, path));
+    const msg = translateFriendlyError(data.error || data.message || `HTTP ${res.status}`, res.status, path);
+    throw Object.assign(new Error(msg), { status: res.status, code: data.code || '', data });
   }
   return data;
 }
 
-function readFileAsDataURL(file, { allowSmartShrink = true, maxSheetEdge = 2400 } = {}) {
+const postJson = (path, body = {}) => api(path, { method: 'POST', body: JSON.stringify(body) });
+
+function readFileAsDataURL(file, maxEdge = 2048) {
   return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => {
-      const rawUrl = String(r.result || '');
-      if (!allowSmartShrink || file.type === 'image/gif' || file.size < 1_800_000) {
-        resolve(rawUrl);
-        return;
-      }
-      const img = new Image();
-      img.onload = () => {
-        const w = img.naturalWidth || 0;
-        const h = img.naturalHeight || 0;
-        const looksLikeSheet = (w >= 1400 && h >= 1400) || (w / Math.max(1, h) >= 2.1);
-        const maxEdge = looksLikeSheet ? maxSheetEdge : 1600;
-        const scale = Math.min(1, maxEdge / Math.max(w, h, 1));
-        const nw = Math.max(1, Math.round(w * scale));
-        const nh = Math.max(1, Math.round(h * scale));
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const raw = String(reader.result || '');
+      if (file.type === 'image/gif' || file.size < 1_800_000) return resolve(raw);
+      try {
+        const img = await loadImage(raw);
+        const sc = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+        if (sc >= 1) return resolve(raw);
         const cv = document.createElement('canvas');
-        cv.width = nw;
-        cv.height = nh;
-        const ctx = cv.getContext('2d');
-        ctx.drawImage(img, 0, 0, nw, nh);
-        const out = cv.toDataURL('image/webp', 0.92);
-        resolve(out.startsWith('data:image/webp') ? out : cv.toDataURL('image/png'));
-      };
-      img.onerror = () => resolve(rawUrl);
-      img.src = rawUrl;
+        cv.width = Math.max(1, Math.round(img.naturalWidth * sc));
+        cv.height = Math.max(1, Math.round(img.naturalHeight * sc));
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        resolve(cv.toDataURL('image/png'));
+      } catch { resolve(raw); }
     };
-    r.onerror = () => reject(new Error('读取图片文件失败，请换一张图片重试'));
-    r.readAsDataURL(file);
+    reader.onerror = () => reject(new Error('读取图片失败，请换一张再试'));
+    reader.readAsDataURL(file);
   });
 }
 
-function setStatus(text, tone = '') {
-  const el = $('create-status');
-  el.textContent = text || '';
-  el.className = `status-msg${tone ? ` is-${tone}` : ''}`;
+let toastTimer = 0;
+function showToast(text) {
+  const el = $('toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2800);
 }
 
-function setCartoonStatus(text, tone = '') {
-  const el = $('cartoon-status');
-  el.textContent = text || '';
-  el.className = `status-msg${tone ? ` is-${tone}` : ''}`;
+function openDialog({ title, message = '', defaultValue = null, okText = '确认', danger = false }) {
+  return new Promise((resolve) => {
+    const [dlg, inp, msg, okBtn] = [$('modal-dialog'), $('dialog-input'), $('dialog-msg'), $('btn-dialog-ok')];
+    $('dialog-title').textContent = title;
+    msg.textContent = message;
+    msg.hidden = !message;
+    const isPrompt = defaultValue !== null;
+    inp.hidden = !isPrompt;
+    if (isPrompt) inp.value = defaultValue;
+    okBtn.textContent = okText;
+    okBtn.className = `btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}`;
+    const finish = (val) => { dlg.close(); resolve(val); };
+    $('btn-dialog-cancel').onclick = () => finish(null);
+    $('form-dialog').onsubmit = (e) => { e.preventDefault(); finish(isPrompt ? inp.value.trim() : true); };
+    dlg.oncancel = () => resolve(null);
+    dlg.showModal();
+    if (isPrompt) { inp.focus(); inp.select(); } else okBtn.focus();
+  });
 }
 
-function setRowStatus(text, tone = '') {
-  const el = $('row-redraw-status');
-  el.textContent = text || '';
-  el.className = `status-msg${tone ? ` is-${tone}` : ''}`;
-}
-
-function getClientById(clientId) {
-  return state.clients.find((c) => c.id === clientId)
-    || DEFAULT_CLIENTS.find((c) => c.id === clientId)
-    || state.clients[0]
-    || DEFAULT_CLIENTS[0];
-}
-
-// ── 顶部外观 & 四色主题（零紫色） ──────────────────────────────────────────
+// ── 顶部主题、导航、激光逗猫与高危审批条 ─────────────────────────────────────
 
 function initAppearance() {
-  const savedPal = localStorage.getItem('meow-palette') || 'forest';
-  applyPalette(savedPal);
-  document.querySelectorAll('.tint-dot').forEach((btn) => {
-    btn.addEventListener('click', () => applyPalette(btn.dataset.palette));
-  });
+  const applyPalette = (pal) => {
+    const valid = ['forest', 'graphite', 'amber', 'ocean'].includes(pal) ? pal : 'forest';
+    document.documentElement.dataset.palette = valid;
+    localStorage.setItem('meow-palette', valid);
+    document.querySelectorAll('.tint-dot').forEach((b) => b.classList.toggle('is-active', b.dataset.palette === valid));
+  };
+  applyPalette(localStorage.getItem('meow-palette') || 'forest');
+  document.querySelectorAll('.tint-dot').forEach((b) => { b.onclick = () => applyPalette(b.dataset.palette); });
 
   const themes = ['system', 'light', 'dark'];
   const labels = { system: '自动', light: '浅色', dark: '深色' };
-  let curTheme = localStorage.getItem('meow-theme') || 'system';
+  let cur = localStorage.getItem('meow-theme') || 'system';
   const applyTheme = (t) => {
-    curTheme = t;
-    if (t === 'system') {
-      delete document.documentElement.dataset.theme;
-      localStorage.removeItem('meow-theme');
-    } else {
-      document.documentElement.dataset.theme = t;
-      localStorage.setItem('meow-theme', t);
-    }
-    $('btn-theme').textContent = labels[t];
+    cur = themes.includes(t) ? t : 'system';
+    if (cur === 'system') { delete document.documentElement.dataset.theme; localStorage.removeItem('meow-theme'); }
+    else { document.documentElement.dataset.theme = cur; localStorage.setItem('meow-theme', cur); }
+    $('btn-theme').textContent = labels[cur];
   };
-  applyTheme(curTheme);
-  $('btn-theme').addEventListener('click', () => {
-    applyTheme(themes[(themes.indexOf(curTheme) + 1) % themes.length]);
-  });
+  applyTheme(cur);
+  $('btn-theme').onclick = () => applyTheme(themes[(themes.indexOf(cur) + 1) % themes.length]);
 }
-
-function applyPalette(pal) {
-  const valid = ['forest', 'graphite', 'amber', 'ocean'].includes(pal) ? pal : 'forest';
-  document.documentElement.dataset.palette = valid;
-  localStorage.setItem('meow-palette', valid);
-  document.querySelectorAll('.tint-dot').forEach((b) => {
-    b.classList.toggle('is-active', b.dataset.palette === valid);
-  });
-}
-
-// ── 导航标签 ────────────────────────────────────────────────────────────
 
 function switchTab(tab) {
-  const valid = ['gallery', 'create', 'workbench', 'settings'].includes(tab) ? tab : 'gallery';
+  closeFloatingMenu();
+  const valid = ['gallery', 'create', 'settings'].includes(tab) ? tab : 'gallery';
   document.querySelectorAll('[data-tab]').forEach((btn) => {
     const active = btn.dataset.tab === valid;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
   });
-  ['gallery', 'create', 'workbench', 'settings'].forEach((id) => {
-    $(`panel-${id}`).hidden = id !== valid;
-  });
+  ['gallery', 'create', 'settings'].forEach((id) => { $(`panel-${id}`).hidden = id !== valid; });
   if (location.hash !== `#${valid}`) history.replaceState(null, '', `#${valid}`);
-  if (valid === 'workbench') refreshBenchSelector();
 }
 
-// ── 本机软件能力探测 & 接口配置记忆 ─────────────────────────────────────────
-
-function initLocalApiControls() {
-  const cfg = loadLocalAiSettings();
-  $('sel-direct-provider').value = cfg.provider;
-  $('inp-direct-key').value = cfg.apiKey;
-  $('inp-direct-base-url').value = cfg.baseUrl;
-  $('inp-direct-model').value = cfg.model;
-  $('sel-row-provider').value = cfg.provider;
-  $('inp-row-key').value = cfg.apiKey;
-}
-
-function persistApiControls(source = 'create') {
-  const provider = source === 'bench' ? $('sel-row-provider').value : $('sel-direct-provider').value;
-  const apiKey = source === 'bench' ? $('inp-row-key').value : $('inp-direct-key').value;
-  const baseUrl = $('inp-direct-base-url').value;
-  const model = $('inp-direct-model').value;
-
-  $('sel-direct-provider').value = provider;
-  $('sel-row-provider').value = provider;
-  $('inp-direct-key').value = apiKey;
-  $('inp-row-key').value = apiKey;
-
-  return saveLocalAiSettings({ provider, apiKey, baseUrl, model });
-}
-
-function applyPlatformCopy() {
-  const rowShort = $('row-relay-send-short');
-  if (rowShort) rowShort.textContent = `拖入刚打开的参考图，按 ${pasteShortcutLabel()} 发送`;
-  const lockLbl = $('lbl-click-lock');
-  if (lockLbl) lockLbl.textContent = isWindowsPlatform() ? '穿透锁定（Alt+Shift+W）' : '穿透锁定（⌥⇧W）';
-}
-
-async function loadCapabilities() {
+async function triggerLaserToy() {
+  const btn = $('btn-laser-toy');
   try {
-    const raw = await api('/api/workshop/capabilities');
-    const norm = normalizeCapabilities(raw);
-    state.platform = norm.platform;
-    state.hasLocalAiClient = norm.hasLocalAiClient;
-    state.capabilitiesLoaded = true;
-    state.clients = norm.clients;
-    state.selectedClientId = norm.defaultClientId;
-    state.benchClientId = norm.defaultClientId;
-  } catch {
-    const norm = normalizeCapabilities(null);
-    state.platform = norm.platform;
-    state.hasLocalAiClient = norm.hasLocalAiClient;
-    state.capabilitiesLoaded = true;
-    state.clients = norm.clients;
-    state.selectedClientId = norm.defaultClientId;
-    state.benchClientId = norm.defaultClientId;
-  }
-  applyPlatformCopy();
-  renderCreateClientUI();
-  renderBenchClientUI();
-  syncPromptBox(true);
+    await postJson('/api/toy', { toy: 'laser', durationSec: 25 });
+    btn.classList.add('is-playing');
+    $('lbl-laser-toy').textContent = '逗猫中';
+    showToast('激光红点已放出，快看桌面上的猫咪！');
+    clearTimeout(state.laserTimer);
+    state.laserTimer = setTimeout(() => { btn.classList.remove('is-playing'); $('lbl-laser-toy').textContent = '逗猫'; }, 25000);
+  } catch (err) { showToast(err.message); }
 }
 
-function renderClientPillGroup(container, activeId, onSelect) {
-  container.innerHTML = '';
-  const seenIds = new Set();
-  const seenNames = new Set();
-  for (const client of state.clients) {
-    const idKey = String(client?.id || '').trim().toLowerCase();
-    const nameKey = String(client?.name || '').trim().toLowerCase();
-    if (!idKey || seenIds.has(idKey) || (nameKey && seenNames.has(nameKey))) continue;
-    seenIds.add(idKey);
-    if (nameKey) seenNames.add(nameKey);
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    const active = client.id === activeId;
-    btn.className = `client-pill${active ? ' is-active' : ''}`;
-    btn.setAttribute('role', 'radio');
-    btn.setAttribute('aria-checked', String(active));
-    if (client.showReadyDot) {
-      const dot = document.createElement('span');
-      dot.className = 'ready-dot';
-      dot.title = '本机已就绪';
-      btn.appendChild(dot);
-    }
-    const label = document.createElement('span');
-    label.textContent = client.name;
-    btn.appendChild(label);
-    btn.onclick = () => onSelect(client.id);
-    container.appendChild(btn);
-  }
-}
-
-function selectCreateClient(clientId) {
-  const prev = state.selectedClientId;
-  state.selectedClientId = clientId;
-  // 若工作台尚未单独改动或仍保持同步，一并继承已选软件
-  if (!state.benchClientId || state.benchClientId === prev) {
-    state.benchClientId = clientId;
-    renderBenchClientUI();
-  }
-  renderCreateClientUI();
-  syncPromptBox(true);
-}
-
-function resetFineBatchState() {
-  state.activeBatchIndex = 1;
-  state.completedBatches = [];
-  state.activeSessionId = '';
-}
-
-function renderFineBatchUI() {
-  const bar = $('fine-batch-bar');
-  const pills = $('fine-batch-pills');
-  const hint = $('fine-batch-hint');
-  const genBtn = $('btn-cartoon-generate');
-  const isFull = state.cartoonMode === 'full';
-  if (!bar || !pills) return;
-
-  bar.hidden = !isFull;
-  if (!isFull) {
-    if (genBtn) genBtn.textContent = '生成卡通形象';
-    return;
-  }
-
-  const client = getClientById(state.selectedClientId);
-  const direct = isDirectClient(client);
-  const doneSet = new Set(state.completedBatches);
-  pills.innerHTML = '';
-  for (const b of FINE_STAGE_BATCHES) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    const isActive = b.batchIndex === state.activeBatchIndex;
-    const isDone = doneSet.has(b.batchIndex);
-    btn.className = `fine-batch-pill${isActive ? ' is-active' : ''}${isDone ? ' is-done' : ''}`;
-    btn.setAttribute('role', 'tab');
-    btn.setAttribute('aria-selected', String(isActive));
-    btn.disabled = state.cartoonBusy;
-    const txt = document.createElement('span');
-    txt.textContent = `${b.badge} ${b.title}`;
-    btn.appendChild(txt);
-    if (isDone) {
-      const chk = document.createElement('span');
-      chk.className = 'batch-check';
-      chk.textContent = '✓';
-      btn.appendChild(chk);
-    }
-    btn.onclick = () => {
-      if (state.cartoonBusy) return;
-      state.activeBatchIndex = b.batchIndex;
-      renderFineBatchUI();
-      updateRelayCopyByStyle();
-      syncPromptBox(true);
-    };
-    pills.appendChild(btn);
-  }
-
-  const nextMissing = [1, 2, 3].find((i) => !doneSet.has(i));
-  if (hint) {
-    if (doneSet.size >= 3) {
-      hint.textContent = '3 组 12 格全套精绘已齐活，确认满意即可送上桌面！';
-    } else if (!direct && state.activeBatchIndex > 1 && !doneSet.has(1)) {
-      hint.textContent = '建议先做第 1 组锁定角色画风（也可直接打包本组）';
-    } else if (direct && doneSet.size > 0 && nextMissing) {
-      hint.textContent = `已完成 ${doneSet.size}/3 组，再点一次直接从第 ${nextMissing} 组断点续画`;
-    } else {
-      hint.textContent = '分 3 组 2×2 绘制 12 个独立姿态，弱模型也稳出';
-    }
-  }
-
-  if (genBtn) {
-    genBtn.textContent = (doneSet.size > 0 && doneSet.size < 3 && nextMissing)
-      ? `继续精绘第 ${nextMissing}/3 组`
-      : '生成卡通形象';
-  }
-}
-
-function renderCreateClientUI() {
-  renderClientPillGroup($('create-client-pills'), state.selectedClientId, selectCreateClient);
-  const client = getClientById(state.selectedClientId);
-  const direct = isDirectClient(client);
-
-  const noAiHint = $('no-local-ai-hint');
-  if (noAiHint) {
-    const showHint = state.capabilitiesLoaded && !state.hasLocalAiClient;
-    noAiHint.hidden = !showHint;
-    if (showHint) {
-      noAiHint.textContent = '没装本地 AI？选上方「保留原照」可零 AI 直接做成会动的桌宠；或选「其他画图」打包参考图发给任意网页画图工具再拖回。';
-    }
-  }
-
-  $('cartoon-direct-box').hidden = !direct;
-  $('cartoon-relay-box').hidden = direct;
-  $('direct-api-inline').hidden = client.id !== 'api';
-  $('api-extra-fields').hidden = client.id !== 'api';
-
-  $('btn-mode-full').disabled = false;
-  $('btn-mode-full').title = '';
-  document.querySelectorAll('#seg-cartoon-mode .seg-btn').forEach((b) => {
-    b.classList.toggle('is-active', b.dataset.cartoonMode === state.cartoonMode);
-  });
-
-  const openBtn = $('btn-relay-open-app');
-  openBtn.hidden = !client.canOpenApp;
-  openBtn.textContent = `打开 ${client.name}`;
-  renderFineBatchUI();
-  updateRelayCopyByStyle();
-}
-
-function hasActiveStyleImage() {
-  if (state.createStyle === 'cartoon') return true;
-  if (state.createStyle === 'custom') {
-    return Boolean(state.customStyleDataUrl || state.customStyleVariantKey);
-  }
-  return false;
-}
-
-function updateRelayCopyByStyle() {
-  const hasImg = hasActiveStyleImage();
-  const pasteKey = pasteShortcutLabel();
-  const prepBtn = $('btn-relay-prepare');
-  const sendShort = $('relay-send-short');
-  const importHead = $('relay-import-head');
-  if (state.cartoonMode === 'full') {
-    const idx = state.activeBatchIndex;
-    const b1Done = state.completedBatches.includes(1);
-    if (prepBtn) {
-      prepBtn.textContent = idx === 1
-        ? '打包第 1 组图并复制指令'
-        : `打包第 ${idx} 组图并复制指令（自动附带第 1 组角色锁定图）`;
-    }
-    if (sendShort) {
-      const twoImgs = (idx > 1 && b1Done) || hasImg;
-      sendShort.textContent = twoImgs
-        ? `拖入刚打开的 2 张图，按 ${pasteKey} 发送`
-        : `拖入刚打开的参考图，按 ${pasteKey} 发送`;
-    }
-    if (importHead) importHead.textContent = `3. 拖回第 ${idx} 组 2×2 图`;
-  } else {
-    if (prepBtn) prepBtn.textContent = hasImg ? '打包 2 张图并复制指令' : '打包猫咪参考图并复制指令';
-    if (sendShort) sendShort.textContent = hasImg ? `拖入刚打开的 2 张图，按 ${pasteKey} 发送` : `拖入刚打开的参考图，按 ${pasteKey} 发送`;
-    if (importHead) importHead.textContent = '3. 拖回这里变桌宠';
-  }
-  applyPlatformCopy();
-}
-
-function selectBenchClient(clientId) {
-  state.benchClientId = clientId;
-  renderBenchClientUI();
-}
-
-function renderBenchClientUI() {
-  renderClientPillGroup($('bench-client-pills'), state.benchClientId, selectBenchClient);
-  const client = getClientById(state.benchClientId);
-  const direct = isDirectClient(client);
-
-  $('row-direct-box').hidden = !direct;
-  $('row-relay-box').hidden = direct;
-  $('row-api-inline').hidden = client.id !== 'api';
-
-  const openBtn = $('btn-row-open-app');
-  openBtn.hidden = !client.canOpenApp;
-  openBtn.textContent = `打开 ${client.name}`;
-}
-
-async function openExternalClientApp(clientId, onErr) {
-  const client = getClientById(clientId);
-  if (!client || !client.canOpenApp) return;
-  try {
-    await api('/api/workshop/open-app', {
-      method: 'POST',
-      body: JSON.stringify({ appId: client.id }),
-    });
-  } catch (err) {
-    if (onErr) onErr(err.message);
-  }
-}
-
-// ── 状态同步 ────────────────────────────────────────────────────────────
-
-async function syncState({ forceGallery = false } = {}) {
+async function syncState() {
   const seq = ++state.syncSeq;
   try {
     const data = await api('/api/state');
-    if (seq < state.syncSeq) return; // 丢弃乱序晚到的旧轮询结果，避免展厅短暂闪回
+    if (seq < state.syncSeq) return;
     state.packs = Array.isArray(data.packs) ? data.packs : [];
     state.settings = data.settings || {};
     state.pendingApprovals = Array.isArray(data.pendingApprovals) ? data.pendingApprovals : [];
     $('live-dot').classList.add('is-online');
-    renderTopbarState();
-    if (forceGallery || (!state.draggingVariant && !state.movePopoverEl && !state.movingVariant)) {
-      renderGallery();
-    }
-    renderTargetPackSelect();
-    renderStyleRefSelect();
+
+    const s = state.settings;
+    const activePack = state.packs.find((p) => p.id === s.packId) || state.packs[0];
+    const activeVar = activePack?.variants?.find((v) => v.id === s.variantId) || activePack?.variants?.[0];
+    if (activeVar?.thumbUrl || activeVar?.assetUrl) $('brand-avatar').src = activeVar.thumbUrl || activeVar.assetUrl;
+    $('btn-toggle-pet').textContent = s.petHidden ? '显示' : '隐藏';
+    $('btn-toggle-pet').classList.toggle('is-active', Boolean(s.petHidden));
+
+    if (!state.menuEl) renderGallery();
     renderSettings();
     renderApprovals();
-    if (!$('panel-workbench').hidden && !state.benchPackId && state.packs.length > 0) {
-      refreshBenchSelector();
-    }
-  } catch {
-    if (seq >= state.syncSeq) $('live-dot').classList.remove('is-online');
-  }
-}
-
-function renderTopbarState() {
-  const s = state.settings;
-  const activePack = state.packs.find((p) => p.id === s.packId) || state.packs[0];
-  const activeVar = activePack?.variants?.find((v) => v.id === s.variantId) || activePack?.variants?.[0];
-  if (activeVar?.thumbUrl) $('brand-avatar').src = activeVar.thumbUrl;
-  $('btn-toggle-pet').textContent = s.petHidden ? '显示' : '隐藏';
-  $('btn-toggle-pet').classList.toggle('is-active', Boolean(s.petHidden));
+  } catch { if (seq >= state.syncSeq) $('live-dot').classList.remove('is-online'); }
 }
 
 function renderApprovals() {
   const req = state.pendingApprovals[0];
-  const bar = $('approval-bar');
-  if (!req) {
-    bar.hidden = true;
-    return;
-  }
-  bar.hidden = false;
-  $('approval-cmd').textContent = req.command || req.summary || '敏感命令待确认';
-  $('btn-approve-allow').onclick = async () => {
-    await api('/api/approval/respond', { method: 'POST', body: JSON.stringify({ id: req.id, decision: 'allow' }) });
-    syncState();
-  };
-  $('btn-approve-deny').onclick = async () => {
-    await api('/api/approval/respond', { method: 'POST', body: JSON.stringify({ id: req.id, decision: 'deny' }) });
-    syncState();
-  };
+  $('approval-bar').hidden = !req;
+  if (!req) return;
+  $('approval-cmd').textContent = req.command || req.summary || '外部工具请求执行高危命令';
+  $('btn-approve-allow').onclick = async () => { await postJson('/api/approval/respond', { id: req.id, decision: 'allow' }); syncState(); };
+  $('btn-approve-deny').onclick = async () => { await postJson('/api/approval/respond', { id: req.id, decision: 'deny' }); syncState(); };
 }
 
-// ── 1. 形象展厅 ──────────────────────────────────────────────────────────
+// ── 1. 我的猫咪画廊 ────────────────────────────────────────────────────────
 
-function closeMovePopover() {
-  if (state.movePopoverEl) {
-    state.movePopoverEl.remove();
-    state.movePopoverEl = null;
-  }
+function closeFloatingMenu() {
+  if (state.menuEl) { state.menuEl.remove(); state.menuEl = null; }
+  document.querySelectorAll('.cat-menu-btn.is-open').forEach((b) => b.classList.remove('is-open'));
 }
 
-async function moveVariantToPack(packId, variantId, { targetPackId, targetPackName } = {}) {
-  if (state.movingVariant) return;
-  state.movingVariant = true;
-  closeMovePopover();
-  state.draggingVariant = null;
-  try {
-    const res = await api('/api/workshop/pack/move', {
-      method: 'POST',
-      body: JSON.stringify({ packId, variantId, targetPackId, targetPackName }),
-    });
-    if (res?.moved && state.benchPackId === packId && state.benchVariantId === variantId) {
-      state.benchPackId = res.moved.toPackId;
-      state.benchVariantId = res.moved.toVariantId;
-    }
-    await syncState({ forceGallery: true });
-  } catch (err) {
-    alert(err.message);
-  } finally {
-    state.movingVariant = false;
-  }
-}
+const isSingleVariant = (v) => v.layout === 'single-image' || (Number(v.cols || 1) === 1 && Number(v.rows || 1) === 1);
 
-function openMovePopover(anchorBtn, srcPack, variant, orderedPacks) {
-  closeMovePopover();
-  const pop = document.createElement('div');
-  pop.className = 'move-popover';
-  pop.setAttribute('role', 'menu');
+function openCatCardMenu(btnEl, pack, variant, totalVariants, hasDahei) {
+  closeFloatingMenu();
+  btnEl.classList.add('is-open');
+  const canDelete = totalVariants > 1;
 
-  const others = orderedPacks.filter((p) => !p.isTemplate && p.id !== srcPack.id);
-  for (const dst of others) {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'move-popover-item';
-    const nameEl = document.createElement('span');
-    nameEl.textContent = dst.slotLabel || dst.name || dst.id;
-    const cntEl = document.createElement('span');
-    cntEl.className = 'move-popover-count';
-    cntEl.textContent = String(dst.variants?.length || 0);
-    item.append(nameEl, cntEl);
-    item.onclick = (e) => {
-      e.stopPropagation();
-      moveVariantToPack(srcPack.id, variant.id, { targetPackId: dst.id });
-    };
-    pop.appendChild(item);
-  }
+  const menu = h('div', { className: 'floating-menu', role: 'menu' },
+    h('button', {
+      type: 'button', className: 'menu-item',
+      onclick: async () => {
+        closeFloatingMenu();
+        const next = await openDialog({ title: '给猫咪改名', defaultValue: variant.name, okText: '保存' });
+        if (!next || next === variant.name) return;
+        try {
+          await postJson('/api/workshop/pack/rename', { packId: pack.id, variantId: variant.id, name: next, variantName: next });
+          await syncState();
+          showToast(`已改名为「${next}」`);
+        } catch (err) { showToast(err.message); }
+      },
+    }, '改名'),
+    h('button', {
+      type: 'button', className: 'menu-item is-danger', disabled: !canDelete,
+      onclick: async () => {
+        closeFloatingMenu();
+        if (!canDelete) return;
+        const yes = await openDialog({ title: `删除「${variant.name}」？`, message: '删除后该猫咪将从本地画廊移除。', okText: '确认删除', danger: true });
+        if (!yes) return;
+        try {
+          await postJson('/api/workshop/pack/delete', { packId: pack.id, variantId: variant.id });
+          await syncState();
+          showToast(`已移除「${variant.name}」`);
+        } catch (err) { showToast(err.message); }
+      },
+    }, canDelete ? '删猫' : '删猫（至少留 1 只）'),
+    !hasDahei && h('button', {
+      type: 'button', className: 'menu-item',
+      onclick: async () => { closeFloatingMenu(); await postJson('/api/workshop/pack/restore-dahei'); await syncState(); showToast('已恢复默认「大黑」'); },
+    }, '恢复默认大黑'),
+    !isSingleVariant(variant) && !pack.isTemplate && h('details', { className: 'menu-fold' },
+      h('summary', { className: 'menu-fold-sum' }, '多帧老包维护 ▸'),
+      h('button', {
+        type: 'button', className: 'menu-item',
+        onclick: () => { closeFloatingMenu(); openFrameEditModal(pack, variant); },
+      }, '微调单帧…')
+    )
+  );
 
-  if (others.length > 0) {
-    const sep = document.createElement('div');
-    sep.className = 'move-popover-sep';
-    pop.appendChild(sep);
-  }
-
-  const newItem = document.createElement('button');
-  newItem.type = 'button';
-  newItem.className = 'move-popover-item is-new';
-  newItem.textContent = '+ 新建分组…';
-  newItem.onclick = async (e) => {
-    e.stopPropagation();
-    closeMovePopover();
-    const name = prompt('新建分组名称');
-    if (!name || !name.trim()) return;
-    await moveVariantToPack(srcPack.id, variant.id, { targetPackName: name.trim() });
-  };
-  pop.appendChild(newItem);
-
-  document.body.appendChild(pop);
-  state.movePopoverEl = pop;
-
-  const rect = anchorBtn.getBoundingClientRect();
-  const pw = pop.offsetWidth || 168;
-  const ph = pop.offsetHeight || 96;
-  const left = Math.min(window.innerWidth - pw - 10, Math.max(10, rect.right - pw));
-  const top = (rect.bottom + ph + 10 <= window.innerHeight) ? rect.bottom + 6 : Math.max(10, rect.top - ph - 6);
-  pop.style.left = `${left}px`;
-  pop.style.top = `${top}px`;
+  document.body.appendChild(menu);
+  state.menuEl = menu;
+  const r = btnEl.getBoundingClientRect();
+  const [mw, mh] = [menu.offsetWidth || 156, menu.offsetHeight || 96];
+  menu.style.left = `${Math.min(window.innerWidth - mw - 12, Math.max(12, r.right - mw))}px`;
+  menu.style.top = `${r.bottom + mh + 12 <= window.innerHeight ? r.bottom + 6 : Math.max(12, r.top - mh - 6)}px`;
 }
 
 function renderGallery() {
-  closeMovePopover();
   const root = $('gallery-list');
   root.innerHTML = '';
-  const ordered = [...state.packs].sort((a, b) => {
-    const aInit = a.id === 'dahei';
-    const bInit = b.id === 'dahei';
-    if (aInit !== bInit) return Number(aInit) - Number(bInit);
-    return (a.id || '').localeCompare(b.id || '');
-  });
-  const totalVariants = ordered.reduce((n, p) => n + (p.variants?.length || 0), 0);
+  const ordered = [...state.packs].sort((a, b) => (
+    (a.id === 'dahei') !== (b.id === 'dahei') ? (a.id === 'dahei' ? 1 : -1) : (a.id || '').localeCompare(b.id || '')
+  ));
+  const totalVariants = ordered.reduce((acc, p) => acc + (p.variants?.length || 0), 0);
+  const hasDahei = ordered.some((p) => (p.variants || []).some((v) => v.id === 'dahei'));
+  $('btn-restore-dahei').hidden = hasDahei;
 
   for (const pack of ordered) {
-    const isReadonly = Boolean(pack.isTemplate);
-    const card = document.createElement('div');
-    card.className = 'card';
-    card.dataset.packId = pack.id;
+    const head = h('div', { className: 'pack-head' },
+      h('div', { className: 'pack-title-row' },
+        h('h2', { className: 'pack-title' }, pack.slotLabel || pack.name || pack.id),
+        h('span', { className: 'count-chip' }, `${pack.variants?.length || 0} 只`)
+      ),
+      !pack.isTemplate && h('button', {
+        type: 'button', className: 'btn btn-ghost btn-xs',
+        onclick: async () => {
+          const next = await openDialog({ title: '修改分组名称', defaultValue: pack.name, okText: '保存' });
+          if (next && next !== pack.name) { await postJson('/api/workshop/pack/rename', { packId: pack.id, name: next }); syncState(); }
+        },
+      }, '分组改名')
+    );
 
-    if (!isReadonly) {
-      card.addEventListener('dragover', (e) => {
-        if (!state.draggingVariant || state.draggingVariant.packId === pack.id) return;
-        e.preventDefault();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-        card.classList.add('is-drop-target');
-      });
-      card.addEventListener('dragleave', (e) => {
-        if (!card.contains(e.relatedTarget)) card.classList.remove('is-drop-target');
-      });
-      card.addEventListener('drop', (e) => {
-        card.classList.remove('is-drop-target');
-        const drag = state.draggingVariant;
-        if (!drag || drag.packId === pack.id) return;
-        e.preventDefault();
-        moveVariantToPack(drag.packId, drag.variantId, { targetPackId: pack.id });
-      });
-    }
-
-    const head = document.createElement('div');
-    head.className = 'pack-head';
-
-    const titleRow = document.createElement('div');
-    titleRow.className = 'pack-title-row';
-    const h = document.createElement('h2');
-    h.className = 'pack-title';
-    h.textContent = pack.slotLabel || pack.name || pack.id;
-    const count = document.createElement('span');
-    count.className = 'count-chip';
-    count.textContent = `${pack.variants.length}`;
-    titleRow.append(h, count);
-
-    const actions = document.createElement('div');
-    actions.className = 'row-inline';
-    if (!isReadonly) {
-      const addBtn = document.createElement('button');
-      addBtn.type = 'button';
-      addBtn.className = 'btn btn-ghost btn-sm';
-      addBtn.textContent = '+ 添加';
-      addBtn.onclick = () => {
-        switchTab('create');
-        $('sel-target-pack').value = pack.id;
-        $('sel-target-pack').dataset.userPicked = '1';
-        updatePackNameVisibility();
-      };
-      const renBtn = document.createElement('button');
-      renBtn.type = 'button';
-      renBtn.className = 'btn btn-ghost btn-sm';
-      renBtn.textContent = '改名';
-      renBtn.onclick = async () => {
-        const next = prompt('分组名称', pack.name);
-        if (!next || !next.trim()) return;
-        await api('/api/workshop/pack/rename', {
-          method: 'POST',
-          body: JSON.stringify({ packId: pack.id, name: next.trim() }),
-        });
-        syncState({ forceGallery: true });
-      };
-      actions.append(addBtn, renBtn);
-    }
-    head.append(titleRow, actions);
-
-    const grid = document.createElement('div');
-    grid.className = 'variants-grid';
-    for (const v of pack.variants) {
-      const wrap = document.createElement('div');
-      wrap.className = 'variant-wrap';
-
-      if (!isReadonly) {
-        wrap.draggable = true;
-        wrap.addEventListener('dragstart', (e) => {
-          if (e.target && e.target.closest && e.target.closest('.variant-tools')) {
-            e.preventDefault();
-            return;
-          }
-          closeMovePopover();
-          state.draggingVariant = { packId: pack.id, variantId: v.id, name: v.name };
-          wrap.classList.add('is-dragging');
-          if (e.dataTransfer) {
-            e.dataTransfer.effectAllowed = 'move';
-            e.dataTransfer.setData('text/plain', `${pack.id}/${v.id}`);
-          }
-        });
-        wrap.addEventListener('dragend', () => {
-          state.draggingVariant = null;
-          wrap.classList.remove('is-dragging');
-          document.querySelectorAll('.card.is-drop-target').forEach((c) => c.classList.remove('is-drop-target'));
-        });
+    const grid = h('div', { className: 'cat-grid' });
+    for (const v of pack.variants || []) {
+      const active = state.settings.packId === pack.id && state.settings.variantId === v.id;
+      const card = h('div', { className: `cat-card${active ? ' is-active' : ''}` },
+        h('button', {
+          type: 'button', className: 'cat-select-btn',
+          onclick: async () => {
+            try { await postJson('/api/settings', { packId: pack.id, variantId: v.id }); await syncState(); }
+            catch (err) { showToast(err.message); }
+          },
+        },
+          h('img', { className: 'cat-thumb', src: v.thumbUrl || v.assetUrl || '', alt: v.name }),
+          h('span', { className: 'cat-name' }, v.name),
+          h('div', { className: 'cat-badges' },
+            h('span', { className: 'type-badge' }, isSingleVariant(v) ? '单图微动' : '多帧动作'),
+            active && h('span', { className: 'active-badge' }, '陪伴中')
+          )
+        )
+      );
+      if (!pack.isTemplate) {
+        const menuBtn = h('button', {
+          type: 'button', className: 'cat-menu-btn', title: '更多操作', 'aria-label': `${v.name} 更多操作`,
+          onclick: (e) => { e.stopPropagation(); openCatCardMenu(menuBtn, pack, v, totalVariants, hasDahei); },
+        }, '⋯');
+        card.appendChild(menuBtn);
       }
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      const selected = state.settings.packId === pack.id && state.settings.variantId === v.id;
-      btn.className = `variant-btn${selected ? ' is-selected' : ''}`;
-      btn.innerHTML = `<img src="${v.thumbUrl || v.assetUrl || ''}" alt="" draggable="false" /><span class="variant-name"></span>`;
-      btn.querySelector('.variant-name').textContent = v.name;
-      btn.onclick = async () => {
-        await api('/api/settings', {
-          method: 'POST',
-          body: JSON.stringify({ packId: pack.id, variantId: v.id, petHidden: false }),
-        });
-        syncState({ forceGallery: true });
-      };
-      wrap.appendChild(btn);
-
-      if (!isReadonly) {
-        const tools = document.createElement('div');
-        tools.className = 'variant-tools';
-        const mBtn = document.createElement('button');
-        mBtn.type = 'button';
-        mBtn.draggable = false;
-        mBtn.className = 'mini-act';
-        mBtn.title = '移动到其他分组';
-        mBtn.textContent = '⇄';
-        mBtn.onclick = (e) => {
-          e.stopPropagation();
-          openMovePopover(mBtn, pack, v, ordered);
-        };
-        const rBtn = document.createElement('button');
-        rBtn.type = 'button';
-        rBtn.draggable = false;
-        rBtn.className = 'mini-act';
-        rBtn.title = '改名';
-        rBtn.textContent = '✎';
-        rBtn.onclick = async (e) => {
-          e.stopPropagation();
-          const next = prompt('角色名称', v.name);
-          if (!next || !next.trim()) return;
-          await api('/api/workshop/pack/rename', {
-            method: 'POST',
-            body: JSON.stringify({ packId: pack.id, variantId: v.id, variantName: next.trim() }),
-          });
-          syncState({ forceGallery: true });
-        };
-        const dBtn = document.createElement('button');
-        dBtn.type = 'button';
-        dBtn.draggable = false;
-        dBtn.className = 'mini-act is-danger';
-        const canDelete = totalVariants > 1;
-        dBtn.disabled = !canDelete;
-        dBtn.title = canDelete ? '删除' : '桌面至少需保留 1 只猫咪';
-        dBtn.textContent = '×';
-        dBtn.onclick = async (e) => {
-          e.stopPropagation();
-          if (totalVariants <= 1) return;
-          if (!confirm(`删除「${v.name}」？`)) return;
-          try {
-            await api('/api/workshop/pack/delete', {
-              method: 'POST',
-              body: JSON.stringify({ packId: pack.id, variantId: v.id }),
-            });
-            syncState({ forceGallery: true });
-          } catch (err) {
-            alert(err.message);
-          }
-        };
-        tools.append(mBtn, rBtn, dBtn);
-        wrap.appendChild(tools);
-      }
-
-      grid.appendChild(wrap);
-    }
-
-    card.append(head, grid);
-    root.appendChild(card);
-  }
-
-  // 若用户此前彻底删除了初始大黑，在展厅底部提供安静的一键恢复入口
-  const hasDahei = ordered.some((p) => p.variants.some((v) => v.id === 'dahei'));
-  if (!hasDahei) {
-    const bar = document.createElement('div');
-    bar.className = 'row-between';
-    bar.style.padding = '2px 4px';
-    const restoreBtn = document.createElement('button');
-    restoreBtn.type = 'button';
-    restoreBtn.className = 'btn btn-ghost btn-sm';
-    restoreBtn.textContent = '+ 恢复初始「大黑」';
-    restoreBtn.onclick = async () => {
-      await api('/api/workshop/pack/restore-dahei', { method: 'POST', body: '{}' });
-      syncState({ forceGallery: true });
-    };
-    bar.appendChild(restoreBtn);
-    root.appendChild(bar);
-  }
-}
-
-// ── 2. 添加页（3 步流程：照片与名字 → 选样子 → 选你用的软件） ─────────────
-
-function renderTargetPackSelect() {
-  const sel = $('sel-target-pack');
-  const prev = sel.value;
-  sel.innerHTML = '';
-  const editablePacks = state.packs.filter((p) => !p.isTemplate);
-  const sortedPacks = [...editablePacks].sort((a, b) => Number(a.id === 'dahei') - Number(b.id === 'dahei'));
-  for (const p of sortedPacks) {
-    const opt = document.createElement('option');
-    opt.value = p.id;
-    opt.textContent = p.slotLabel || p.name;
-    sel.appendChild(opt);
-  }
-  const newOpt = document.createElement('option');
-  newOpt.value = '__new__';
-  newOpt.textContent = '+ 新建分组';
-  sel.appendChild(newOpt);
-  const userPicked = sel.dataset.userPicked === '1';
-  if (userPicked && prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
-  else if (!userPicked && sortedPacks.length > 0) sel.value = sortedPacks[0].id;
-  else if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
-  else sel.value = '__new__';
-  updatePackNameVisibility();
-}
-
-function updatePackNameVisibility() {
-  $('field-pack-name').hidden = $('sel-target-pack').value !== '__new__';
-}
-
-function renderStyleRefSelect() {
-  const sel = $('sel-custom-variant');
-  if (!sel) return;
-  const prev = state.customStyleVariantKey || sel.value;
-  sel.innerHTML = '';
-
-  const noneOpt = document.createElement('option');
-  noneOpt.value = '';
-  noneOpt.textContent = '或参考已有猫咪…';
-  sel.appendChild(noneOpt);
-
-  for (const p of state.packs) {
-    const isTpl = Boolean(p.isTemplate || p.id === 'dahei');
-    for (const v of p.variants || []) {
-      const opt = document.createElement('option');
-      opt.value = `${isTpl ? 'template' : 'variant'}::${p.id}::${v.id}`;
-      opt.dataset.label = v.name || v.id;
-      opt.dataset.thumb = v.thumbUrl || v.assetUrl || '';
-      opt.textContent = `${v.name}（${p.slotLabel || p.name}）`;
-      sel.appendChild(opt);
-    }
-  }
-
-  if (prev && [...sel.options].some((o) => o.value === prev)) {
-    sel.value = prev;
-    state.customStyleVariantKey = prev;
-  } else {
-    sel.value = '';
-    state.customStyleVariantKey = '';
-  }
-  updateCustomStyleControls();
-}
-
-function updateCustomStyleControls() {
-  const chip = $('custom-style-chip');
-  const chipImg = $('img-custom-style');
-  const chipLbl = $('lbl-custom-style');
-  const cardImg = $('style-custom-thumb');
-  const cardIcon = $('style-custom-icon');
-
-  let previewSrc = '';
-  let previewLabel = '';
-  if (state.customStyleDataUrl) {
-    previewSrc = state.customStyleDataUrl;
-    previewLabel = state.customStyleName || '自定义风格图';
-  } else if (state.customStyleVariantKey) {
-    const sel = $('sel-custom-variant');
-    const opt = [...(sel?.options || [])].find((o) => o.value === state.customStyleVariantKey);
-    previewSrc = opt?.dataset?.thumb || '';
-    previewLabel = opt?.dataset?.label ? `参考：${opt.dataset.label}` : '已有猫咪画风';
-  }
-
-  if (chip) chip.hidden = !previewSrc;
-  if (previewSrc && chipImg) chipImg.src = previewSrc;
-  if (chipLbl) chipLbl.textContent = previewLabel;
-
-  if (cardImg && cardIcon) {
-    if (previewSrc) {
-      cardImg.src = previewSrc;
-      cardImg.hidden = false;
-      cardIcon.hidden = true;
-    } else {
-      cardImg.hidden = true;
-      cardIcon.hidden = false;
-    }
-  }
-
-  // 同步快捷画风词高亮
-  const curText = (state.customStyleText || '').trim();
-  document.querySelectorAll('#style-preset-chips .preset-chip').forEach((btn) => {
-    btn.classList.toggle('is-active', curText === btn.dataset.stylePreset);
-  });
-  updateRelayCopyByStyle();
-}
-
-function getSelectedStyleContext() {
-  if (state.createStyle === 'cartoon') {
-    return { styleType: 'template', styleLabel: '大黑', styleText: '' };
-  }
-  const styleText = (state.customStyleText || '').trim();
-  if (state.customStyleDataUrl) {
-    return { styleType: 'custom', styleLabel: state.customStyleName || '自定义参考画风', styleText };
-  }
-  if (state.customStyleVariantKey) {
-    const sel = $('sel-custom-variant');
-    const opt = [...(sel?.options || [])].find((o) => o.value === state.customStyleVariantKey);
-    return { styleType: 'variant', styleLabel: opt?.dataset?.label || '已有猫咪', styleText };
-  }
-  return { styleType: 'text-only', styleLabel: styleText || '自定义画风', styleText };
-}
-
-function getStyleRefPayload() {
-  if (state.createStyle === 'cartoon') {
-    return { type: 'template', packId: 'dahei', variantId: 'dahei', styleText: '' };
-  }
-  const styleText = (state.customStyleText || '').trim();
-  if (state.customStyleDataUrl) {
-    return { type: 'custom', dataUrl: state.customStyleDataUrl, styleText };
-  }
-  if (state.customStyleVariantKey) {
-    const [kind, packId, variantId] = state.customStyleVariantKey.split('::');
-    return {
-      type: kind === 'variant' ? 'variant' : 'template',
-      packId: packId || 'dahei',
-      variantId: variantId || 'dahei',
-      styleText,
-    };
-  }
-  if (!styleText) {
-    $('inp-custom-style-text')?.focus();
-    throw new Error('请先上传风格参考图，或填写/点选画风描述');
-  }
-  return { type: 'text-only', styleText };
-}
-
-function syncPromptBox(force = false) {
-  if (!force && state.promptManuallyEdited) return;
-  const client = getClientById(state.selectedClientId);
-  const ctx = getSelectedStyleContext();
-  const text = buildCartoonPrompt({
-    clientId: client.id,
-    clientName: client.name,
-    mode: state.cartoonMode,
-    batchIndex: state.cartoonMode === 'full' ? state.activeBatchIndex : 1,
-    catName: $('inp-cat-name').value.trim(),
-    trait: $('inp-cartoon-trait').value.trim(),
-    styleType: ctx.styleType,
-    styleLabel: ctx.styleLabel,
-    styleText: ctx.styleText,
-    asymmetric: state.asymmetric,
-  });
-  $('txt-cartoon-prompt').value = text;
-  if (force) {
-    state.promptManuallyEdited = false;
-    $('btn-reset-prompt').hidden = true;
-  }
-}
-
-function setAsymmetric(checked) {
-  state.asymmetric = Boolean(checked);
-  $('chk-asymmetric').checked = state.asymmetric;
-  $('chk-photo-asymmetric').checked = state.asymmetric;
-  syncPromptBox(true);
-}
-
-function switchCreateStyle(style) {
-  state.createStyle = ['cartoon', 'custom', 'photo'].includes(style) ? style : 'cartoon';
-  document.querySelectorAll('[data-create-style]').forEach((card) => {
-    const active = card.dataset.createStyle === state.createStyle;
-    card.classList.toggle('is-selected', active);
-    card.setAttribute('aria-checked', String(active));
-  });
-  $('custom-style-panel').hidden = state.createStyle !== 'custom';
-  $('photo-direct-footer').hidden = state.createStyle !== 'photo';
-  $('step-software').hidden = state.createStyle === 'photo';
-  updateRelayCopyByStyle();
-  syncPromptBox(true);
-  updateSynthesizeButton();
-}
-
-function switchImportMode(mode) {
-  state.importMode = mode === 'faceted' ? 'faceted' : 'auto';
-  document.querySelectorAll('[data-import-mode]').forEach((b) => {
-    const active = b.dataset.importMode === state.importMode;
-    b.classList.toggle('is-active', active);
-    b.setAttribute('aria-selected', String(active));
-  });
-  $('box-import-auto').hidden = state.importMode !== 'auto';
-  $('box-import-faceted').hidden = state.importMode !== 'faceted';
-  updateSynthesizeButton();
-}
-
-function collectInputFilesForCartoon() {
-  const facetList = [];
-  for (const r of ROLE_OPTIONS) {
-    for (const it of state.facets[r.key] || []) {
-      facetList.push({ name: it.name, dataUrl: it.dataUrl, roleHint: r.key });
-    }
-  }
-  if (state.importMode === 'faceted' && facetList.length > 0) return facetList;
-  if (state.smartFiles.length > 0) {
-    return state.smartFiles.map((f) => ({
-      name: f.name,
-      dataUrl: f.dataUrl,
-      roleHint: f.roleHint === 'auto' ? (f.autoRole || '') : f.roleHint,
-    }));
-  }
-  return facetList;
-}
-
-function getFirstPhotoPreviewUrl() {
-  if (state.smartFiles.length > 0) {
-    return state.smartFiles[0].previewDataUrl || state.smartFiles[0].dataUrl;
-  }
-  for (const r of ROLE_OPTIONS) {
-    if (state.facets[r.key]?.length) return state.facets[r.key][0].dataUrl;
-  }
-  return '';
-}
-
-function updateStylePhotoCardThumb() {
-  const url = getFirstPhotoPreviewUrl();
-  const img = $('style-photo-thumb');
-  const icon = $('style-photo-icon');
-  if (url) {
-    img.src = url;
-    img.hidden = false;
-    icon.hidden = true;
-  } else {
-    img.removeAttribute('src');
-    img.hidden = true;
-    icon.hidden = false;
-  }
-}
-
-async function addSmartFiles(fileList) {
-  const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/'));
-  if (!files.length) return;
-  const remain = Math.max(0, 16 - state.smartFiles.length);
-  for (const file of files.slice(0, remain)) {
-    const dataUrl = await readFileAsDataURL(file);
-    state.smartFiles.push({
-      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      name: file.name || `photo_${state.smartFiles.length + 1}.png`,
-      dataUrl,
-      roleHint: 'auto',
-      autoRole: '',
-      autoRoleLabel: '',
-      previewDataUrl: dataUrl,
-    });
-    if (!$('inp-cat-name').value.trim()) {
-      $('inp-cat-name').value = (file.name || '').replace(/\.[^.]+$/, '').slice(0, 16);
-      syncPromptBox(true);
-    }
-  }
-  renderSmartItems();
-  updateStylePhotoCardThumb();
-  updateSynthesizeButton();
-  await runSmartAnalyze();
-}
-
-async function runSmartAnalyze() {
-  if (!state.smartFiles.length) {
-    state.smartAnalysis = null;
-    $('analyze-quiet-note').textContent = '';
-    $('smart-mode-label').textContent = '';
-    renderSmartItems();
-    renderSmartViews();
-    updateStylePhotoCardThumb();
-    return;
-  }
-  state.analyzing = true;
-  $('analyze-quiet-note').textContent = '正在识别方向…';
-  updateSynthesizeButton();
-  try {
-    const res = await api('/api/workshop/analyze', {
-      method: 'POST',
-      body: JSON.stringify({
-        layout: 'auto',
-        flipSide: state.smartFlipSide,
-        files: state.smartFiles.map((f) => ({
-          name: f.name,
-          dataUrl: f.dataUrl,
-          roleHint: f.roleHint === 'auto' ? '' : f.roleHint,
-          manualRole: f.roleHint === 'auto' ? '' : f.roleHint,
-        })),
-      }),
-    });
-    state.smartAnalysis = res;
-    if (Array.isArray(res.items)) {
-      res.items.forEach((it, idx) => {
-        if (!state.smartFiles[idx]) return;
-        state.smartFiles[idx].autoRole = it.autoRole || it.role || '';
-        state.smartFiles[idx].autoRoleLabel = it.autoRoleLabel || it.roleLabel || '正面';
-        if (it.previewDataUrl) state.smartFiles[idx].previewDataUrl = it.previewDataUrl;
-      });
-    }
-    if (res.suggestedColor && /^#[0-9a-fA-F]{6}$/.test(res.suggestedColor)) {
-      $('inp-cat-color').value = res.suggestedColor;
-    }
-    $('smart-mode-label').textContent = res.modeLabel || '';
-    $('analyze-quiet-note').textContent = '';
-    if (state.createStyle === 'photo' && res.warnings?.length) {
-      setStatus(res.warnings[0], 'error');
-    }
-  } catch (err) {
-    $('analyze-quiet-note').textContent = '';
-    if (state.createStyle === 'photo') setStatus(err.message, 'error');
-  } finally {
-    state.analyzing = false;
-    renderSmartItems();
-    renderSmartViews();
-    updateStylePhotoCardThumb();
-    updateSynthesizeButton();
-  }
-}
-
-function removeSmartFileAt(idx) {
-  state.smartFiles.splice(idx, 1);
-  renderSmartItems();
-  updateStylePhotoCardThumb();
-  updateSynthesizeButton();
-  runSmartAnalyze();
-}
-
-function renderSmartItems() {
-  const has = state.smartFiles.length > 0;
-  $('smart-workspace').hidden = !has;
-  $('smart-empty-hint').hidden = has;
-  $('btn-smart-clear').hidden = !has;
-  $('step1-thumbs-strip').hidden = !has;
-  $('smart-drop-label').textContent = has
-    ? `已添加 ${state.smartFiles.length} 张猫咪照片 · 可继续拖放或粘贴追加`
-    : '拖放、粘贴或选择 1–16 张猫咪照片';
-
-  // 首屏极简缩略条
-  const strip = $('step1-thumbs-strip');
-  strip.innerHTML = '';
-  if (has) {
-    state.smartFiles.forEach((item, idx) => {
-      const th = document.createElement('div');
-      th.className = 'quick-thumb';
-      const img = document.createElement('img');
-      img.src = item.previewDataUrl || item.dataUrl;
-      img.alt = item.name;
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'quick-thumb-del';
-      del.title = '移除';
-      del.textContent = '×';
-      del.onclick = () => removeSmartFileAt(idx);
-      th.append(img, del);
-      strip.appendChild(th);
-    });
-    if (state.smartFiles.length < 16) {
-      const addBtn = document.createElement('button');
-      addBtn.type = 'button';
-      addBtn.className = 'quick-thumb-add';
-      addBtn.title = '继续添加照片';
-      addBtn.textContent = '+';
-      addBtn.onclick = () => $('inp-smart-files').click();
-      strip.appendChild(addBtn);
-    }
-  }
-
-  // 折叠内每张照片方向调整网格
-  const grid = $('smart-items-grid');
-  grid.innerHTML = '';
-  state.smartFiles.forEach((item, idx) => {
-    const card = document.createElement('div');
-    card.className = 'photo-card';
-
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'photo-del';
-    del.textContent = '×';
-    del.title = '移除';
-    del.onclick = () => removeSmartFileAt(idx);
-
-    const box = document.createElement('div');
-    box.className = 'photo-thumb-box';
-    const img = document.createElement('img');
-    img.src = item.previewDataUrl || item.dataUrl;
-    img.alt = item.name;
-    box.appendChild(img);
-
-    const sel = document.createElement('select');
-    sel.className = 'role-select';
-    sel.setAttribute('aria-label', `${item.name} 方向标注`);
-    const autoOpt = document.createElement('option');
-    autoOpt.value = 'auto';
-    autoOpt.textContent = item.autoRoleLabel ? `自动（${item.autoRoleLabel}）` : '自动识别';
-    sel.appendChild(autoOpt);
-    for (const r of ROLE_OPTIONS) {
-      const o = document.createElement('option');
-      o.value = r.key;
-      o.textContent = r.label;
-      sel.appendChild(o);
-    }
-    sel.value = item.roleHint || 'auto';
-    sel.onchange = () => {
-      item.roleHint = sel.value;
-      runSmartAnalyze();
-    };
-
-    card.append(del, box, sel);
-    grid.appendChild(card);
-  });
-}
-
-function renderSmartViews() {
-  const strip = $('smart-views-strip');
-  strip.innerHTML = '';
-  const raw = state.smartAnalysis?.views;
-  const list = [];
-  if (Array.isArray(raw)) {
-    for (const v of raw) {
-      if (v && v.dataUrl) list.push({ label: v.label || v.role || '预览', dataUrl: v.dataUrl });
-    }
-  } else if (raw && typeof raw === 'object') {
-    const order = [
-      ['front', '正面'], ['left_side', '左侧面'], ['right_side', '右侧面'],
-      ['side', '侧面'], ['back', '背面'], ['top', '顶面'], ['face_closeup', '脸部特写'],
-    ];
-    for (const [key, label] of order) {
-      if (raw[key]) list.push({ label, dataUrl: raw[key] });
-    }
-  }
-  for (const item of list) {
-    const card = document.createElement('div');
-    card.className = 'view-card';
-    card.innerHTML = `<div class="view-card-img"><img alt="" /></div><span class="view-card-label"></span>`;
-    card.querySelector('img').src = item.dataUrl;
-    card.querySelector('.view-card-label').textContent = item.label;
-    strip.appendChild(card);
-  }
-}
-
-function renderFacetedGrid() {
-  const grid = $('facets-grid');
-  grid.innerHTML = '';
-  let total = 0;
-  for (const role of ROLE_OPTIONS) {
-    const items = state.facets[role.key] || [];
-    total += items.length;
-    const slot = document.createElement('div');
-    slot.className = 'facet-slot';
-
-    const head = document.createElement('div');
-    head.className = 'facet-head';
-    head.innerHTML = `<span>${role.label}</span><span class="count-chip">${items.length || ''}</span>`;
-    if (!items.length) head.querySelector('.count-chip').hidden = true;
-
-    const area = document.createElement('div');
-    area.className = `facet-area${items.length ? '' : ' is-empty'}`;
-    area.tabIndex = 0;
-    area.setAttribute('role', 'button');
-    area.setAttribute('aria-label', `上传${role.label}`);
-
-    items.forEach((it, idx) => {
-      const th = document.createElement('div');
-      th.className = 'facet-thumb';
-      th.innerHTML = `<img src="${it.dataUrl}" alt="" /><button type="button" title="移除">×</button>`;
-      th.querySelector('button').onclick = (e) => {
-        e.stopPropagation();
-        items.splice(idx, 1);
-        renderFacetedGrid();
-        updateStylePhotoCardThumb();
-        updateSynthesizeButton();
-      };
-      area.appendChild(th);
-    });
-
-    area.onclick = () => {
-      state.activeFacetTarget = role.key;
-      $('inp-facet-files').click();
-    };
-    area.ondragover = (e) => {
-      e.preventDefault();
-      area.classList.add('is-dragover');
-    };
-    area.ondragleave = () => area.classList.remove('is-dragover');
-    area.ondrop = async (e) => {
-      e.preventDefault();
-      area.classList.remove('is-dragover');
-      await addFacetFiles(role.key, e.dataTransfer?.files);
-    };
-
-    slot.append(head, area);
-    grid.appendChild(slot);
-  }
-  $('btn-facet-clear').hidden = total === 0;
-}
-
-async function addFacetFiles(roleKey, fileList) {
-  const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/'));
-  if (!files.length) return;
-  for (const f of files) {
-    const dataUrl = await readFileAsDataURL(f);
-    state.facets[roleKey].push({ name: f.name, dataUrl });
-    if (!$('inp-cat-name').value.trim()) {
-      $('inp-cat-name').value = (f.name || '').replace(/\.[^.]+$/, '').slice(0, 16);
-      syncPromptBox(true);
-    }
-  }
-  renderFacetedGrid();
-  updateStylePhotoCardThumb();
-  updateSynthesizeButton();
-}
-
-function updateSynthesizeButton() {
-  const facetTotal = Object.values(state.facets).reduce((n, arr) => n + arr.length, 0);
-  const ready = state.importMode === 'auto' ? state.smartFiles.length > 0 : facetTotal > 0;
-  $('btn-synthesize').disabled = !ready || state.analyzing || state.synthesizing;
-  $('btn-synthesize').textContent = state.synthesizing ? '合成中…' : '生成并启用';
-}
-
-async function runSynthesize() {
-  state.synthesizing = true;
-  updateSynthesizeButton();
-  setStatus('正在自动抠图、对齐并合成全套动作…');
-  try {
-    const packId = $('sel-target-pack').value;
-    const packName = packId === '__new__' ? ($('inp-pack-name').value.trim() || '我的猫咪') : '';
-    const variantName = $('inp-cat-name').value.trim() || '新猫咪';
-    const color = $('inp-cat-color').value || '#005b36';
-    const asymmetric = state.asymmetric;
-
-    const payload = {
-      packId,
-      packName,
-      variantName,
-      color,
-      asymmetric,
-      activate: true,
-    };
-
-    if (state.importMode === 'auto') {
-      payload.layout = 'auto';
-      payload.flipSide = state.smartFlipSide;
-      payload.files = state.smartFiles.map((f) => ({
-        name: f.name,
-        dataUrl: f.dataUrl,
-        roleHint: f.roleHint === 'auto' ? '' : f.roleHint,
-        manualRole: f.roleHint === 'auto' ? '' : f.roleHint,
-      }));
-    } else {
-      payload.layout = 'faceted';
-      payload.flipSide = $('chk-facet-flip').checked;
-      payload.facets = { flipSide: $('chk-facet-flip').checked };
-      for (const r of ROLE_OPTIONS) {
-        if (state.facets[r.key].length) payload.facets[r.key] = state.facets[r.key];
-      }
-    }
-
-    const res = await api('/api/workshop/synthesize', { method: 'POST', body: JSON.stringify(payload) });
-    setStatus(`已生成「${res.variant?.name || variantName}」并切换上桌`, 'ok');
-    await syncState();
-    switchTab('gallery');
-  } catch (err) {
-    setStatus(err.message, 'error');
-  } finally {
-    state.synthesizing = false;
-    updateSynthesizeButton();
-  }
-}
-
-// ── 第 3 步：卡通形象直出 / 3 格外部接力 / 预览上桌 ────────────────────────
-
-function showCartoonProgress(active, text = '') {
-  state.cartoonBusy = active;
-  $('cartoon-progress-box').hidden = !active;
-  if (text) $('cartoon-progress-text').textContent = text;
-  $('btn-cartoon-generate').disabled = active;
-  $('btn-relay-prepare').disabled = active;
-  if ($('btn-cartoon-commit')) $('btn-cartoon-commit').disabled = active;
-  if ($('btn-cartoon-retry')) $('btn-cartoon-retry').disabled = active;
-  renderFineBatchUI();
-}
-
-function applyCompletedBatchesFromResponse(res, fallbackBatchIdx = 0) {
-  if (res?.sessionId) state.activeSessionId = res.sessionId;
-  if (Array.isArray(res?.completedBatches)) {
-    state.completedBatches = [...new Set(res.completedBatches.map(Number).filter((n) => n >= 1 && n <= 3))].sort((a, b) => a - b);
-  } else if (fallbackBatchIdx >= 1 && fallbackBatchIdx <= 3) {
-    state.completedBatches = [...new Set([...state.completedBatches, fallbackBatchIdx])].sort((a, b) => a - b);
-  }
-}
-
-function renderCartoonPreview(session) {
-  state.cartoonSession = session;
-  const box = $('cartoon-preview-box');
-  if (!session || !session.sessionId) {
-    box.hidden = true;
-    return;
-  }
-  box.hidden = false;
-  const grid = $('cartoon-preview-grid');
-  grid.innerHTML = '';
-
-  const previews = Array.isArray(session.previews) ? session.previews.filter((p) => p && p.dataUrl) : [];
-  if (previews.length > 0) {
-    for (const p of previews) {
-      const card = document.createElement('div');
-      card.className = 'cartoon-pose-card';
-      card.innerHTML = `<div class="cartoon-pose-img"><img alt="" /></div><span class="cartoon-pose-label"></span>`;
-      card.querySelector('img').src = p.dataUrl;
-      card.querySelector('.cartoon-pose-label').textContent = p.label || '预览';
       grid.appendChild(card);
     }
-  } else if (session.sheetPreviewDataUrl) {
-    const card = document.createElement('div');
-    card.className = 'cartoon-pose-card';
-    card.innerHTML = `<div class="cartoon-pose-img" style="height:180px"><img alt="" /></div>`;
-    card.querySelector('img').src = session.sheetPreviewDataUrl;
-    grid.appendChild(card);
-  }
-
-  const batchNote = Array.isArray(session.completedBatches) && session.batchTotal === 3
-    ? `已齐 ${session.completedBatches.length}/3 组（${session.completedBatches.length * 4} 格姿态）`
-    : '';
-  const elapsed = session.summary?.elapsedMs
-    ? `耗时 ${Math.max(1, Math.round(session.summary.elapsedMs / 1000))} 秒`
-    : '';
-  $('cartoon-preview-note').textContent = [batchNote, elapsed].filter(Boolean).join(' · ');
-}
-
-async function runCartoonGenerate({ forceRestart = false } = {}) {
-  const files = collectInputFilesForCartoon();
-  if (!files.length) {
-    setCartoonStatus('请先在第 1 步添加至少 1 张猫咪照片', 'error');
-    $('smart-dropzone').focus();
-    return;
-  }
-
-  const client = getClientById(state.selectedClientId);
-  let styleRef;
-  try {
-    styleRef = getStyleRefPayload();
-  } catch (err) {
-    setCartoonStatus(err.message, 'error');
-    return;
-  }
-
-  const savedApi = persistApiControls('create');
-  const isApi = client.id === 'api';
-  if (isApi && !savedApi.apiKey) {
-    setCartoonStatus('请先填入接口密钥', 'error');
-    $('inp-direct-key').focus();
-    return;
-  }
-
-  const catName = $('inp-cat-name').value.trim() || '新猫咪';
-  const trait = $('inp-cartoon-trait').value.trim();
-  setCartoonStatus('');
-
-  if (state.cartoonMode === 'full') {
-    if (forceRestart || state.completedBatches.length >= 3 || !state.activeSessionId) {
-      resetFineBatchState();
-      state.cartoonSession = null;
-    }
-    const pending = [1, 2, 3].filter((idx) => !state.completedBatches.includes(idx));
-    let currentIdx = pending[0] || 1;
-    try {
-      for (const bIdx of pending) {
-        currentIdx = bIdx;
-        state.activeBatchIndex = bIdx;
-        const bMeta = getFineStageBatch(bIdx);
-        showCartoonProgress(true, `正在精绘第 ${bIdx}/3 组：${bMeta.title}…`);
-        const res = await api('/api/workshop/cartoon/generate', {
-          method: 'POST',
-          body: JSON.stringify({
-            provider: isApi ? savedApi.provider : 'agy',
-            clientId: client.id,
-            mode: 'full',
-            batchIndex: bIdx,
-            batchTotal: 3,
-            sessionId: state.activeSessionId || undefined,
-            catName,
-            trait,
-            customPrompt: (state.promptManuallyEdited && bIdx === state.activeBatchIndex && pending.length === 1)
-              ? $('txt-cartoon-prompt').value.trim()
-              : '',
-            asymmetric: state.asymmetric,
-            styleRef,
-            files,
-            apiKey: isApi ? savedApi.apiKey : '',
-            baseUrl: isApi ? savedApi.baseUrl : '',
-            model: isApi ? savedApi.model : '',
-          }),
-        });
-        applyCompletedBatchesFromResponse(res, bIdx);
-        renderCartoonPreview(res);
-      }
-      setCartoonStatus('3 组 12 格全套精绘已齐活，确认满意即可送上桌面！', 'ok');
-    } catch (err) {
-      const msg = state.completedBatches.length > 0
-        ? `第 ${currentIdx}/3 组中断（${err.message}），已保留前 ${state.completedBatches.length} 组成果，再点一次可直接断点续画`
-        : err.message;
-      setCartoonStatus(msg, 'error');
-    } finally {
-      showCartoonProgress(false);
-      syncPromptBox(true);
-    }
-    return;
-  }
-
-  showCartoonProgress(true, '正在绘制卡通形象，大约需要十几秒…');
-  try {
-    const res = await api('/api/workshop/cartoon/generate', {
-      method: 'POST',
-      body: JSON.stringify({
-        provider: isApi ? savedApi.provider : 'agy',
-        clientId: client.id,
-        mode: 'fast',
-        catName,
-        trait,
-        customPrompt: state.promptManuallyEdited ? $('txt-cartoon-prompt').value.trim() : '',
-        asymmetric: state.asymmetric,
-        styleRef,
-        files,
-        apiKey: isApi ? savedApi.apiKey : '',
-        baseUrl: isApi ? savedApi.baseUrl : '',
-        model: isApi ? savedApi.model : '',
-      }),
-    });
-    renderCartoonPreview(res);
-    setCartoonStatus('卡通形象已生成，确认满意即可送上桌面', 'ok');
-  } catch (err) {
-    setCartoonStatus(err.message, 'error');
-  } finally {
-    showCartoonProgress(false);
+    root.appendChild(h('div', { className: 'card' }, head, grid));
   }
 }
 
-async function runPrepareCartoonBundle() {
-  const files = collectInputFilesForCartoon();
-  const msgEl = $('relay-prepare-msg');
-  if (!files.length) {
-    msgEl.textContent = '请先在第 1 步放入猫咪照片';
-    msgEl.className = 'relay-state is-error';
-    $('smart-dropzone').focus();
-    return;
-  }
+// ── 2. 变出一只猫（三步零门槛闭环） ─────────────────────────────────────────
 
-  let styleRef;
-  try {
-    styleRef = getStyleRefPayload();
-  } catch (err) {
-    msgEl.textContent = err.message;
-    msgEl.className = 'relay-state is-error';
-    return;
-  }
-
-  const isFull = state.cartoonMode === 'full';
-  const batchIndex = isFull ? state.activeBatchIndex : 1;
-  const batchTotal = isFull ? 3 : 1;
-  const curSessionId = isFull ? (state.activeSessionId || state.cartoonSession?.sessionId || '') : '';
-
-  $('btn-relay-prepare').disabled = true;
-  msgEl.textContent = isFull ? `正在打包第 ${batchIndex}/3 组参考图…` : '正在打包参考图…';
-  msgEl.className = 'relay-state';
-
-  try {
-    const res = await api('/api/workshop/cartoon/prepare-bundle', {
-      method: 'POST',
-      body: JSON.stringify({
-        clientId: state.selectedClientId,
-        mode: state.cartoonMode,
-        batchIndex,
-        batchTotal,
-        sessionId: curSessionId || undefined,
-        catName: $('inp-cat-name').value.trim() || '新猫咪',
-        trait: $('inp-cartoon-trait').value.trim(),
-        customPrompt: state.promptManuallyEdited ? $('txt-cartoon-prompt').value.trim() : '',
-        asymmetric: state.asymmetric,
-        styleRef,
-        files,
-        revealInFinder: true,
-      }),
-    });
-
-    if (isFull && res.sessionId) {
-      state.activeSessionId = res.sessionId;
-    }
-    const finalPrompt = (state.promptManuallyEdited ? $('txt-cartoon-prompt').value.trim() : '')
-      || res.prompt
-      || $('txt-cartoon-prompt').value;
-    if (!state.promptManuallyEdited && res.prompt) {
-      $('txt-cartoon-prompt').value = res.prompt;
-    }
-    await copyTextSafe(finalPrompt);
-    state.bundlePrepared = true;
-
-    const thumbs = $('relay-packed-thumbs');
-    thumbs.innerHTML = '';
-    const pair = [res.stylePreviewDataUrl, res.subjectPreviewDataUrl].filter(Boolean);
-    thumbs.classList.toggle('is-single', pair.length <= 1);
-    if (pair.length > 0) {
-      for (const url of pair) {
-        const box = document.createElement('div');
-        box.className = 'relay-thumb-item';
-        const img = document.createElement('img');
-        img.src = url;
-        img.alt = '参考图';
-        box.appendChild(img);
-        thumbs.appendChild(box);
-      }
-      thumbs.hidden = false;
-    }
-
-    const picLabel = res.anchorFromBatch1
-      ? '角色锁定图与动作参考图'
-      : (pair.length >= 2 ? '2 张图' : '猫咪参考图');
-    msgEl.textContent = res.revealed ? `已复制指令并${fileManagerSelectVerb()} ${picLabel}` : `已打包${picLabel}并复制指令`;
-    msgEl.className = 'relay-state';
-  } catch (err) {
-    msgEl.textContent = err.message;
-    msgEl.className = 'relay-state is-error';
-  } finally {
-    $('btn-relay-prepare').disabled = false;
+function renderStyleChips() {
+  const wrap = $('style-chips');
+  wrap.innerHTML = '';
+  for (const preset of STYLE_PRESETS) {
+    const active = preset.id === state.styleId;
+    wrap.appendChild(h('button', {
+      type: 'button', className: `style-chip${active ? ' is-active' : ''}`, role: 'radio', 'aria-checked': String(active),
+      onclick: () => {
+        state.styleId = preset.id;
+        $('custom-style-wrap').hidden = preset.id !== 'custom';
+        renderStyleChips();
+        syncPromptText(true);
+        if (preset.id === 'custom') $('inp-custom-style').focus();
+      },
+    }, preset.label));
   }
 }
 
-async function importCartoonResultFile(file) {
+function syncPromptText(force = false) {
+  if (!force && state.promptEdited) return;
+  const text = buildSingleCatPrompt({
+    catName: $('inp-cat-name').value, styleId: state.styleId,
+    customStyle: $('inp-custom-style').value, hasPhoto: Boolean(state.refPhotoDataUrl),
+  });
+  $('txt-prompt').value = text;
+  $('prompt-char-count').textContent = `${text.length} 字`;
+  if (force) { state.promptEdited = false; $('btn-reset-prompt').hidden = true; }
+}
+
+async function handleRefPhotoFile(file) {
   if (!file || !file.type.startsWith('image/')) return;
-  const importMsg = $('relay-import-msg');
-  const isFull = state.cartoonMode === 'full';
-  const targetBatch = isFull ? state.activeBatchIndex : 1;
-  const curSessionId = isFull ? (state.activeSessionId || state.cartoonSession?.sessionId || '') : '';
-
-  importMsg.textContent = isFull ? `正在识别第 ${targetBatch}/3 组并实时合成预览…` : '正在识别并切分预览…';
-  showCartoonProgress(true, isFull ? `正在切分第 ${targetBatch}/3 组精绘姿态…` : '正在切分卡通动作预览…');
-  try {
-    const imageDataUrl = await readFileAsDataURL(file, {
-      allowSmartShrink: file.size > 4_500_000,
-      maxSheetEdge: 3200,
-    });
-    const payload = {
-      imageDataUrl,
-      name: file.name || 'cartoon-result.png',
-      catName: $('inp-cat-name').value.trim() || '新猫咪',
-      asymmetric: state.asymmetric,
-    };
-    if (isFull) {
-      payload.mode = 'full';
-      payload.batchIndex = targetBatch;
-      payload.batchTotal = 3;
-      if (curSessionId) payload.sessionId = curSessionId;
-    }
-    const res = await api('/api/workshop/cartoon/import-result', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    if (isFull) {
-      applyCompletedBatchesFromResponse(res, targetBatch);
-      const nextMissing = [1, 2, 3].find((i) => !state.completedBatches.includes(i));
-      if (nextMissing) {
-        state.activeBatchIndex = nextMissing;
-        importMsg.textContent = `第 ${targetBatch}/3 组已导入！请继续打包并拖回第 ${nextMissing}/3 组`;
-      } else {
-        importMsg.textContent = '3 组 12 格全套精绘已齐活，确认满意即可送上桌面！';
-        setCartoonStatus('3 组 12 格全套精绘已齐活，确认满意即可送上桌面！', 'ok');
-      }
-      renderFineBatchUI();
-      updateRelayCopyByStyle();
-      syncPromptBox(true);
-    } else {
-      importMsg.textContent = '已导入！可继续拖入新图替换';
-    }
-    renderCartoonPreview(res);
-  } catch (err) {
-    importMsg.textContent = err.message;
-  } finally {
-    showCartoonProgress(false);
+  const dataUrl = await readFileAsDataURL(file, 1024);
+  state.refPhotoDataUrl = dataUrl;
+  const img = $('img-ref-preview');
+  img.onload = () => { if (!state.colorTouched) $('inp-cat-color').value = sampleDominantCatColor(img, '#005b36'); };
+  img.src = dataUrl;
+  img.hidden = false;
+  $('ref-empty-copy').hidden = true;
+  $('btn-clear-ref').hidden = false;
+  if (!$('inp-cat-name').value.trim()) {
+    const clean = (file.name || '').replace(/\.[^.]+$/, '').replace(/[-_0-9]+$/g, '').trim().slice(0, 12);
+    if (clean && !/^(img|image|photo|screenshot|wechat)/i.test(clean)) $('inp-cat-name').value = clean;
   }
+  syncPromptText(true);
 }
 
-async function runCartoonCommit() {
-  if (!state.cartoonSession?.sessionId) return;
-  const packId = $('sel-target-pack').value;
-  const packName = packId === '__new__' ? ($('inp-pack-name').value.trim() || '我的猫咪') : '';
-  const variantName = $('inp-cat-name').value.trim() || '新猫咪';
-  const color = $('inp-cat-color').value || '#005b36';
+async function copyCurrentPrompt(feedbackEl = $('copy-feedback')) {
+  const ok = await copyTextSafe($('txt-prompt').value);
+  if (feedbackEl) {
+    feedbackEl.textContent = ok ? '已复制指令，快去发给豆包 / Gemini 吧' : '复制失败，请手动全选复制';
+    feedbackEl.className = `status-msg ${ok ? 'is-ok' : 'is-error'}`;
+  }
+  if (ok) showToast('绘画指令已复制');
+}
 
-  showCartoonProgress(true, '正在合成全套动作并送上桌面…');
+async function runDirectAiGenerate() {
+  const cfg = saveSessionAiConfig({
+    provider: $('sel-ai-provider').value, apiKey: $('inp-ai-key').value,
+    baseUrl: $('inp-ai-base').value, model: $('inp-ai-model').value,
+  });
+  const statusEl = $('ai-gen-status');
+  if (!cfg.apiKey) {
+    statusEl.textContent = '请先粘贴生图接口密钥';
+    statusEl.className = 'status-msg is-error';
+    return $('inp-ai-key').focus();
+  }
+  $('btn-ai-generate').disabled = true;
+  statusEl.textContent = '正在请求 AI 绘制全身立绘，约需 10–20 秒…';
+  statusEl.className = 'status-msg';
   try {
-    const res = await api('/api/workshop/cartoon/commit', {
-      method: 'POST',
-      body: JSON.stringify({
-        sessionId: state.cartoonSession.sessionId,
-        packId,
-        packName,
-        variantName,
-        color,
-        asymmetric: state.asymmetric,
-        activate: true,
-      }),
+    const res = await postJson('/api/workshop/ai-generate', {
+      ...cfg, prompt: $('txt-prompt').value.trim(), referenceImageBase64: state.refPhotoDataUrl || undefined,
     });
-    setCartoonStatus(`「${res.variant?.name || variantName}」已送上桌面`, 'ok');
-    state.cartoonSession = null;
-    resetFineBatchState();
-    $('cartoon-preview-box').hidden = true;
-    renderFineBatchUI();
-    updateRelayCopyByStyle();
+    const outB64 = res.imageBase64 || res.pngBase64;
+    if (!outB64) throw new Error('模型未返回有效图片');
+    statusEl.textContent = '绘制完成，已自动送入下方活体预览！';
+    statusEl.className = 'status-msg is-ok';
+    await previewIncomingCatDataUrl(toDataUrl(outB64, res.mimeType || 'image/png'));
+  } catch (err) {
+    statusEl.textContent = err.message;
+    statusEl.className = 'status-msg is-error';
+  } finally { $('btn-ai-generate').disabled = false; }
+}
+
+function detectAlphaBounds(img) {
+  const [w, h] = [img.naturalWidth || 1, img.naturalHeight || 1];
+  const sc = Math.min(1, 256 / Math.max(w, h));
+  const [sw, sh] = [Math.max(1, Math.round(w * sc)), Math.max(1, Math.round(h * sc))];
+  const cv = document.createElement('canvas');
+  cv.width = sw; cv.height = sh;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, sw, sh);
+  const { data } = ctx.getImageData(0, 0, sw, sh);
+  let minX = sw, minY = sh, maxX = 0, maxY = 0, found = false;
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      if (data[(y * sw + x) * 4 + 3] > 20) {
+        minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+        found = true;
+      }
+    }
+  }
+  return !found ? { sx: 0, sy: 0, sw: w, sh: h } : {
+    sx: Math.max(0, Math.floor(minX / sc)), sy: Math.max(0, Math.floor(minY / sc)),
+    sw: Math.min(w, Math.ceil((maxX - minX + 1) / sc)), sh: Math.min(h, Math.ceil((maxY - minY + 1) / sc)),
+  };
+}
+
+const triggerStageBounce = () => { state.bounceAt = performance.now(); };
+
+function startLiveStageLoop() {
+  cancelAnimationFrame(state.stageRaf);
+  const cv = $('live-cat-canvas');
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const size = 204;
+  cv.width = size * dpr; cv.height = size * dpr;
+  const ctx = cv.getContext('2d');
+  state.blinkNextAt = performance.now() + 2600;
+
+  const draw = (now) => {
+    state.stageRaf = requestAnimationFrame(draw);
+    if (!state.previewImageEl || $('live-stage-card').hidden) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+
+    const t = now / 1000;
+    let scaleY = 1 + Math.sin(t * 2.3) * 0.025;
+    let scaleX = 1 - Math.sin(t * 2.3) * 0.015;
+    let tilt = Math.sin(t * 1.15) * 0.014;
+
+    if (now >= state.blinkNextAt) { state.blinkUntil = now + 155; state.blinkNextAt = now + 3200 + Math.random() * 1600; }
+    const blinking = now < state.blinkUntil;
+    if (blinking) { scaleY *= 0.968; scaleX *= 1.022; }
+
+    let jumpY = 0;
+    const dt = (now - state.bounceAt) / 1000;
+    if (state.bounceAt > 0 && dt >= 0 && dt < 0.78) {
+      const env = Math.exp(-6.2 * dt);
+      const wave = Math.sin(dt * 21);
+      scaleY += wave * env * 0.14; scaleX -= wave * env * 0.1;
+      tilt += Math.sin(dt * 16) * env * 0.07;
+      jumpY = -Math.max(0, Math.sin(dt * 11)) * env * 14;
+    }
+
+    const b = state.previewBounds || { sx: 0, sy: 0, sw: state.previewImageEl.naturalWidth || 1, sh: state.previewImageEl.naturalHeight || 1 };
+    const fit = Math.min(148 / Math.max(1, b.sw), 152 / Math.max(1, b.sh));
+    const [drawW, drawH, groundY] = [b.sw * fit, b.sh * fit, 182];
+
+    ctx.fillStyle = 'rgba(20, 25, 23, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(size / 2, groundY + 3, Math.max(26, drawW * 0.36 * scaleX), 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(size / 2, groundY + jumpY);
+    ctx.rotate(tilt);
+    ctx.scale(scaleX, scaleY);
+    ctx.drawImage(state.previewImageEl, b.sx, b.sy, b.sw, b.sh, -drawW / 2, -drawH, drawW, drawH);
+    if (blinking) {
+      ctx.strokeStyle = 'rgba(255, 190, 92, 0.92)';
+      ctx.lineWidth = 2; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(drawW * 0.38, -drawH * 0.82, 5, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+    }
+    ctx.restore();
+  };
+  state.stageRaf = requestAnimationFrame(draw);
+}
+
+async function previewIncomingCatDataUrl(rawDataUrl) {
+  if (!rawDataUrl) return;
+  $('messy-photo-card').hidden = true;
+  $('step3-error').hidden = true;
+  $('preview-loading').hidden = false;
+  try {
+    let finalDataUrl = rawDataUrl;
+    try {
+      const res = await postJson('/api/workshop/preview-cat', { imageBase64: rawDataUrl });
+      const returned = res.previewDataUrl || res.dataUrl || res.previewBase64 || res.cutoutBase64 || res.imageBase64 || res.pngBase64;
+      if (returned) finalDataUrl = toDataUrl(returned);
+      const autoColor = res.dominantColor || res.suggestedColor;
+      if (!state.colorTouched && autoColor && /^#[0-9a-fA-F]{6}$/.test(autoColor)) $('inp-cat-color').value = autoColor;
+    } catch (err) {
+      if (err.code === 'messy_photo' || err.status === 422) {
+        $('live-stage-card').hidden = true;
+        $('step3-grid').classList.remove('has-stage');
+        $('messy-photo-card').hidden = false;
+        return;
+      }
+      if (err.status !== 404) throw err;
+    }
+
+    const img = await loadImage(finalDataUrl);
+    state.previewImageEl = img;
+    state.previewBounds = detectAlphaBounds(img);
+    state.previewBase64 = finalDataUrl;
+    if (!state.colorTouched) $('inp-cat-color').value = sampleDominantCatColor(img, $('inp-cat-color').value);
+
+    $('step3-grid').classList.add('has-stage');
+    $('live-stage-card').hidden = false;
+    startLiveStageLoop();
+    triggerStageBounce();
+  } catch (err) {
+    $('step3-error').textContent = err.message;
+    $('step3-error').hidden = false;
+  } finally { $('preview-loading').hidden = true; }
+}
+
+const handleIncomingCatFile = async (file) => {
+  if (file && file.type.startsWith('image/')) await previewIncomingCatDataUrl(await readFileAsDataURL(file, 2048));
+};
+
+async function commitPreviewCatToDesktop() {
+  if (!state.previewBase64) return;
+  const name = $('inp-cat-name').value.trim() || '新猫咪';
+  const color = $('inp-cat-color').value || '#005b36';
+  const btn = $('btn-commit-cat');
+  btn.disabled = true; btn.textContent = '正在送上桌面…';
+  const payload = { name, packId: 'my-cats', packName: '我的猫咪', color, imageBase64: state.previewBase64, activate: true };
+  try {
+    try { await postJson('/api/workshop/import-cat', payload); }
+    catch (err) {
+      if (err.status !== 404) throw err;
+      await postJson('/api/workshop/import', { ...payload, variantName: name, layout: 'single-image', cols: 1, rows: 1, pngBase64: state.previewBase64 });
+    }
     await syncState();
+    showToast(`太棒了！「${name}」已跳上桌面陪伴你`);
     switchTab('gallery');
   } catch (err) {
-    setCartoonStatus(err.message, 'error');
-  } finally {
-    showCartoonProgress(false);
-  }
+    $('step3-error').textContent = err.message;
+    $('step3-error').hidden = false;
+  } finally { btn.disabled = false; btn.textContent = '太可爱了，送上桌面'; }
 }
 
-// ── 3. 动作帧工作台 & 单行重绘 ───────────────────────────────────────────
+// ── 高级折叠导入多帧与微调单帧弹窗 ─────────────────────────────────────────
 
-function refreshBenchSelector() {
-  const sel = $('bench-cat-select');
-  const prev = sel.value;
-  sel.innerHTML = '';
-  for (const p of state.packs) {
-    for (const v of p.variants) {
-      const opt = document.createElement('option');
-      opt.value = `${p.id}::${v.id}`;
-      opt.textContent = `${v.name}${p.isTemplate ? ' [模板]' : ''}`;
-      sel.appendChild(opt);
-    }
-  }
-  const preferredKey = (state.benchPackId && state.benchVariantId) ? `${state.benchPackId}::${state.benchVariantId}` : '';
-  const curKey = `${state.settings.packId}::${state.settings.variantId}`;
-  if (preferredKey && [...sel.options].some((o) => o.value === preferredKey)) sel.value = preferredKey;
-  else if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
-  else if ([...sel.options].some((o) => o.value === curKey)) sel.value = curKey;
-  loadBenchVariant();
-}
-
-function getBenchVariant() {
-  const [pid, vid] = ($('bench-cat-select').value || '').split('::');
-  const pack = state.packs.find((p) => p.id === pid);
-  const variant = pack?.variants?.find((v) => v.id === vid);
-  return { pack, variant };
-}
-
-function getBenchRowDefs(variant) {
-  if (!variant) return [];
-  if (variant.rows >= 11) return ROW_DEFS_8X11;
-  const out = [];
-  for (let r = 0; r < variant.rows; r++) {
-    const cols = Array.from({ length: Math.max(1, variant.cols) }, (_, i) => i);
-    const label = variant.rows === 3 ? (ROW_LABELS_4X3[r] || `R${r}`) : (variant.rows === 1 ? 'R00 单图' : `R${r}`);
-    const code = `R${String(r).padStart(2, '0')}`;
-    out.push({ row: r, code, cols, label });
-  }
-  return out;
-}
-
-function getCurrentBenchRowDef() {
-  const { variant } = getBenchVariant();
-  const defs = getBenchRowDefs(variant);
-  return defs[state.benchRowDefIdx] || { row: 0, code: 'R00', cols: [0], label: 'R00 待机' };
-}
-
-function isCanvasNonEmpty(cv) {
-  const ctx = cv.getContext('2d', { willReadFrequently: true });
-  const data = ctx.getImageData(0, 0, cv.width, cv.height).data;
-  let visible = 0;
-  for (let i = 3; i < data.length; i += 8) {
-    if (data[i] > 16) {
-      visible += 1;
-      if (visible >= 12) return true;
-    }
-  }
-  return false;
-}
-
-function clearRowRedrawPreview() {
-  state.rowRedrawSession = null;
-  state.rowBundlePrepared = false;
-  $('row-preview-box').hidden = true;
-  $('row-preview-strip').innerHTML = '';
-  $('row-prepare-msg').textContent = '';
-  $('row-import-msg').textContent = '拖入、粘贴或点击画好的动作条';
-  setRowStatus('');
-}
-
-function loadBenchVariant() {
-  const { pack, variant } = getBenchVariant();
-  if (!pack || !variant) return;
-  const switchedCat = state.benchPackId !== pack.id || state.benchVariantId !== variant.id;
-  state.benchPackId = pack.id;
-  state.benchVariantId = variant.id;
-
-  const isReadonly = Boolean(pack.isTemplate);
-  $('bench-cell-actions').querySelectorAll('button').forEach((b) => {
-    b.disabled = isReadonly;
-  });
-  if (isReadonly) $('bench-redraw-panel').hidden = true;
-  if (switchedCat) clearRowRedrawPreview();
-
-  const defs = getBenchRowDefs(variant);
-  const rowSel = $('bench-row-select');
-  rowSel.innerHTML = '';
-  defs.forEach((def, idx) => {
-    const o = document.createElement('option');
-    o.value = String(idx);
-    o.textContent = def.label;
-    rowSel.appendChild(o);
-  });
-  state.benchRowDefIdx = Math.min(state.benchRowDefIdx, Math.max(0, defs.length - 1));
-  state.benchRow = defs[state.benchRowDefIdx]?.row ?? 0;
-  rowSel.value = String(state.benchRowDefIdx);
-
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    state.benchImage = img;
-    renderBenchCells();
-    startBenchLoop();
-  };
-  img.src = `${variant.assetUrl}${variant.assetUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
-}
-
-function renderBenchCells() {
-  const { variant } = getBenchVariant();
-  const img = state.benchImage;
-  const grid = $('bench-cells-grid');
-  grid.innerHTML = '';
-  if (!variant || !img) return;
-  const cw = Math.floor(img.naturalWidth / Math.max(1, variant.cols));
-  const ch = Math.floor(img.naturalHeight / Math.max(1, variant.rows));
-  const def = getCurrentBenchRowDef();
-  state.benchRow = def.row;
-
-  const nonEmptyCols = [];
-  const cards = [];
-  for (const c of def.cols) {
-    if (c >= variant.cols) continue;
-    const cv = document.createElement('canvas');
-    cv.width = cw;
-    cv.height = ch;
-    cv.getContext('2d').drawImage(img, c * cw, def.row * ch, cw, ch, 0, 0, cw, ch);
-    if (!isCanvasNonEmpty(cv)) continue;
-    nonEmptyCols.push(c);
-    cards.push({ col: c, canvas: cv });
-  }
-
-  state.benchActiveCols = nonEmptyCols;
-  if (nonEmptyCols.length > 0 && !nonEmptyCols.includes(state.benchCol)) {
-    state.benchCol = nonEmptyCols[0];
-  }
-
-  for (const entry of cards) {
-    const card = document.createElement('div');
-    card.className = `cell-card${entry.col === state.benchCol ? ' is-selected' : ''}`;
-    const idx = document.createElement('span');
-    idx.className = 'cell-idx';
-    idx.textContent = `C${entry.col}`;
-    card.append(entry.canvas, idx);
-    card.onclick = () => {
-      state.benchCol = entry.col;
-      state.benchPlaying = false;
-      $('btn-bench-play').textContent = '播放';
-      renderBenchCells();
-      drawBenchFrame(entry.col);
-    };
-    grid.appendChild(card);
-  }
-  if (nonEmptyCols.length > 0) drawBenchFrame(state.benchCol);
-  else {
-    const cv = $('bench-canvas');
-    cv.getContext('2d').clearRect(0, 0, cv.width, cv.height);
-  }
-}
-
-function drawBenchFrame(col) {
-  const { variant } = getBenchVariant();
-  const img = state.benchImage;
-  const cv = $('bench-canvas');
-  const ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, cv.width, cv.height);
-  if (!variant || !img) return;
-  const cw = Math.floor(img.naturalWidth / Math.max(1, variant.cols));
-  const ch = Math.floor(img.naturalHeight / Math.max(1, variant.rows));
-  ctx.drawImage(img, col * cw, state.benchRow * ch, cw, ch, 0, 0, cv.width, cv.height);
-}
-
-function startBenchLoop() {
-  clearInterval(state.benchTimer);
-  let idx = 0;
-  state.benchTimer = setInterval(() => {
-    if (!state.benchPlaying || $('panel-workbench').hidden) return;
-    const cols = state.benchActiveCols;
-    if (!cols || cols.length === 0) return;
-    idx = (idx + 1) % cols.length;
-    drawBenchFrame(cols[idx]);
-  }, 165);
-}
-
-async function runBenchEdit(action, extra = {}) {
-  const { pack, variant } = getBenchVariant();
-  if (!pack || !variant || pack.isTemplate) return;
-  $('bench-status').textContent = '保存中…';
-  try {
-    await api('/api/workshop/frame/edit', {
-      method: 'POST',
-      body: JSON.stringify({
-        packId: pack.id,
-        variantId: variant.id,
-        row: state.benchRow,
-        col: state.benchCol,
-        action,
-        ...extra,
-      }),
-    });
-    $('bench-status').textContent = '已更新';
-    await syncState();
-    loadBenchVariant();
-  } catch (err) {
-    $('bench-status').textContent = err.message;
-  }
-}
-
-async function runRowRedrawGenerate() {
-  const { pack, variant } = getBenchVariant();
-  if (!pack || !variant || pack.isTemplate) return;
-  const def = getCurrentBenchRowDef();
-  const client = getClientById(state.benchClientId);
-  const savedApi = persistApiControls('bench');
-  const isApi = client.id === 'api';
-
-  if (isApi && !savedApi.apiKey) {
-    setRowStatus('请先填入接口密钥', 'error');
-    $('inp-row-key').focus();
-    return;
-  }
-
-  state.rowBusy = true;
-  $('btn-row-generate').disabled = true;
-  setRowStatus('正在重绘这一行动作…');
-
-  try {
-    const res = await api('/api/workshop/row-redraw/generate', {
-      method: 'POST',
-      body: JSON.stringify({
-        packId: pack.id,
-        variantId: variant.id,
-        row: def.row,
-        rowCode: def.code,
-        provider: isApi ? savedApi.provider : 'agy',
-        instruction: $('inp-row-instruction').value.trim(),
-        refImageDataUrl: state.rowRefDataUrl || '',
-        asymmetric: state.asymmetric,
-        apiKey: isApi ? savedApi.apiKey : '',
-        baseUrl: isApi ? savedApi.baseUrl : '',
-        model: isApi ? savedApi.model : '',
-      }),
-    });
-
-    state.rowRedrawSession = res;
-    const strip = $('row-preview-strip');
-    strip.innerHTML = '';
-    const frames = Array.isArray(res.framePreviews) ? res.framePreviews.filter(Boolean) : [];
-    if (frames.length > 0) {
-      for (const url of frames) {
-        const cell = document.createElement('div');
-        cell.className = 'row-preview-frame';
-        const img = document.createElement('img');
-        img.src = url;
-        img.alt = '';
-        cell.appendChild(img);
-        strip.appendChild(cell);
-      }
-    } else if (res.previewDataUrl) {
-      const cell = document.createElement('div');
-      cell.className = 'row-preview-frame';
-      cell.style.minWidth = '220px';
-      const img = document.createElement('img');
-      img.src = res.previewDataUrl;
-      img.alt = '';
-      cell.appendChild(img);
-      strip.appendChild(cell);
-    }
-    $('row-preview-box').hidden = false;
-    setRowStatus('新帧已生成，确认无误后点击应用', 'ok');
-  } catch (err) {
-    setRowStatus(err.message, 'error');
-  } finally {
-    state.rowBusy = false;
-    $('btn-row-generate').disabled = false;
-  }
-}
-
-async function runRowRedrawApplySession() {
-  const { pack, variant } = getBenchVariant();
-  if (!pack || !variant || !state.rowRedrawSession?.rowSessionId) return;
-  const def = getCurrentBenchRowDef();
-
-  $('btn-row-apply').disabled = true;
-  setRowStatus('正在写入并刷新桌宠…');
-  try {
-    const res = await api('/api/workshop/row-redraw/apply', {
-      method: 'POST',
-      body: JSON.stringify({
-        packId: pack.id,
-        variantId: variant.id,
-        row: def.row,
-        rowCode: def.code,
-        rowSessionId: state.rowRedrawSession.rowSessionId,
-      }),
-    });
-    clearRowRedrawPreview();
-    const countText = res.updatedFrames ? `（已更新 ${res.updatedFrames} 帧）` : '';
-    $('bench-status').textContent = `该行已重绘替换${countText}`;
-    setRowStatus(`已应用到该行${countText}`, 'ok');
-    await syncState();
-    loadBenchVariant();
-  } catch (err) {
-    setRowStatus(err.message, 'error');
-  } finally {
-    $('btn-row-apply').disabled = false;
-  }
-}
-
-async function runRowPrepareBundle() {
-  const { pack, variant } = getBenchVariant();
-  if (!pack || !variant || pack.isTemplate) return;
-  const def = getCurrentBenchRowDef();
-  const msgEl = $('row-prepare-msg');
-
-  $('btn-row-prepare').disabled = true;
-  msgEl.textContent = '正在打包参考图…';
-  msgEl.className = 'relay-state';
-
-  try {
-    const instruction = $('inp-row-instruction').value.trim();
-    const res = await api('/api/workshop/row-redraw/prepare-bundle', {
-      method: 'POST',
-      body: JSON.stringify({
-        packId: pack.id,
-        variantId: variant.id,
-        row: def.row,
-        rowCode: def.code,
-        clientId: state.benchClientId,
-        instruction,
-        refImageDataUrl: state.rowRefDataUrl || '',
-        revealInFinder: true,
-      }),
-    });
-    const promptText = res.prompt || buildSingleRowPrompt({
-      rowCode: def.code,
-      rowIndex: def.row,
-      catName: variant.name,
-      extraHint: instruction,
-    });
-    await copyTextSafe(promptText);
-    state.rowBundlePrepared = true;
-    msgEl.textContent = res.revealed ? `已复制指令并${isWindowsPlatform() ? '在资源管理器选中' : '在访达打开'}参考图` : '已打包参考图并复制指令';
-    msgEl.className = 'relay-state';
-  } catch (err) {
-    msgEl.textContent = err.message;
-    msgEl.className = 'relay-state is-error';
-  } finally {
-    $('btn-row-prepare').disabled = false;
-  }
-}
-
-async function importRowRedrawResultFile(file) {
+async function handleLegacySheetPick(file) {
   if (!file || !file.type.startsWith('image/')) return;
-  const { pack, variant } = getBenchVariant();
-  if (!pack || !variant || pack.isTemplate) return;
-  const def = getCurrentBenchRowDef();
-  const msgEl = $('row-import-msg');
-  msgEl.textContent = '正在切帧替换该行…';
+  const dataUrl = await readFileAsDataURL(file, 3200);
+  const img = await loadImage(dataUrl).catch(() => ({ naturalWidth: 768, naturalHeight: 624 }));
+  Object.assign(state, { legacyFileDataUrl: dataUrl, legacyNaturalW: img.naturalWidth, legacyNaturalH: img.naturalHeight });
+  $('lbl-legacy-file').textContent = `${file.name} (${img.naturalWidth}×${img.naturalHeight})`;
+  $('btn-import-legacy').disabled = false;
+}
 
+async function runLegacyMultiFrameImport() {
+  if (!state.legacyFileDataUrl) return;
+  const mode = $('sel-legacy-layout').value;
+  const is8x11 = mode === 'full-8x11' || (mode === 'auto' && state.legacyNaturalH > state.legacyNaturalW * 1.15);
+  const [cols, rows] = is8x11 ? [8, 11] : [4, 3];
+  const name = $('inp-cat-name').value.trim() || '多帧猫咪';
+  const statusEl = $('legacy-status');
+  $('btn-import-legacy').disabled = true;
+  statusEl.textContent = '正在导入多帧猫包…';
+  statusEl.className = 'status-msg';
   try {
-    const imageDataUrl = await readFileAsDataURL(file, {
-      allowSmartShrink: file.size > 4_500_000,
-      maxSheetEdge: 3200,
+    await postJson('/api/workshop/import', {
+      name, variantName: name, packId: 'my-cats', packName: '我的猫咪',
+      color: $('inp-cat-color').value || '#005b36',
+      layout: is8x11 ? ['c', 'odex-v2-8x11'].join('') : 'compact-4x3',
+      cols, rows,
+      frameWidth: Math.max(32, Math.floor(state.legacyNaturalW / cols) || 192),
+      frameHeight: Math.max(32, Math.floor(state.legacyNaturalH / rows) || 208),
+      spritesheetBase64: state.legacyFileDataUrl, pngBase64: state.legacyFileDataUrl,
+      imageBase64: state.legacyFileDataUrl, activate: true,
     });
-    const res = await api('/api/workshop/row-redraw/apply', {
-      method: 'POST',
-      body: JSON.stringify({
-        packId: pack.id,
-        variantId: variant.id,
-        row: def.row,
-        rowCode: def.code,
-        imageDataUrl,
-      }),
-    });
-    const countText = res.updatedFrames ? `（共 ${res.updatedFrames} 帧）` : '';
-    msgEl.textContent = `已替换该行动作${countText}`;
-    $('bench-status').textContent = `该行已替换${countText}`;
+    statusEl.textContent = '';
     await syncState();
-    loadBenchVariant();
+    showToast(`已导入多帧猫咪「${name}」`);
+    switchTab('gallery');
   } catch (err) {
-    msgEl.textContent = err.message;
+    statusEl.textContent = err.message;
+    statusEl.className = 'status-msg is-error';
+  } finally { $('btn-import-legacy').disabled = false; }
+}
+
+async function openFrameEditModal(pack, variant) {
+  const fm = state.frameModal;
+  Object.assign(fm, { packId: pack.id, variantId: variant.id, cols: Math.max(1, Number(variant.cols) || 8), rows: Math.max(1, Number(variant.rows) || 11), row: 0, col: 0, playing: true });
+  $('btn-frame-play').textContent = '暂停';
+  $('frame-modal-title').textContent = `微调单帧 · ${variant.name}`;
+  $('frame-edit-status').textContent = '';
+
+  const labels = fm.rows >= 11 ? ROW_LABELS_8X11 : (fm.rows === 3 ? ROW_LABELS_4X3 : []);
+  const sel = $('sel-frame-row');
+  sel.innerHTML = '';
+  for (let r = 0; r < fm.rows; r++) sel.appendChild(h('option', { value: r }, labels[r] ? `第 ${r + 1} 行 · ${labels[r]}` : `第 ${r + 1} 行`));
+
+  $('modal-frame-edit').showModal();
+  const img = await loadImage(`${variant.assetUrl}${variant.assetUrl.includes('?') ? '&' : '?'}t=${Date.now()}`, true);
+  const cv = document.createElement('canvas');
+  cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+  cv.getContext('2d').drawImage(img, 0, 0);
+  fm.sheetCanvas = cv;
+  renderFrameCells();
+  clearInterval(fm.timer);
+  let idx = 0;
+  fm.timer = setInterval(() => {
+    if (!fm.playing || !$('modal-frame-edit').open) return;
+    idx = (idx + 1) % fm.activeCols.length;
+    drawSingleFramePreview(fm.activeCols[idx]);
+  }, 170);
+}
+
+function renderFrameCells() {
+  const fm = state.frameModal;
+  const sheet = fm.sheetCanvas;
+  const strip = $('frame-cells-strip');
+  strip.innerHTML = '';
+  if (!sheet) return;
+  const [cw, ch] = [Math.floor(sheet.width / fm.cols), Math.floor(sheet.height / fm.rows)];
+  const activeCols = [];
+  for (let c = 0; c < fm.cols; c++) {
+    const cellCv = document.createElement('canvas');
+    cellCv.width = cw; cellCv.height = ch;
+    const ctx = cellCv.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(sheet, c * cw, fm.row * ch, cw, ch, 0, 0, cw, ch);
+    const { data } = ctx.getImageData(0, 0, cw, ch);
+    for (let i = 3; i < data.length; i += 16) if (data[i] > 16) { activeCols.push(c); break; }
+    strip.appendChild(h('div', {
+      className: `frame-cell${c === fm.col ? ' is-selected' : ''}`,
+      onclick: () => { fm.col = c; fm.playing = false; $('btn-frame-play').textContent = '播放'; renderFrameCells(); },
+    }, cellCv, h('span', {}, `帧 ${c + 1}`)));
+  }
+  fm.activeCols = activeCols.length ? activeCols : [0];
+  drawSingleFramePreview(fm.col);
+}
+
+function drawSingleFramePreview(col) {
+  const fm = state.frameModal;
+  const target = $('frame-canvas');
+  const ctx = target.getContext('2d');
+  ctx.clearRect(0, 0, target.width, target.height);
+  if (!fm.sheetCanvas) return;
+  const [cw, ch] = [Math.floor(fm.sheetCanvas.width / fm.cols), Math.floor(fm.sheetCanvas.height / fm.rows)];
+  ctx.drawImage(fm.sheetCanvas, col * cw, fm.row * ch, cw, ch, 0, 0, target.width, target.height);
+}
+
+async function applyFrameEdit(action, extra = {}) {
+  const fm = state.frameModal;
+  if (!fm.sheetCanvas) return;
+  const sheet = fm.sheetCanvas;
+  const [cw, ch] = [Math.floor(sheet.width / fm.cols), Math.floor(sheet.height / fm.rows)];
+  const [sx, sy] = [fm.col * cw, fm.row * ch];
+  const ctx = sheet.getContext('2d');
+
+  if (action === 'clear') ctx.clearRect(sx, sy, cw, ch);
+  else if (action === 'nudge') {
+    const tmp = document.createElement('canvas');
+    tmp.width = cw; tmp.height = ch;
+    tmp.getContext('2d').drawImage(sheet, sx, sy, cw, ch, 0, 0, cw, ch);
+    ctx.clearRect(sx, sy, cw, ch);
+    ctx.drawImage(tmp, sx + (extra.dx || 0), sy + (extra.dy || 0));
+  } else if (action === 'replace' && extra.pngBase64) {
+    const rep = await loadImage(extra.pngBase64);
+    ctx.clearRect(sx, sy, cw, ch);
+    const sc = Math.min(cw / rep.naturalWidth, ch / rep.naturalHeight);
+    ctx.drawImage(rep, sx + (cw - rep.naturalWidth * sc) / 2, sy + (ch - rep.naturalHeight * sc), rep.naturalWidth * sc, rep.naturalHeight * sc);
+  }
+
+  $('frame-edit-status').textContent = '正在保存单帧修改…';
+  try {
+    await postJson('/api/workshop/frame/edit', {
+      packId: fm.packId, variantId: fm.variantId, row: fm.row, col: fm.col,
+      action, ...extra, spritesheetBase64: sheet.toDataURL('image/png'),
+    });
+    $('frame-edit-status').textContent = '已保存并同步到桌面';
+    $('frame-edit-status').className = 'status-msg is-ok';
+    renderFrameCells();
+    await syncState();
+  } catch (err) {
+    $('frame-edit-status').textContent = err.message;
+    $('frame-edit-status').className = 'status-msg is-error';
   }
 }
 
-// ── 4. 设置 ──────────────────────────────────────────────────────────────
+// ── 3. 设置页与全局事件绑定 ─────────────────────────────────────────────────
+
+const setSegActive = (segId, attr, val) => {
+  document.querySelectorAll(`#${segId} .seg-btn`).forEach((b) => b.classList.toggle('is-active', b.dataset[attr] === String(val)));
+};
 
 function renderSettings() {
   const s = state.settings;
-  document.querySelectorAll('#seg-temperament .seg-btn').forEach((b) => {
-    b.classList.toggle('is-active', b.dataset.temp === (s.temperament || 'daily'));
-  });
-  const ms = Number(s.mainScale ?? 0.85);
-  const ss = Number(s.subagentScale ?? 0.75);
+  const ms = Number(s.mainScale ?? 1.0);
   $('rng-main-scale').value = String(ms);
   $('val-main-scale').textContent = `${Math.round(ms * 100)}%`;
-  $('rng-sub-scale').value = String(ss);
-  $('val-sub-scale').textContent = `${Math.round(ss * 100)}%`;
-
+  setSegActive('seg-temperament', 'temp', s.temperament || 'daily');
   $('chk-roam').checked = s.roam !== 'off';
+  $('chk-perch-windows').checked = Boolean(s.perchOnWindows);
+  $('chk-power-saver').checked = Number(s.powerSaverFps) === 24;
+
+  const hyd = Number(s.hydrationMinutes || 0);
+  setSegActive('seg-hydration', 'hydration', [60, 90].includes(hyd) ? hyd : 0);
+  const rawBed = s.bedtimeHour;
+  const normBed = (rawBed === null || rawBed === undefined || Number(rawBed) < 0) ? '-1' : (Number(rawBed) === 24 ? '0' : String(Number(rawBed)));
+  setSegActive('seg-bedtime', 'bedtime', ['22', '23', '0'].includes(normBed) ? normBed : '-1');
   $('chk-sound').checked = Boolean(s.soundOn);
+
+  $('chk-geek-enabled').checked = Boolean(s.geekCompanionEnabled);
   $('chk-speech').checked = s.showSpeechBubble !== false;
   $('chk-status-pill').checked = s.showStatusPill !== false;
   $('chk-telemetry').checked = s.showTelemetryBar !== false;
+
+  const ss = Number(s.subagentScale ?? 0.75);
+  $('rng-sub-scale').value = String(ss);
+  $('val-sub-scale').textContent = `${Math.round(ss * 100)}%`;
   const subHudOn = s.showSubagentHud !== false;
   $('chk-sub-hud').checked = subHudOn;
   $('sub-hud-children').hidden = !subHudOn;
   $('chk-sub-name').checked = s.showSubagentName !== false;
   $('chk-sub-progress').checked = s.showSubagentProgress !== false;
   $('chk-sub-bar').checked = s.showSubagentBar !== false;
+
+  const gate = (!s.safetyGateEnabled || (!s.interceptAllCommands && !s.interceptRiskyOnly)) ? 'off' : (s.interceptAllCommands ? 'all' : 'risky');
+  setSegActive('seg-safety-gate', 'gate', gate);
   $('chk-click-lock').checked = Boolean(s.clickThroughLocked);
-  const gateMode = (!s.safetyGateEnabled || (!s.interceptAllCommands && !s.interceptRiskyOnly))
-    ? 'off'
-    : (s.interceptAllCommands ? 'all' : 'risky');
-  document.querySelectorAll('#seg-safety-gate .seg-btn').forEach((b) => {
-    b.classList.toggle('is-active', b.dataset.gate === gateMode);
-  });
-  $('chk-tray-hidden').checked = Boolean(s.trayHidden);
 }
 
-async function patchSettings(patch) {
-  await api('/api/settings', { method: 'POST', body: JSON.stringify(patch) });
-  await syncState();
-}
+const patchSettings = async (patch) => {
+  try { await postJson('/api/settings', patch); await syncState(); }
+  catch (err) { showToast(err.message); }
+};
 
-// ── 事件绑定与初始化 ─────────────────────────────────────────────────────
-
-function bindDropTarget(el, onFiles) {
-  el.ondragover = (e) => {
-    e.preventDefault();
-    el.classList.add('is-dragover');
-  };
+function bindDropzone(el, inputEl, onFile) {
+  el.onclick = () => inputEl.click();
+  el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputEl.click(); } };
+  el.ondragover = (e) => { e.preventDefault(); el.classList.add('is-dragover'); };
   el.ondragleave = () => el.classList.remove('is-dragover');
   el.ondrop = (e) => {
-    e.preventDefault();
-    el.classList.remove('is-dragover');
-    onFiles(e.dataTransfer?.files);
+    e.preventDefault(); el.classList.remove('is-dragover');
+    const f = Array.from(e.dataTransfer?.files || []).find((x) => x.type.startsWith('image/'));
+    if (f) onFile(f);
   };
+  inputEl.onchange = (e) => { onFile(e.target.files?.[0]); e.target.value = ''; };
 }
 
-function bindEvents() {
-  document.querySelectorAll('[data-tab]').forEach((b) => {
-    b.addEventListener('click', () => switchTab(b.dataset.tab));
-  });
+function initWorkshop() {
+  initAppearance();
+  $('paste-kbd').textContent = IS_WIN ? 'Ctrl+V' : '⌘V';
+  $('lbl-click-lock').textContent = IS_WIN ? '鼠标穿透锁定（Alt+Shift+W）' : '鼠标穿透锁定（⌥⇧W）';
+
+  const savedAi = loadSessionAiConfig();
+  $('sel-ai-provider').value = savedAi.provider;
+  $('inp-ai-key').value = savedAi.apiKey;
+  $('inp-ai-base').value = savedAi.baseUrl;
+  $('inp-ai-model').value = savedAi.model;
+
+  renderStyleChips();
+  syncPromptText(true);
+
+  document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
+  $('btn-laser-toy').onclick = triggerLaserToy;
   $('btn-toggle-pet').onclick = () => patchSettings({ petHidden: !state.settings.petHidden });
+  $('btn-goto-create').onclick = () => switchTab('create');
+  $('btn-restore-dahei').onclick = async () => { await postJson('/api/workshop/pack/restore-dahei'); await syncState(); showToast('已恢复默认「大黑」'); };
 
-  // 第 1 步：照片与名字 + 折叠方向/分面
-  $('sel-target-pack').onchange = () => {
-    $('sel-target-pack').dataset.userPicked = '1';
-    updatePackNameVisibility();
-  };
-  $('inp-cat-name').oninput = () => syncPromptBox(true);
-
-  document.querySelectorAll('[data-import-mode]').forEach((b) => {
-    b.addEventListener('click', () => switchImportMode(b.dataset.importMode));
-  });
-
-  const dz = $('smart-dropzone');
-  dz.onclick = () => $('inp-smart-files').click();
-  dz.onkeydown = (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      $('inp-smart-files').click();
-    }
-  };
-  bindDropTarget(dz, (files) => addSmartFiles(files));
-
-  $('inp-smart-files').onchange = (e) => {
-    addSmartFiles(e.target.files);
-    e.target.value = '';
-  };
-  $('btn-smart-clear').onclick = () => {
-    state.smartFiles = [];
-    state.smartAnalysis = null;
-    state.cartoonSession = null;
-    resetFineBatchState();
-    $('cartoon-preview-box').hidden = true;
-    renderSmartItems();
-    renderSmartViews();
-    updateStylePhotoCardThumb();
-    updateSynthesizeButton();
-    renderFineBatchUI();
-    updateRelayCopyByStyle();
-    setStatus('');
-    setCartoonStatus('');
-  };
-  $('btn-smart-flip-side').onclick = () => {
-    state.smartFlipSide = !state.smartFlipSide;
-    $('btn-smart-flip-side').classList.toggle('is-active', state.smartFlipSide);
-    runSmartAnalyze();
+  $('inp-cat-name').oninput = () => syncPromptText(true);
+  $('inp-custom-style').oninput = () => syncPromptText(true);
+  $('inp-cat-color').oninput = () => { state.colorTouched = true; };
+  bindDropzone($('ref-dropzone'), $('inp-ref-photo'), handleRefPhotoFile);
+  $('btn-clear-ref').onclick = () => {
+    state.refPhotoDataUrl = '';
+    $('img-ref-preview').hidden = true; $('img-ref-preview').removeAttribute('src');
+    $('ref-empty-copy').hidden = false; $('btn-clear-ref').hidden = true;
+    syncPromptText(true);
   };
 
-  // 7 面分面上传
-  $('inp-facet-files').onchange = (e) => {
-    addFacetFiles(state.activeFacetTarget, e.target.files);
-    e.target.value = '';
-  };
-  $('btn-facet-clear').onclick = () => {
-    for (const r of ROLE_OPTIONS) state.facets[r.key] = [];
-    renderFacetedGrid();
-    updateStylePhotoCardThumb();
-    updateSynthesizeButton();
-  };
-
-  // 第 2 步：选样子
-  document.querySelectorAll('[data-create-style]').forEach((card) => {
-    card.onclick = () => switchCreateStyle(card.dataset.createStyle);
-  });
-  $('chk-photo-asymmetric').onchange = (e) => setAsymmetric(e.target.checked);
-  $('chk-asymmetric').onchange = (e) => setAsymmetric(e.target.checked);
-  $('btn-synthesize').onclick = runSynthesize;
-
-  // 第 3 步：直出 / 外部接力 / 更多设置 / 预览上桌
-  $('sel-direct-provider').onchange = () => persistApiControls('create');
-  $('inp-direct-key').oninput = () => persistApiControls('create');
-  $('inp-direct-base-url').oninput = () => persistApiControls('create');
-  $('inp-direct-model').oninput = () => persistApiControls('create');
-  $('btn-cartoon-generate').onclick = () => runCartoonGenerate();
-
-  $('btn-relay-prepare').onclick = runPrepareCartoonBundle;
-  $('btn-relay-open-app').onclick = () => {
-    openExternalClientApp(state.selectedClientId, (msg) => {
-      $('relay-prepare-msg').textContent = msg;
-      $('relay-prepare-msg').className = 'relay-state is-error';
-    });
-  };
-
-  const relayDrop = $('relay-import-drop');
-  relayDrop.onclick = () => $('inp-relay-import').click();
-  relayDrop.onkeydown = (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      $('inp-relay-import').click();
-    }
-  };
-  bindDropTarget(relayDrop, (files) => {
-    const first = Array.from(files || []).find((f) => f.type.startsWith('image/'));
-    if (first) importCartoonResultFile(first);
-  });
-  $('inp-relay-import').onchange = (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (f) importCartoonResultFile(f);
-  };
-
-  // 第 2 步自定义风格面板（上传风格图 / 选已有猫咪 / 文字画风 / 快捷画风词）
-  $('btn-pick-custom-style').onclick = () => $('inp-custom-style').click();
-  $('inp-custom-style').onchange = async (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (!f) return;
-    state.customStyleDataUrl = await readFileAsDataURL(f);
-    state.customStyleName = (f.name || '自定义风格图').replace(/\.[^.]+$/, '').slice(0, 18);
-    state.customStyleVariantKey = '';
-    if ($('sel-custom-variant')) $('sel-custom-variant').value = '';
-    updateCustomStyleControls();
-    syncPromptBox(true);
-  };
-  $('sel-custom-variant').onchange = (e) => {
-    state.customStyleVariantKey = e.target.value || '';
-    if (state.customStyleVariantKey) {
-      state.customStyleDataUrl = '';
-      state.customStyleName = '';
-    }
-    updateCustomStyleControls();
-    syncPromptBox(true);
-  };
-  $('btn-clear-custom-style').onclick = () => {
-    state.customStyleDataUrl = '';
-    state.customStyleName = '';
-    state.customStyleVariantKey = '';
-    if ($('sel-custom-variant')) $('sel-custom-variant').value = '';
-    updateCustomStyleControls();
-    syncPromptBox(true);
-  };
-  $('inp-custom-style-text').oninput = (e) => {
-    state.customStyleText = e.target.value || '';
-    updateCustomStyleControls();
-    syncPromptBox(true);
-  };
-  document.querySelectorAll('#style-preset-chips .preset-chip').forEach((chip) => {
-    chip.onclick = () => {
-      const preset = chip.dataset.stylePreset || '';
-      state.customStyleText = state.customStyleText.trim() === preset ? '' : preset;
-      $('inp-custom-style-text').value = state.customStyleText;
-      updateCustomStyleControls();
-      syncPromptBox(true);
-    };
-  });
-
-  // 更多设置：精细度、特征、指令框
-
-  document.querySelectorAll('#seg-cartoon-mode .seg-btn').forEach((btn) => {
-    btn.onclick = () => {
-      if (btn.disabled || state.cartoonBusy) return;
-      state.cartoonMode = btn.dataset.cartoonMode === 'full' ? 'full' : 'fast';
-      document.querySelectorAll('#seg-cartoon-mode .seg-btn').forEach((b) => {
-        b.classList.toggle('is-active', b.dataset.cartoonMode === state.cartoonMode);
-      });
-      renderFineBatchUI();
-      updateRelayCopyByStyle();
-      syncPromptBox(true);
-    };
-  });
-
-  $('inp-cartoon-trait').oninput = () => syncPromptBox(true);
-  $('btn-fill-trait-tpl').onclick = () => {
-    const inp = $('inp-cartoon-trait');
-    inp.value = DETAIL_TRAIT_TEMPLATE;
-    inp.focus();
-    syncPromptBox(true);
-  };
-  $('txt-cartoon-prompt').oninput = () => {
-    state.promptManuallyEdited = true;
+  $('txt-prompt').oninput = () => {
+    state.promptEdited = true;
+    $('prompt-char-count').textContent = `${$('txt-prompt').value.length} 字`;
     $('btn-reset-prompt').hidden = false;
   };
-  $('btn-reset-prompt').onclick = () => syncPromptBox(true);
-  $('btn-copy-prompt').onclick = async () => {
-    const ok = await copyTextSafe($('txt-cartoon-prompt').value);
-    if (ok) setCartoonStatus('已复制绘画指令', 'ok');
-  };
+  $('btn-reset-prompt').onclick = () => syncPromptText(true);
+  $('btn-copy-prompt').onclick = () => copyCurrentPrompt($('copy-feedback'));
+  $('btn-messy-copy').onclick = () => copyCurrentPrompt(null);
 
-  $('btn-cartoon-commit').onclick = runCartoonCommit;
-  $('btn-cartoon-retry').onclick = () => {
-    const client = getClientById(state.selectedClientId);
-    if (isDirectClient(client)) {
-      runCartoonGenerate({ forceRestart: true });
-    } else if (state.cartoonMode === 'full') {
-      $('relay-import-msg').textContent = `可点上方胶囊选组重新打包，或拖入第 ${state.activeBatchIndex} 组新图替换`;
-      $('relay-import-drop').focus();
-    } else {
-      state.cartoonSession = null;
-      $('cartoon-preview-box').hidden = true;
-      $('relay-import-msg').textContent = '可修改特征后重新打包，或直接拖入新画好的图';
-      $('relay-import-drop').focus();
-    }
-  };
+  ['sel-ai-provider', 'inp-ai-key', 'inp-ai-base', 'inp-ai-model'].forEach((id) => {
+    $(id).addEventListener('input', () => saveSessionAiConfig({
+      provider: $('sel-ai-provider').value, apiKey: $('inp-ai-key').value,
+      baseUrl: $('inp-ai-base').value, model: $('inp-ai-model').value,
+    }));
+  });
+  $('btn-ai-generate').onclick = runDirectAiGenerate;
 
-  // 全局粘贴分流（添加页猫照 / 外部接力第 3 格回传图 / 动作帧单行接力回传图）
+  bindDropzone($('cat-dropzone'), $('inp-cat-image'), handleIncomingCatFile);
+  $('live-stage-pedestal').onclick = triggerStageBounce;
+  $('btn-commit-cat').onclick = commitPreviewCatToDesktop;
+
   window.addEventListener('paste', (e) => {
-    const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'));
-    if (!files.length) return;
-
-    if (!$('panel-create').hidden) {
-      e.preventDefault();
-      const activeEl = document.activeElement;
-      const client = getClientById(state.selectedClientId);
-      const relayVisible = state.createStyle !== 'photo' && !isDirectClient(client);
-      const focusedRelay = activeEl && $('relay-import-drop').contains(activeEl);
-      const focusedStep1 = activeEl && $('step-photos').contains(activeEl);
-
-      if (relayVisible && (focusedRelay || (state.bundlePrepared && !focusedStep1))) {
-        importCartoonResultFile(files[0]);
-      } else if (state.importMode === 'auto') {
-        addSmartFiles(files);
-      } else {
-        addFacetFiles(state.activeFacetTarget, files);
-      }
-      return;
-    }
-
-    if (!$('panel-workbench').hidden && !$('bench-redraw-panel').hidden) {
-      const client = getClientById(state.benchClientId);
-      if (!isDirectClient(client)) {
-        e.preventDefault();
-        importRowRedrawResultFile(files[0]);
-      }
-    }
+    const file = Array.from(e.clipboardData?.files || []).find((f) => f.type.startsWith('image/'));
+    if (!file) return;
+    e.preventDefault();
+    if (document.activeElement === $('ref-dropzone')) return handleRefPhotoFile(file);
+    if ($('panel-create').hidden) switchTab('create');
+    handleIncomingCatFile(file);
   });
 
-  // 动作帧工作台 + 重绘这一行
-  $('bench-cat-select').onchange = loadBenchVariant;
-  $('bench-row-select').onchange = (e) => {
-    state.benchRowDefIdx = Number(e.target.value);
-    state.benchCol = 0;
-    clearRowRedrawPreview();
-    renderBenchCells();
-    startBenchLoop();
-  };
-  $('btn-bench-play').onclick = () => {
-    state.benchPlaying = !state.benchPlaying;
-    $('btn-bench-play').textContent = state.benchPlaying ? '暂停' : '播放';
-  };
-  document.querySelectorAll('[data-bench-bg]').forEach((b) => {
+  $('btn-pick-legacy').onclick = () => $('inp-legacy-file').click();
+  $('inp-legacy-file').onchange = (e) => { handleLegacySheetPick(e.target.files?.[0]); e.target.value = ''; };
+  $('btn-import-legacy').onclick = runLegacyMultiFrameImport;
+
+  $('btn-close-frame-modal').onclick = () => { clearInterval(state.frameModal.timer); $('modal-frame-edit').close(); };
+  $('sel-frame-row').onchange = (e) => { state.frameModal.row = Number(e.target.value); state.frameModal.col = 0; renderFrameCells(); };
+  $('btn-frame-play').onclick = () => { state.frameModal.playing = !state.frameModal.playing; $('btn-frame-play').textContent = state.frameModal.playing ? '暂停' : '播放'; };
+  document.querySelectorAll('[data-frame-bg]').forEach((b) => {
     b.onclick = () => {
-      document.querySelectorAll('[data-bench-bg]').forEach((x) => x.classList.toggle('is-active', x === b));
-      $('bench-stage-box').className = `stage-box bg-${b.dataset.benchBg}`;
+      document.querySelectorAll('[data-frame-bg]').forEach((x) => x.classList.toggle('is-active', x === b));
+      $('frame-stage-box').className = `frame-stage bg-${b.dataset.frameBg}`;
     };
   });
-  $('btn-cell-replace').onclick = () => $('inp-replace-frame').click();
-  $('inp-replace-frame').onchange = async (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (!f) return;
-    const dataUrl = await readFileAsDataURL(f);
-    await runBenchEdit('replace', { pngBase64: dataUrl });
+  $('btn-frame-replace').onclick = () => $('inp-frame-replace').click();
+  $('inp-frame-replace').onchange = async (e) => {
+    const f = e.target.files?.[0]; e.target.value = '';
+    if (f) await applyFrameEdit('replace', { pngBase64: await readFileAsDataURL(f, 512) });
   };
-  document.querySelectorAll('[data-nudge]').forEach((b) => {
-    b.onclick = () => {
-      const [dx, dy] = b.dataset.nudge.split(',').map(Number);
-      runBenchEdit('nudge', { dx, dy });
-    };
-  });
-  $('btn-cell-clear').onclick = () => runBenchEdit('clear');
+  document.querySelectorAll('[data-nudge]').forEach((b) => { b.onclick = () => { const [dx, dy] = b.dataset.nudge.split(',').map(Number); applyFrameEdit('nudge', { dx, dy }); }; });
+  $('btn-frame-clear').onclick = () => applyFrameEdit('clear');
 
-  $('btn-toggle-row-redraw').onclick = () => {
-    const { pack } = getBenchVariant();
-    if (!pack || pack.isTemplate) return;
-    const panel = $('bench-redraw-panel');
-    const opening = panel.hidden;
-    panel.hidden = !opening;
-    if (opening) {
-      state.benchClientId = state.selectedClientId;
-      renderBenchClientUI();
-      $('inp-row-instruction').focus();
-    }
-  };
-  $('btn-close-row-redraw').onclick = () => {
-    $('bench-redraw-panel').hidden = true;
-  };
-
-  $('btn-row-ref').onclick = () => $('inp-row-ref').click();
-  $('inp-row-ref').onchange = async (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (!f) return;
-    state.rowRefDataUrl = await readFileAsDataURL(f);
-    $('img-row-ref').src = state.rowRefDataUrl;
-    $('row-ref-chip').hidden = false;
-  };
-  $('btn-row-ref-clear').onclick = () => {
-    state.rowRefDataUrl = '';
-    $('img-row-ref').removeAttribute('src');
-    $('row-ref-chip').hidden = true;
-  };
-
-  $('sel-row-provider').onchange = () => persistApiControls('bench');
-  $('inp-row-key').oninput = () => persistApiControls('bench');
-  $('btn-row-generate').onclick = runRowRedrawGenerate;
-  $('btn-row-apply').onclick = runRowRedrawApplySession;
-  $('btn-row-retry').onclick = runRowRedrawGenerate;
-
-  $('btn-row-prepare').onclick = runRowPrepareBundle;
-  $('btn-row-open-app').onclick = () => {
-    openExternalClientApp(state.benchClientId, (msg) => {
-      $('row-prepare-msg').textContent = msg;
-      $('row-prepare-msg').className = 'relay-state is-error';
-    });
-  };
-
-  const rowDrop = $('row-import-drop');
-  rowDrop.onclick = () => $('inp-row-import').click();
-  rowDrop.onkeydown = (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      $('inp-row-import').click();
-    }
-  };
-  bindDropTarget(rowDrop, (files) => {
-    const first = Array.from(files || []).find((f) => f.type.startsWith('image/'));
-    if (first) importRowRedrawResultFile(first);
-  });
-  $('inp-row-import').onchange = (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (f) importRowRedrawResultFile(f);
-  };
-
-  // 设置页全部控件
-  document.querySelectorAll('#seg-temperament .seg-btn').forEach((b) => {
-    b.onclick = () => patchSettings({ temperament: b.dataset.temp });
-  });
-  $('rng-main-scale').oninput = (e) => {
-    $('val-main-scale').textContent = `${Math.round(Number(e.target.value) * 100)}%`;
-  };
+  $('rng-main-scale').oninput = (e) => { $('val-main-scale').textContent = `${Math.round(Number(e.target.value) * 100)}%`; };
   $('rng-main-scale').onchange = (e) => patchSettings({ mainScale: Number(e.target.value) });
-  $('rng-sub-scale').oninput = (e) => {
-    $('val-sub-scale').textContent = `${Math.round(Number(e.target.value) * 100)}%`;
-  };
-  $('rng-sub-scale').onchange = (e) => patchSettings({ subagentScale: Number(e.target.value) });
+  document.querySelectorAll('#seg-temperament .seg-btn').forEach((b) => { b.onclick = () => patchSettings({ temperament: b.dataset.temp }); });
+  document.querySelectorAll('#seg-hydration .seg-btn').forEach((b) => { b.onclick = () => patchSettings({ hydrationMinutes: Number(b.dataset.hydration) }); });
+  document.querySelectorAll('#seg-bedtime .seg-btn').forEach((b) => { b.onclick = () => patchSettings({ bedtimeHour: Number(b.dataset.bedtime) }); });
   $('chk-roam').onchange = (e) => patchSettings({ roam: e.target.checked ? 'free' : 'off' });
+  $('chk-perch-windows').onchange = (e) => patchSettings({ perchOnWindows: e.target.checked });
+  $('chk-power-saver').onchange = (e) => patchSettings({ powerSaverFps: e.target.checked ? 24 : 60 });
   $('chk-sound').onchange = (e) => patchSettings({ soundOn: e.target.checked });
-  $('chk-speech').onchange = (e) => patchSettings({ showSpeechBubble: e.target.checked });
-  $('chk-status-pill').onchange = (e) => patchSettings({ showStatusPill: e.target.checked });
-  $('chk-telemetry').onchange = (e) => patchSettings({ showTelemetryBar: e.target.checked });
+  $('btn-reset-pos').onclick = async () => { await postJson('/api/reset-position'); showToast('已把猫咪放回桌面角落'); };
+  $('btn-open-packs-dir').onclick = () => postJson('/api/packs/open-dir');
+
+  [['chk-geek-enabled', 'geekCompanionEnabled'], ['chk-speech', 'showSpeechBubble'], ['chk-status-pill', 'showStatusPill'], ['chk-telemetry', 'showTelemetryBar'], ['chk-click-lock', 'clickThroughLocked']]
+    .forEach(([id, key]) => { $(id).onchange = (e) => patchSettings({ [key]: e.target.checked }); });
+
+  $('rng-sub-scale').oninput = (e) => { $('val-sub-scale').textContent = `${Math.round(Number(e.target.value) * 100)}%`; };
+  $('rng-sub-scale').onchange = (e) => patchSettings({ subagentScale: Number(e.target.value) });
   $('chk-sub-hud').onchange = (e) => {
     const on = e.target.checked;
     const patch = { showSubagentHud: on };
-    if (on && state.settings.showSubagentName === false && state.settings.showSubagentProgress === false && state.settings.showSubagentBar === false) {
-      patch.showSubagentName = true;
-      patch.showSubagentProgress = true;
-      patch.showSubagentBar = true;
+    if (on && !state.settings.showSubagentName && !state.settings.showSubagentProgress && !state.settings.showSubagentBar) {
+      Object.assign(patch, { showSubagentName: true, showSubagentProgress: true, showSubagentBar: true });
     }
     patchSettings(patch);
   };
-  const patchSubField = (field, checked) => {
-    const nextName = field === 'showSubagentName' ? checked : $('chk-sub-name').checked;
-    const nextProgress = field === 'showSubagentProgress' ? checked : $('chk-sub-progress').checked;
-    const nextBar = field === 'showSubagentBar' ? checked : $('chk-sub-bar').checked;
-    const patch = { [field]: checked };
-    if (!nextName && !nextProgress && !nextBar) patch.showSubagentHud = false;
-    patchSettings(patch);
-  };
-  $('chk-sub-name').onchange = (e) => patchSubField('showSubagentName', e.target.checked);
-  $('chk-sub-progress').onchange = (e) => patchSubField('showSubagentProgress', e.target.checked);
-  $('chk-sub-bar').onchange = (e) => patchSubField('showSubagentBar', e.target.checked);
-  $('chk-click-lock').onchange = (e) => patchSettings({ clickThroughLocked: e.target.checked });
-  document.querySelectorAll('#seg-safety-gate .seg-btn').forEach((b) => {
-    b.onclick = () => {
-      const mode = b.dataset.gate;
-      if (mode === 'all') patchSettings({ safetyGateEnabled: true, interceptAllCommands: true, interceptRiskyOnly: true });
-      else if (mode === 'risky') patchSettings({ safetyGateEnabled: true, interceptAllCommands: false, interceptRiskyOnly: true });
-      else patchSettings({ safetyGateEnabled: false, interceptAllCommands: false, interceptRiskyOnly: false });
+  [['showSubagentName', 'chk-sub-name'], ['showSubagentProgress', 'chk-sub-progress'], ['showSubagentBar', 'chk-sub-bar']].forEach(([key, id]) => {
+    $(id).onchange = (e) => {
+      const checked = e.target.checked;
+      const anyLeft = ['chk-sub-name', 'chk-sub-progress', 'chk-sub-bar'].some((cid) => (cid === id ? checked : $(cid).checked));
+      patchSettings({ [key]: checked, ...(!anyLeft ? { showSubagentHud: false } : {}) });
     };
   });
-  $('chk-tray-hidden').onchange = (e) => patchSettings({ trayHidden: e.target.checked });
-  $('btn-reload-packs').onclick = async () => {
-    await api('/api/packs/reload', { method: 'POST', body: '{}' });
-    await syncState({ forceGallery: true });
-  };
-  $('btn-open-packs-dir').onclick = () => api('/api/packs/open-dir', { method: 'POST', body: '{}' });
-  $('btn-reset-pos').onclick = () => api('/api/reset-position', { method: 'POST' });
-  $('btn-test-subs').onclick = () => api('/api/subagents/test', { method: 'POST' });
-  $('btn-clear-subs').onclick = () => api('/api/subagents/clear', { method: 'POST' });
+  document.querySelectorAll('#seg-safety-gate .seg-btn').forEach((b) => {
+    b.onclick = () => {
+      const m = b.dataset.gate;
+      patchSettings(m === 'all' ? { safetyGateEnabled: true, interceptAllCommands: true, interceptRiskyOnly: true }
+        : (m === 'risky' ? { safetyGateEnabled: true, interceptAllCommands: false, interceptRiskyOnly: true }
+          : { safetyGateEnabled: false, interceptAllCommands: false, interceptRiskyOnly: false }));
+    };
+  });
+  $('btn-test-subs').onclick = () => postJson('/api/subagents/test');
+  $('btn-clear-subs').onclick = () => postJson('/api/subagents/clear');
 
-  document.addEventListener('click', (e) => {
-    if (state.movePopoverEl && !state.movePopoverEl.contains(e.target)) closeMovePopover();
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeMovePopover();
-  });
-  window.addEventListener('scroll', (e) => {
-    if (state.movePopoverEl && state.movePopoverEl.contains(e.target)) return;
-    closeMovePopover();
-  }, true);
+  document.addEventListener('click', (e) => { if (state.menuEl && !state.menuEl.contains(e.target)) closeFloatingMenu(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeFloatingMenu(); });
+
+  const initHash = location.hash.replace(/^#/, '');
+  if (['gallery', 'create', 'settings'].includes(initHash)) switchTab(initHash);
+  syncState();
+  setInterval(syncState, 5000);
 }
 
-initAppearance();
-initLocalApiControls();
-renderFacetedGrid();
-renderCreateClientUI();
-renderBenchClientUI();
-syncPromptBox(true);
-bindEvents();
-const initHash = location.hash.replace(/^#/, '');
-if (['gallery', 'create', 'workbench', 'settings'].includes(initHash)) switchTab(initHash);
-loadCapabilities();
-syncState();
-setInterval(syncState, 5000);
+initWorkshop();

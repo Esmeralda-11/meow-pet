@@ -33,6 +33,9 @@ const (
 	cmdToggleRoam      = 1004
 	cmdOpenWorkshop    = 1005
 	cmdQuit            = 1006
+	cmdToyLaser        = 1007
+	cmdToyYarn         = 1008
+	cmdTogglePerch     = 1009
 	cmdToggleSpeech    = 1010
 	cmdToggleStatus    = 1011
 	cmdToggleTelemetry = 1012
@@ -75,7 +78,7 @@ func (o *OverlayHost) addTrayIcon() {
 	nid.uFlags = nifMessage | nifIcon | nifTip
 	nid.uCallbackMessage = wmTrayCallback
 	nid.hIcon = o.trayIcon
-	copyUTF16(nid.szTip[:], "MeowPet 桌面猫宠")
+	copyUTF16(nid.szTip[:], "MeowPet 2.0 桌面猫宠")
 	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 	o.trayAdded = true
 }
@@ -108,7 +111,10 @@ func (o *OverlayHost) onTrayMessage(lParam uintptr) {
 			o.showContextMenu(pt.X, pt.Y, nil)
 		}
 	case wmLButtonDblClk:
-		openSystemTarget(fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort()))
+		u := fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort())
+		if !shellOpenURLWin32(u) {
+			openSystemTarget(u)
+		}
 	}
 }
 
@@ -127,7 +133,6 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 	}
 	defer procDestroyMenu.Call(hMenu)
 
-	// 右键点在单只子代理猫上时，在顶部追加单只头顶信息独立开关
 	if targetSub != nil {
 		subVisible := st.ShowSubagentHud
 		if targetSub.localOverride != nil {
@@ -141,25 +146,21 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 		appendMenuSep(hMenu)
 	}
 
-	// 1. 隐藏 / 显示桌宠
 	hideTitle := "隐藏桌宠"
 	if st.PetHidden {
 		hideTitle = "显示桌宠"
 	}
 	appendMenuItem(hMenu, mfString, cmdToggleHide, hideTitle)
-
-	// 2. 穿透锁定 (Alt+Shift+W)
-	lockFlags := uintptr(mfString)
-	if st.ClickThroughLocked {
-		lockFlags |= mfChecked
-	}
-	appendMenuItem(hMenu, lockFlags, cmdToggleLock, "穿透锁定 (Alt+Shift+W)")
-
-	// 3. 回到右下角
+	appendCheckedItem(hMenu, cmdToggleLock, "穿透锁定 (Alt+Shift+W)", st.ClickThroughLocked, true)
 	appendMenuItem(hMenu, mfString, cmdResetCorner, "回到右下角")
 	appendMenuSep(hMenu)
 
-	// 4. 切换猫咪 ▸（扁平分组，与 macOS 精简菜单完全一致）
+	// 逗猫互动
+	appendCheckedItem(hMenu, cmdToyLaser, "逗猫：激光红点", snap.ActiveToy.Kind == "laser", true)
+	appendCheckedItem(hMenu, cmdToyYarn, "逗猫：毛线球", snap.ActiveToy.Kind == "yarn", true)
+	appendCheckedItem(hMenu, cmdTogglePerch, "跳上活跃窗口顶边", st.PerchOnWindows, true)
+	appendMenuSep(hMenu)
+
 	hCatMenu, _, _ := procCreatePopupMenu.Call()
 	var choices []catChoice
 	multiPack := len(snap.Packs) > 1
@@ -173,16 +174,11 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 		for _, v := range p.Variants {
 			cmdID := uintptr(cmdSelectCatBase + len(choices))
 			choices = append(choices, catChoice{packID: p.ID, variantID: v.ID})
-			flags := uintptr(mfString)
-			if p.ID == st.PackID && v.ID == st.VariantID {
-				flags |= mfChecked
-			}
-			appendMenuItem(hCatMenu, flags, cmdID, v.Name)
+			appendCheckedItem(hCatMenu, cmdID, v.Name, p.ID == st.PackID && v.ID == st.VariantID, true)
 		}
 	}
 	appendSubMenu(hMenu, hCatMenu, "切换猫咪")
 
-	// 5. 头顶信息 ▸
 	hHudMenu, _, _ := procCreatePopupMenu.Call()
 	appendCheckedItem(hHudMenu, cmdToggleSpeech, "对话气泡", st.ShowSpeechBubble, true)
 	appendCheckedItem(hHudMenu, cmdToggleStatus, "状态胶囊", st.ShowStatusPill, true)
@@ -197,39 +193,21 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 	appendMenuItem(hHudMenu, mfString, cmdHideAllHud, "全部隐藏")
 	appendSubMenu(hMenu, hHudMenu, "头顶信息")
 
-	// 6. 自由走动
-	roamFlags := uintptr(mfString)
-	if st.Roam == "free" {
-		roamFlags |= mfChecked
-	}
-	appendMenuItem(hMenu, roamFlags, cmdToggleRoam, "自由走动")
+	appendCheckedItem(hMenu, cmdToggleRoam, "自由走动", st.Roam == "free", true)
 	appendMenuSep(hMenu)
-
-	// 7. 设置与猫咪工坊…
-	appendMenuItem(hMenu, mfString, cmdOpenWorkshop, "设置与猫咪工坊…")
-
-	// 8. 退出
+	appendMenuItem(hMenu, mfString, cmdOpenWorkshop, "变出一只猫 / 打开工坊…")
 	appendMenuItem(hMenu, mfString, cmdQuit, "退出")
 
 	procSetForegroundWindow.Call(o.hwnd)
-	cmd, _, _ := procTrackPopupMenu.Call(
-		hMenu,
-		tpmReturnCmd|tpmRightButton|tpmNoNotify,
-		uintptr(screenX),
-		uintptr(screenY),
-		0,
-		o.hwnd,
-		0,
-	)
+	cmd, _, _ := procTrackPopupMenu.Call(hMenu, tpmReturnCmd|tpmRightButton|tpmNoNotify, uintptr(screenX), uintptr(screenY), 0, o.hwnd, 0)
 	procPostMessageW.Call(o.hwnd, wmNull, 0, 0)
-
-	if cmd == 0 {
-		return
+	if cmd != 0 {
+		o.handleMenuCommand(cmd, snap, choices, targetSub)
 	}
-	o.handleMenuCommand(cmd, st, choices, targetSub)
 }
 
-func (o *OverlayHost) handleMenuCommand(cmd uintptr, st PetSettings, choices []catChoice, targetSub *subagentActor) {
+func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choices []catChoice, targetSub *subagentActor) {
+	st := snap.Settings
 	switch cmd {
 	case cmdToggleThisSub:
 		if targetSub != nil {
@@ -250,6 +228,21 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, st PetSettings, choices []c
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &next})
 	case cmdResetCorner:
 		o.ctrl.ResetCornerPosition()
+	case cmdToyLaser:
+		if snap.ActiveToy.Kind == "laser" {
+			o.ctrl.SetToy(ToyRequest{Toy: "none"})
+		} else {
+			o.ctrl.SetToy(ToyRequest{Toy: "laser", DurationSec: 25})
+		}
+	case cmdToyYarn:
+		if snap.ActiveToy.Kind == "yarn" {
+			o.ctrl.SetToy(ToyRequest{Toy: "none"})
+		} else {
+			o.ctrl.SetToy(ToyRequest{Toy: "yarn", DurationSec: 25})
+		}
+	case cmdTogglePerch:
+		next := !st.PerchOnWindows
+		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PerchOnWindows: &next})
 	case cmdToggleRoam:
 		next := "free"
 		if st.Roam == "free" {
@@ -311,7 +304,10 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, st PetSettings, choices []c
 		})
 		o.ClearSubagentOverrides()
 	case cmdOpenWorkshop:
-		openSystemTarget(fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort()))
+		u := fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort())
+		if !shellOpenURLWin32(u) {
+			openSystemTarget(u)
+		}
 	case cmdQuit:
 		o.ctrl.QuitApplication()
 	default:
@@ -333,9 +329,7 @@ func appendMenuItem(menu, flags, id uintptr, title string) {
 	procAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(ptr)))
 }
 
-func appendMenuSep(menu uintptr) {
-	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-}
+func appendMenuSep(menu uintptr) { procAppendMenuW.Call(menu, mfSeparator, 0, 0) }
 
 func appendSubMenu(parent, child uintptr, title string) {
 	ptr, _ := syscall.UTF16PtrFromString(title)
@@ -355,10 +349,7 @@ func appendCheckedItem(menu, id uintptr, title string, checked, enabled bool) {
 
 func copyUTF16(dst []uint16, s string) {
 	u, _ := syscall.UTF16FromString(s)
-	n := len(u)
-	if n > len(dst) {
-		n = len(dst)
-	}
+	n := minInt(len(u), len(dst))
 	copy(dst[:n], u[:n])
 	if len(dst) > 0 {
 		dst[len(dst)-1] = 0

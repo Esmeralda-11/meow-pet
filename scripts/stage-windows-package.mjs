@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 组装 Windows 免安装绿色发布目录（MeowPet.exe + 可选 tools + UTF-8 BOM 中文使用说明.txt）
+// 组装 Windows 免安装绿色发布目录（单文件 MeowPet.exe + UTF-8 BOM 中文说明 README-CN.txt，零 Python 依赖）
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,35 +15,29 @@ if (!fs.existsSync(exePath)) {
 }
 
 fs.rmSync(outDir, { recursive: true, force: true });
-fs.mkdirSync(path.join(outDir, 'tools'), { recursive: true });
+fs.mkdirSync(outDir, { recursive: true });
 fs.copyFileSync(exePath, path.join(outDir, 'MeowPet.exe'));
 
-for (const name of ['cartoon_pipeline.py', 'photo-synthesizer.py', 'pack-tool.mjs', 'migrate-local-packs.mjs']) {
-  const src = path.join(REPO_ROOT, 'tools', name);
-  if (fs.existsSync(src)) {
-    fs.copyFileSync(src, path.join(outDir, 'tools', name));
-  }
-}
-
 const readme = [
-  'MeowPet 桌面猫宠 (Windows 纯原生绿色版)',
-  '======================================',
+  'MeowPet 2.0 桌面猫宠 (Windows 纯原生绿色单文件版)',
+  '================================================',
   '',
   '【开箱即用 · 零安装】',
-  '1. 将整个 MeowPet 文件夹解压到任意目录，直接双击 MeowPet.exe 即可召唤桌面猫咪（无需安装 Node.js、无需命令行）。',
+  '1. 解压后直接双击 MeowPet.exe 即可召唤桌面猫咪（无需安装 Python / Node.js，不弹黑框）。',
   '2. 如首次启动弹出 Windows Defender SmartScreen 蓝屏提示：',
   '   点击「更多信息」→「仍要运行」即可（开源免费项目未购买商业代码签名证书）。',
   '',
-  '【日常交互】',
+  '【日常陪伴与交互】',
   '- 摸头撸猫：鼠标轻抚猫咪会冒爱心并打招呼',
-  '- 单击 / 双击：招手打招呼 / 蹦跳卖萌',
-  '- 拖拽抛起：按住拖拽可拎起小猫，松手带重力落地',
-  '- 右键猫咪或右下角托盘图标：切换猫咪、自由走动、调整头顶信息、打开猫咪工坊',
-  '- 点击穿透锁定：按 Alt+Shift+W 一键切换（防止遮挡窗口点击）',
-  '- 制作专属猫咪：右键「设置与猫咪工坊…」或浏览器打开 http://127.0.0.1:17920/workshop',
+  '- 跳上窗口顶边：可自动跳上浏览器或文档窗口顶边趴着陪你（可在设置随时开关）',
+  '- 拖拽跨屏：按住拖拽可拎起小猫跨多块显示器自由移动，松手带重力缓冲落地',
+  '- 激光红点逗猫：右键猫咪或右下角托盘菜单点「逗猫：激光红点」',
+  '- 变出自家小猫：打开「猫咪工坊」（http://127.0.0.1:17920/workshop），只需 1 张 AI 立绘粘贴即活，零抠图操作',
+  '- 点击穿透锁定：按 Alt+Shift+W 一键切换',
   '',
-  '【数据与隐私】',
-  '- 你添加的猫咪与设置全部保存在本机 %USERPROFILE%\\.meow-pet\\ 目录，纯本地运行，绝不上传云端。',
+  '【低配省电与隐私】',
+  '- 默认开启 24 帧省电模式与静止停绘，4GB 老电脑流畅常驻。',
+  '- 你的猫咪与设置全部保存在本机 %USERPROFILE%\\.meow-pet\\，纯本地运行，绝不上传云端。',
   ''
 ].join('\r\n');
 

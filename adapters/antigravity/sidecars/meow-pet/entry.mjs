@@ -118,32 +118,29 @@ function readRuntimeRepoRoot() {
 
 function launchPetBinary() {
   const repoRoot = readRuntimeRepoRoot();
-  if (process.platform === 'darwin') {
-    const candidates = [
-      path.join(MEOW_HOME, 'bin', 'meow-pet'),
-      repoRoot ? path.join(repoRoot, 'macos-native', '.build', 'release', 'meow-pet') : ''
-    ].filter(Boolean);
-    for (const nativeBin of candidates) {
-      if (fs.existsSync(nativeBin)) {
-        const child = spawn(nativeBin, ['run'], {
-          detached: true,
-          stdio: 'ignore',
-          env: { ...process.env, MEOW_PET_HOME: MEOW_HOME, MEOW_PET_PORT: String(BRIDGE_PORT) }
-        });
-        child.unref();
-        return { ok: true, launched: nativeBin };
-      }
+  const candidates = process.platform === 'win32'
+    ? [
+        path.join(MEOW_HOME, 'bin', 'MeowPet.exe'),
+        repoRoot ? path.join(repoRoot, 'dist', 'windows', 'MeowPet.exe') : '',
+        repoRoot ? path.join(repoRoot, 'desktop', 'MeowPet.exe') : ''
+      ].filter(Boolean)
+    : [
+        path.join(MEOW_HOME, 'bin', 'meow-pet'),
+        '/Applications/MeowPet.app/Contents/MacOS/MeowPet',
+        path.join(os.homedir(), 'Applications', 'MeowPet.app', 'Contents', 'MacOS', 'MeowPet'),
+        repoRoot ? path.join(repoRoot, 'dist', 'macos', 'MeowPet.app', 'Contents', 'MacOS', 'MeowPet') : '',
+        repoRoot ? path.join(repoRoot, 'desktop', 'meow-pet') : ''
+      ].filter(Boolean);
+  for (const nativeBin of candidates) {
+    if (fs.existsSync(nativeBin)) {
+      const child = spawn(nativeBin, ['run'], {
+        detached: true,
+        stdio: 'ignore',
+        env: { ...process.env, MEOW_PET_HOME: MEOW_HOME, MEOW_PET_PORT: String(BRIDGE_PORT) }
+      });
+      child.unref();
+      return { ok: true, launched: nativeBin };
     }
-  }
-  const winBridge = repoRoot ? path.join(repoRoot, 'windows', 'bridge.mjs') : '';
-  if (winBridge && fs.existsSync(winBridge)) {
-    const child = spawn(process.execPath, [winBridge], {
-      detached: true,
-      stdio: 'ignore',
-      env: { ...process.env, MEOW_PET_HOME: MEOW_HOME, MEOW_PET_PORT: String(BRIDGE_PORT) }
-    });
-    child.unref();
-    return { ok: true, launched: winBridge };
   }
   return { ok: false, error: '未找到已安装的 MeowPet 程序，请先运行安装脚本' };
 }
