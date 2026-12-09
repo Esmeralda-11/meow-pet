@@ -84,7 +84,7 @@
         </div>
         <div id="editing-banner" class="editing-banner" hidden>
           <span class="editing-dot" aria-hidden="true"></span>
-          <span id="editing-label" class="editing-text">正在精修：大黑</span>
+          <span id="editing-label" class="editing-text">正在编辑：大黑</span>
           <button type="button" id="btn-exit-edit" class="btn btn-ghost btn-xs">新建另一只猫</button>
         </div>
       </div>
@@ -223,31 +223,9 @@
               <p id="single-status-msg" class="status-msg" hidden></p>
             </div>
           </div>
-
-          <details id="fold-direct-ai" class="quiet-fold">
-            <summary class="quiet-summary"><span id="lbl-direct-fold">自备生图密钥 · 本批直接出图</span></summary>
-            <div class="fold-body">
-              <div class="direct-grid">
-                <div class="field">
-                  <label class="field-label" for="sel-ai-provider">生图服务</label>
-                  <select id="sel-ai-provider" class="select">
-                    <option value="gemini">Gemini 生图服务</option>
-                    <option value="openai-compatible">OpenAI 兼容服务（如 gpt-image-1）</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label class="field-label" for="inp-ai-key">生图密钥（仅存当前窗口）</label>
-                  <input id="inp-ai-key" class="input" type="password" placeholder="粘贴密钥，关闭窗口自动清除" autocomplete="off" spellcheck="false" />
-                </div>
-                <div class="field"><label class="field-label" for="inp-ai-base">服务地址（选填）</label><input id="inp-ai-base" class="input" type="url" placeholder="留空使用官方默认地址" autocomplete="off" spellcheck="false" /></div>
-                <div class="field"><label class="field-label" for="inp-ai-model">模型名称（选填）</label><input id="inp-ai-model" class="input" type="text" placeholder="留空使用推荐生图模型" autocomplete="off" spellcheck="false" /></div>
-              </div>
-              <div class="row-inline"><button type="button" id="btn-ai-generate" class="btn btn-primary btn-sm">立即生成并载入舞台</button><span id="ai-gen-status" class="status-msg"></span></div>
-            </div>
-          </details>
         </div>
 
-        <!-- 右栏：吸顶活体试播舞台 + 核心 12 格与扩展动作精修台 + 主提交栏 -->
+        <!-- 右栏：吸顶活体试播舞台 + 核心 12 格与扩展动作面板 + 主提交栏 -->
         <aside class="workbench-right">
           <div class="sticky-studio">
             <div class="panel-card stage-panel">
@@ -262,8 +240,8 @@
             <div id="poses-panel" class="panel-card poses-panel">
               <div class="poses-header">
                 <div class="poses-head-copy">
-                  <span class="stage-title">动作精修台</span>
-                  <span id="poses-count-label" class="quiet-note">核心 0/12 · 点任意格精修</span>
+                  <span class="stage-title">动作总览</span>
+                  <span id="poses-count-label" class="quiet-note">核心 0/12 · 点任意格替换</span>
                 </div>
                 <button type="button" id="btn-normalize-poses" class="btn btn-xs" disabled title="按端坐锚点一键统一所有已就位动作帧的视觉体量">一键统一大小</button>
               </div>
@@ -279,30 +257,14 @@
 
               <div id="cell-refiner" class="cell-refiner" hidden>
                 <div class="refiner-head">
-                  <span id="refiner-title" class="refiner-title">正在精修：正面端坐</span>
-                  <div class="row-inline">
-                    <button type="button" id="btn-onion-ref" class="btn btn-xs onion-btn" aria-pressed="false" title="在舞台以 25% 半透明叠放正面端坐参考轮廓，1 秒核对头身比例">叠放端坐参考</button>
-                    <button type="button" id="btn-close-refiner" class="link-btn">收起</button>
-                  </div>
+                  <span id="refiner-title" class="refiner-title">当前动作：正面端坐</span>
+                  <button type="button" id="btn-close-refiner" class="link-btn">收起</button>
                 </div>
                 <div class="refiner-row">
                   <input id="inp-cell-replace" type="file" accept="image/png,image/webp,image/jpeg,image/gif" hidden />
                   <button type="button" id="btn-cell-replace" class="btn btn-xs">替换这一格</button>
                   <button type="button" id="btn-cell-paste" class="btn btn-xs" title="将剪贴板里的单张动作图贴入当前格">粘贴单格</button>
                   <button type="button" id="btn-cell-copy-prompt" class="btn btn-xs">复制本格单画指令</button>
-                </div>
-                <div class="refiner-row refiner-tools">
-                  <div class="tool-cluster" role="group" aria-label="位置微调">
-                    <button type="button" class="mini-tool" data-cell-nudge="-4,0" title="左移 4 像素">←</button>
-                    <button type="button" class="mini-tool" data-cell-nudge="0,-4" title="上移 4 像素">↑</button>
-                    <button type="button" class="mini-tool" data-cell-nudge="0,4" title="下移 4 像素">↓</button>
-                    <button type="button" class="mini-tool" data-cell-nudge="4,0" title="右移 4 像素">→</button>
-                  </div>
-                  <div class="tool-cluster" role="group" aria-label="大小微调">
-                    <button type="button" class="mini-tool" data-cell-scale="-0.05" title="缩小 5%">-5%</button>
-                    <button type="button" class="mini-tool" data-cell-scale="0.05" title="放大 5%">+5%</button>
-                  </div>
-                  <button type="button" id="btn-cell-flip" class="btn btn-xs" title="左右镜像翻转当前格">水平翻转</button>
                   <button type="button" id="btn-cell-clear" class="btn btn-danger btn-xs">清空本格</button>
                 </div>
                 <p id="refiner-status" class="status-msg" hidden></p>

@@ -91,6 +91,23 @@ type SpriteAtlas struct {
 }
 
 func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
+	var src *image.NRGBA
+	if len(raw) > 0 {
+		if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+			src = toNRGBA(img)
+		}
+	}
+	if src == nil || v.Layout == "single-image" || (v.Cols == 1 && v.Rows == 1) {
+		if src == nil {
+			src = makeFallbackCatImage()
+		}
+		src = BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": src})
+		v.Layout, v.Cols, v.Rows = "codex-v2-8x11", 8, 11
+		v.FrameWidth, v.FrameHeight, v.WalkFrames = StandardCellW, StandardCellH, 1
+	}
+	if v.Layout == "" {
+		v.Layout = "codex-v2-8x11"
+	}
 	cols, rows := maxInt(1, v.Cols), maxInt(1, v.Rows)
 	asym := v.Asymmetric || (v.Layout == "codex-v2-8x11" && v.WalkFrames == 0)
 	a := &SpriteAtlas{
@@ -99,25 +116,11 @@ func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
 		Cols:       cols,
 		Rows:       rows,
 		Asymmetric: asym,
+		sheet:      src,
 		frameCache: make(map[uint64]*image.NRGBA, 48),
 	}
-	var decoded image.Image
-	if len(raw) > 0 {
-		if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
-			decoded = img
-		}
-	}
-	if decoded == nil {
-		decoded = makeFallbackCatImage()
-		a.Cols, a.Rows, a.Variant.Layout = 1, 1, "single-image"
-	}
-	a.sheet = toNRGBA(decoded)
 	b := a.sheet.Bounds()
-	if a.Variant.Layout == "single-image" {
-		a.CellW, a.CellH = maxInt(1, b.Dx()), maxInt(1, b.Dy())
-	} else {
-		a.CellW, a.CellH = maxInt(1, b.Dx()/a.Cols), maxInt(1, b.Dy()/a.Rows)
-	}
+	a.CellW, a.CellH = maxInt(1, b.Dx()/a.Cols), maxInt(1, b.Dy()/a.Rows)
 	totalCells := a.Rows * a.Cols
 	a.topYRatios = make([]float64, totalCells)
 	a.bottomYRatios = make([]float64, totalCells)
@@ -131,7 +134,7 @@ func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
 		a.footRightRatios[i] = 0.72
 	}
 	a.restBottomYRatio = 0.94
-	a.scanMetrics()
+	a.computeBounds()
 	return a
 }
 
@@ -178,22 +181,8 @@ func (a *SpriteAtlas) GPUPremulSheet() (rgba []byte, imgW, imgH, cols, rows, cel
 	}
 	a.mu.Unlock()
 
-	var sheetSrc *image.NRGBA
-	var gCols, gRows int
-	if a.Variant.Layout == "single-image" {
-		cw, ch := maxInt(1, a.CellW), maxInt(1, a.CellH)
-		stage := image.NewNRGBA(image.Rect(0, 0, cw*2, ch))
-		b := a.sheet.Bounds()
-		xdraw.Draw(stage, image.Rect(0, 0, cw, ch), a.sheet, b.Min, xdraw.Src)
-		blink := image.NewNRGBA(image.Rect(0, 0, cw, ch))
-		xdraw.Draw(blink, blink.Bounds(), a.sheet, b.Min, xdraw.Src)
-		applyProceduralBlinkHint(blink)
-		xdraw.Draw(stage, image.Rect(cw, 0, cw*2, ch), blink, image.Point{}, xdraw.Src)
-		sheetSrc, gCols, gRows = stage, 2, 1
-	} else {
-		sheetSrc, gCols, gRows = a.sheet, maxInt(1, a.Cols), maxInt(1, a.Rows)
-	}
-	buf, w, h := premultiplyNRGBAToRGBA(sheetSrc)
+	gCols, gRows := maxInt(1, a.Cols), maxInt(1, a.Rows)
+	buf, w, h := premultiplyNRGBAToRGBA(a.sheet)
 
 	a.mu.Lock()
 	a.gpuPremul, a.gpuW, a.gpuH, a.gpuCols, a.gpuRows = buf, w, h, gCols, gRows
@@ -222,10 +211,7 @@ func (a *SpriteAtlas) HitTestPoseOpaque(pose PetPose, px, py float64) bool {
 	if pose.Mirrored {
 		u = 1.0 - u
 	}
-	row, col := 0, 0
-	if a.Variant.Layout != "single-image" {
-		row, col = clampInt(pose.Row, 0, a.Rows-1), clampInt(pose.Col, 0, a.Cols-1)
-	}
+	row, col := clampInt(pose.Row, 0, a.Rows-1), clampInt(pose.Col, 0, a.Cols-1)
 	b := a.sheet.Bounds()
 	sx := b.Min.X + col*a.CellW + clampInt(int(u*float64(a.CellW)), 0, maxInt(0, a.CellW-1))
 	sy := b.Min.Y + row*a.CellH + clampInt(int(v*float64(a.CellH)), 0, maxInt(0, a.CellH-1))
@@ -318,7 +304,7 @@ func absInt(v int) int {
 	return v
 }
 
-func (a *SpriteAtlas) scanMetrics() {
+func (a *SpriteAtlas) computeBounds() {
 	if a.sheet == nil {
 		return
 	}
@@ -432,9 +418,6 @@ func (a *SpriteAtlas) scanMetrics() {
 			if activeTotal > 0 {
 				yTop := quantileIndexFromHist(rowHist[:cellH], activeTotal, 0.02)
 				y98 := quantileIndexFromHist(rowHist[:cellH], activeTotal, 0.98)
-				if a.CellH > 0 {
-					a.footYRatios[idx] = clampFloat(float64(y98+1)/float64(a.CellH), 0.50, 1.00)
-				}
 				coreSpan := maxInt(1, y98-yTop+1)
 				bandH := maxInt(2, int(math.Ceil(float64(coreSpan)*0.15)))
 				bandStart := maxInt(0, y98+1-bandH)
@@ -468,6 +451,7 @@ func (a *SpriteAtlas) scanMetrics() {
 					bandTotal = 0
 					accumulateBand(0, cellH-1)
 				}
+				pawBottomY := y98
 				if bandTotal > 0 {
 					x05 := quantileIndexFromHist(colHist[:cellW], bandTotal, 0.05)
 					x95 := quantileIndexFromHist(colHist[:cellW], bandTotal, 0.95)
@@ -475,10 +459,28 @@ func (a *SpriteAtlas) scanMetrics() {
 					fr := clampFloat(float64(x95+1)/float64(cellW), fl+0.06, 0.98)
 					a.footLeftRatios[idx] = fl
 					a.footRightRatios[idx] = fr
+
+					xLo, xHi := clampInt(x05, 0, cellW-1), clampInt(maxInt(x05, x95), 0, cellW-1)
+					for ly := cellH - 1; ly >= 0; ly-- {
+						rowOff := (b.Min.Y + y0 + ly) * a.sheet.Stride
+						found := false
+						for lx := xLo; lx <= xHi; lx++ {
+							if a.sheet.Pix[rowOff+(b.Min.X+x0+lx)*4+3] > 32 {
+								pawBottomY, found = ly, true
+								break
+							}
+						}
+						if found {
+							break
+						}
+					}
+				}
+				if a.CellH > 0 {
+					a.footYRatios[idx] = clampFloat(float64(pawBottomY+1)/float64(a.CellH), 0.50, 1.00)
 				}
 			}
 
-			if a.Variant.Layout == "codex-v2-8x11" && r == 4 && opaque >= 24 {
+			if r == 4 && opaque >= 24 {
 				if c == 5 {
 					a.HasHoldCell = true
 				} else if c == 6 {
@@ -502,7 +504,7 @@ func (a *SpriteAtlas) scanMetrics() {
 		}
 	}
 
-	if a.Variant.Layout == "codex-v2-8x11" && a.Rows >= 11 {
+	if a.Rows >= 11 {
 		if a.Variant.GazeDirs >= 4 {
 			a.HasGazeRows = true
 		} else if a.Variant.GazeDirs == 0 {
@@ -511,7 +513,7 @@ func (a *SpriteAtlas) scanMetrics() {
 				a.cellsHaveVisualDiff(9, 4, 10, 4)
 		}
 	}
-	if a.Variant.Layout == "codex-v2-8x11" && a.Rows >= 8 {
+	if a.Rows >= 8 {
 		if a.Variant.YarnFrames > 0 {
 			a.HasYarnRow = true
 		} else if a.Variant.WalkFrames == 0 {
@@ -528,20 +530,30 @@ func (a *SpriteAtlas) AspectRatio() float64 {
 }
 
 func (a *SpriteAtlas) TopYRatio(row, col int) float64 {
+	if a == nil || a.Rows <= 0 || a.Cols <= 0 {
+		return 0.14
+	}
 	if idx := clampInt(row, 0, a.Rows-1)*a.Cols + clampInt(col, 0, a.Cols-1); idx >= 0 && idx < len(a.topYRatios) {
 		return a.topYRatios[idx]
 	}
 	return 0.14
 }
 
+func (a *SpriteAtlas) RawBottomRatio(row, col int) float64 {
+	if a == nil || a.Rows <= 0 || a.Cols <= 0 {
+		return 0.94
+	}
+	if idx := clampInt(row, 0, a.Rows-1)*a.Cols + clampInt(col, 0, a.Cols-1); idx >= 0 && idx < len(a.bottomYRatios) && a.bottomYRatios[idx] > 0 {
+		return a.bottomYRatios[idx]
+	}
+	return 0.94
+}
+
 func (a *SpriteAtlas) FootContactMetrics(row, col int, mirrored bool) (footY, footL, footR float64) {
 	if a == nil || a.Rows <= 0 || a.Cols <= 0 {
 		return 0.94, 0.28, 0.72
 	}
-	r, c := 0, 0
-	if a.Variant.Layout != "single-image" {
-		r, c = clampInt(row, 0, a.Rows-1), clampInt(col, 0, a.Cols-1)
-	}
+	r, c := clampInt(row, 0, a.Rows-1), clampInt(col, 0, a.Cols-1)
 	idx := r*a.Cols + c
 	if idx < 0 || idx >= len(a.footYRatios) {
 		return 0.94, 0.28, 0.72
@@ -557,10 +569,7 @@ func (a *SpriteAtlas) FootBottomRatio(row, col int) float64 {
 	if a == nil {
 		return 1.0
 	}
-	if a.Variant.Layout == "codex-v2-8x11" && row == 4 && (col == 1 || col == 2 || col == 3 || col == 5 || col == 6 || col == 7) {
-		return 1.0
-	}
-	if a.Variant.Layout == "compact-4x3" && row == 0 && (col == 2 || col == 3) {
+	if row == 4 && (col == 1 || col == 2 || col == 3 || col == 5 || col == 6 || col == 7) {
 		return 1.0
 	}
 	base := a.restBottomYRatio
@@ -568,11 +577,11 @@ func (a *SpriteAtlas) FootBottomRatio(row, col int) float64 {
 		base = 0.94
 	}
 	base = clampFloat(base, 0.72, 1.00)
-	if a.Variant.Layout == "single-image" || a.Rows <= 0 || a.Cols <= 0 {
+	if a.Rows <= 0 || a.Cols <= 0 {
 		return base
 	}
 	r := clampInt(row, 0, a.Rows-1)
-	if a.Variant.Layout == "codex-v2-8x11" && (r == 0 || r == 1 || r == 2 || r == 3 || r == 9 || r == 10) {
+	if r == 0 || r == 1 || r == 2 || r == 3 || r == 9 || r == 10 {
 		return base
 	}
 	if rowIdx := r * a.Cols; rowIdx >= 0 && rowIdx < len(a.bottomYRatios) {
@@ -583,24 +592,17 @@ func (a *SpriteAtlas) FootBottomRatio(row, col int) float64 {
 	return base
 }
 
-func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, tiltDeg float64, blinkSquint bool) *image.NRGBA {
+func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, tiltDeg float64) *image.NRGBA {
 	if a.sheet == nil || dstW < 2 || dstH < 2 {
 		return nil
 	}
-	if a.Variant.Layout == "single-image" {
-		row, col = 0, 0
-	} else {
-		row, col = clampInt(row, 0, a.Rows-1), clampInt(col, 0, a.Cols-1)
-	}
+	row, col = clampInt(row, 0, a.Rows-1), clampInt(col, 0, a.Cols-1)
 	qTilt := int(math.Round(clampFloat(tiltDeg, -24, 24)*2.0)) + 64
-	var mirBit, blinkBit uint64
+	var mirBit uint64
 	if mirrored {
 		mirBit = 1
 	}
-	if blinkSquint {
-		blinkBit = 1
-	}
-	key := (uint64(row) << 46) | (uint64(col) << 39) | (uint64(qTilt) << 32) | (blinkBit << 31) | (mirBit << 30) | (uint64(dstW) << 15) | uint64(dstH)
+	key := (uint64(row) << 46) | (uint64(col) << 39) | (uint64(qTilt) << 32) | (mirBit << 30) | (uint64(dstW) << 15) | uint64(dstH)
 
 	a.mu.Lock()
 	if cached, ok := a.frameCache[key]; ok {
@@ -614,9 +616,6 @@ func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, t
 	xdraw.BiLinear.Scale(base, base.Bounds(), a.sheet, srcRect, xdraw.Over, nil)
 	if mirrored {
 		flipHorizontalNRGBA(base)
-	}
-	if blinkSquint {
-		applyProceduralBlinkHint(base)
 	}
 	out := base
 	if ang := float64(qTilt-64) * 0.5; math.Abs(ang) >= 0.4 {
@@ -1033,16 +1032,16 @@ func (b *CatActor) BoundsRect() (left, top, right, bottom float64) {
 		return b.HoldX - w*0.5, topY, b.HoldX + w*0.5, topY + h
 	}
 	seatRatio := 1.0
+	perchTuck, floorTuck := 0.0, 0.0
 	if b.Atlas != nil && b.State != StateAirborne {
 		footYCore, _, _ := b.Atlas.FootContactMetrics(0, 0, b.Facing < 0)
-		seatRatio = clampFloat(footYCore, 0.72, 1.0)
-	}
-	perchTuck, floorTuck := 0.0, 0.0
-	if b.State != StateAirborne {
 		if b.OnWindowPerch {
-			perchTuck = clampFloat(h*0.075, 6.5, 9.5)
+			perchTuck = 2.5
+			seatRatio = clampFloat(footYCore, 0.72, 1.0)
 		} else {
-			floorTuck = 2.0
+			floorTuck = 0.0
+			rawBottom := b.Atlas.RawBottomRatio(0, 0)
+			seatRatio = clampFloat(math.Max(footYCore, rawBottom-0.012), 0.72, 1.0)
 		}
 	}
 	drawTop := b.Y - h*seatRatio + perchTuck + floorTuck
@@ -1588,18 +1587,10 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 	}
 
 	if b.Atlas != nil && (b.State == StateResting || b.State == StatePerched) {
-		var sig uint64
-		if b.Atlas.Variant.Layout == "single-image" {
-			sig = uint64(math.Floor(b.ElapsedT*5.0))<<16 | uint64(b.State)
-			if b.BlinkStartAt >= 0 {
-				sig |= 1 << 15
-			}
-		} else {
-			r, c, m := b.selectCell(now, temperament)
-			sig = uint64(r)<<16 | uint64(c)<<8 | uint64(b.State)
-			if m {
-				sig |= 1 << 24
-			}
+		r, c, m := b.selectCell(now, temperament)
+		sig := uint64(r)<<16 | uint64(c)<<8 | uint64(b.State)
+		if m {
+			sig |= 1 << 24
 		}
 		if sig != b.lastPoseSig {
 			b.lastPoseSig, b.dirtyFlag = sig, true
@@ -1607,7 +1598,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 	}
 	if !b.IsHighFreqActive(now) {
 		b.settledFrames++
-		if b.settledFrames > 2 && (b.Atlas == nil || b.Atlas.Variant.Layout != "single-image" || uint64(math.Floor(b.ElapsedT*5.0))<<16|uint64(b.State) == b.lastPoseSig) {
+		if b.settledFrames > 2 {
 			b.dirtyFlag = false
 		}
 	} else {
@@ -1735,44 +1726,19 @@ func (b *CatActor) CurrentPose(now float64, temperament string) PetPose {
 func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFrame bool) PetPose {
 	row, col, mirrored := b.selectCell(now, temperament)
 	baseW, baseH := b.DisplaySize()
-	isSingle := b.Atlas.Variant.Layout == "single-image"
 
 	calm := (b.State == StateResting || b.State == StatePerched || b.State == StateNapping) && b.Gesture == GestureNone
 	breath := 0.0
 	if calm {
-		amp := 0.012
-		if isSingle {
-			amp = 0.025
-		}
-		breath = math.Sin(b.ElapsedT*2.3) * amp
+		breath = math.Sin(b.ElapsedT*2.3) * 0.012
 	}
 	sx, sy := 1.0+b.Squash*0.22-breath*0.45, 1.0-b.Squash*0.20+breath
-	if b.State == StateNapping && isSingle {
-		sx, sy = sx*1.06, sy*0.91
-	}
 	if b.Gesture == GestureTwirl {
 		sx *= math.Abs(math.Cos((b.GestureElapsed/math.Max(0.01, b.GestureDuration))*math.Pi*2.0))*0.85 + 0.15
 	}
 
-	hopLift := 0.0
-	if isSingle && (b.State == StateStrolling || b.State == StateSprinting) {
-		freq, amp := 9.5, 6.5
-		if b.State == StateSprinting {
-			freq, amp = 14.5, 11.0
-		}
-		s := math.Abs(math.Sin(b.ElapsedT * freq))
-		hopLift = s * s * amp
-	}
-
 	tilt := 0.0
-	if isSingle {
-		tilt = b.SwayAngle
-		if b.Gesture == GesturePawWave {
-			tilt += math.Sin(b.GestureElapsed*18.0) * 6.0
-		} else if b.Gesture == GestureHeadShake {
-			tilt += math.Sin(b.GestureElapsed*22.0) * 7.5
-		}
-	} else if !softwareFrame && b.State == StateHeld {
+	if !softwareFrame && b.State == StateHeld {
 		tilt = clampFloat(b.SwayAngle*0.28, -5.0, 5.0)
 	}
 	if b.State == StateSprinting {
@@ -1783,21 +1749,11 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 		}
 	}
 
-	blinkHint := isSingle && (b.BlinkStartAt >= 0 || b.State == StateNapping)
-	gpuRow, gpuCol := row, col
-	if isSingle {
-		gpuRow = 0
-		if blinkHint {
-			gpuCol = 1
-		} else {
-			gpuCol = 0
-		}
-	}
 	drawW, drawH := maxInt(16, int(math.Round(baseW*sx))), maxInt(16, int(math.Round(baseH*sy)))
 
 	footYCore, footL, footR := b.Atlas.FootContactMetrics(row, col, mirrored)
+	rawBottom := b.Atlas.RawBottomRatio(row, col)
 	floor := b.ActiveFloorY()
-	const desktopFloorTuck = 2.0
 	perchTuck, floorTuck := 0.0, 0.0
 
 	var drawLeft, drawTop, centerX float64
@@ -1810,26 +1766,25 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 			centerX += math.Sin(b.GestureElapsed*45.0) * 3.0
 		}
 		seatRatio := 1.0
-		if b.State != StateAirborne && b.Atlas != nil {
-			seatRatio = clampFloat(footYCore, 0.72, 1.0)
-		}
-		if b.State != StateAirborne && b.State != StateHeld {
+		if b.State != StateAirborne && b.State != StateHeld && b.Atlas != nil {
 			if b.OnWindowPerch {
-				perchTuck = clampFloat(baseH*0.075, 6.5, 9.5)
+				perchTuck = 2.5
+				seatRatio = clampFloat(footYCore, 0.72, 1.0)
 			} else {
-				floorTuck = desktopFloorTuck
+				floorTuck = 0.0
+				seatRatio = clampFloat(math.Max(footYCore, rawBottom-0.012), 0.72, 1.0)
 			}
 		}
 		drawLeft = centerX - float64(drawW)*0.5
-		drawTop = b.Y - hopLift - float64(drawH)*seatRatio + perchTuck + floorTuck
+		drawTop = b.Y - float64(drawH)*seatRatio + perchTuck + floorTuck
 	}
 
 	actualPawY := drawTop + float64(drawH)*footYCore
 	liftH := 0.0
 	if b.State == StateHeld {
-		liftH = math.Max(0.0, (floor+desktopFloorTuck)-actualPawY)
+		liftH = math.Max(0.0, floor-actualPawY)
 	} else {
-		liftH = math.Max(0.0, floor-(b.Y-hopLift))
+		liftH = math.Max(0.0, floor-b.Y)
 	}
 
 	rawHeadY := drawTop + float64(drawH)*b.Atlas.TopYRatio(row, col)
@@ -1839,22 +1794,18 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 		b.SmoothedHeadY += (rawHeadY - b.SmoothedHeadY) * 0.28
 	}
 
-	// 贴地接触阴影：以实际爪底纵坐标 actualPawY 压合定位，主体压住阴影，离地留在地面接触线收缩淡出
+	// 贴地接触阴影：保持主体压住阴影，屏幕底面防 Dock 裁切，窗口顶边紧贴爪底与窗檐
 	shadowX := drawLeft + float64(drawW)*(footL+footR)*0.5
 	shadowRX := clampFloat((footR-footL)*float64(drawW)*0.56, float64(drawW)*0.19, float64(drawW)*0.40)
 	shadowRY := clampFloat(baseH*0.036, 3.6, 5.4)
-	shadowY := actualPawY - shadowRY*0.75
+	shadowY := math.Min(floor-1.5, actualPawY-shadowRY*0.55)
 	if liftH > 0 {
-		shadowY = floor + desktopFloorTuck - shadowRY*0.75
+		shadowY = math.Min(floor-1.5, floor-shadowRY*0.55)
 	}
 	shadowAlpha := 0.34
 	if b.OnWindowPerch && b.State != StateHeld {
-		pTuck := perchTuck
-		if pTuck <= 0 {
-			pTuck = clampFloat(baseH*0.075, 6.5, 9.5)
-		}
 		shadowRY = clampFloat(baseH*0.022, 2.2, 3.2)
-		shadowY = floor + pTuck*0.30
+		shadowY = floor + 1.0
 		shadowAlpha *= 0.62
 	}
 	if liftH > 0 {
@@ -1870,26 +1821,15 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 
 	var frame *image.NRGBA
 	if softwareFrame {
-		frame = b.Atlas.ScaledFrame(row, col, mirrored, drawW, drawH, tilt, blinkHint)
+		frame = b.Atlas.ScaledFrame(row, col, mirrored, drawW, drawH, tilt)
 	}
 	return PetPose{
 		Frame: frame,
-		Row:   row, Col: col, GPURow: gpuRow, GPUCol: gpuCol, Mirrored: mirrored, TiltDeg: tilt,
+		Row:   row, Col: col, GPURow: row, GPUCol: col, Mirrored: mirrored, TiltDeg: tilt,
 		DrawLeft: drawLeft, DrawTop: drawTop, DrawW: drawW, DrawH: drawH,
 		HeadX: centerX, HeadTopY: b.SmoothedHeadY,
 		ShadowX: shadowX, ShadowY: shadowY,
 		ShadowRX: shadowRX, ShadowRY: shadowRY, ShadowAlpha: shadowAlpha,
-	}
-}
-
-func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) {
-	switch b.Atlas.Variant.Layout {
-	case "single-image":
-		return 0, 0, b.Facing > 0
-	case "compact-4x3":
-		return b.selectCompact4x3(now)
-	default:
-		return b.selectCodex8x11(now, temperament)
 	}
 }
 
@@ -1900,39 +1840,7 @@ func (b *CatActor) jumpMirrored() bool {
 	return b.VX < -15.0 || (math.Abs(b.VX) <= 15.0 && b.Facing < 0)
 }
 
-func (b *CatActor) selectCompact4x3(now float64) (int, int, bool) {
-	switch b.State {
-	case StateStrolling, StateSprinting:
-		fps := 8.0
-		if b.State == StateSprinting {
-			fps = 12.5
-		}
-		return 1, int(math.Floor(b.ElapsedT*fps)) % 4, b.Facing < 0
-	case StateHeld:
-		return 0, 3, b.HoldVX < 0
-	case StateCoiling, StateAirborne, StateTouchdown:
-		return 0, 2, b.jumpMirrored()
-	case StateCelebrating:
-		return 0, 2, b.Facing < 0
-	case StateNapping:
-		return 2, 2 + (int(math.Floor(b.ElapsedT*2.5)) % 2), false
-	case StateDazed:
-		return 0, 3, false
-	default:
-		if isActiveWork(b.ExternalStatus) {
-			return 2, int(math.Floor(b.ElapsedT*4.5)) % 2, false
-		}
-		if b.isCompanionCrouchActive(now) {
-			return 2, 1, false
-		}
-		if b.BlinkStartAt >= 0 {
-			return 0, 1, false
-		}
-		return 0, 0, false
-	}
-}
-
-func (b *CatActor) selectCodex8x11(now float64, temperament string) (int, int, bool) {
+func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) {
 	if b.State == StateHeld {
 		if b.Atlas.HasHoldCell {
 			col := 5

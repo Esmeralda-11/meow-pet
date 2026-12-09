@@ -545,6 +545,7 @@ type ImportSpriteRequest struct {
 	Cols              int    `json:"cols"`
 	Rows              int    `json:"rows"`
 	Asymmetric        bool   `json:"asymmetric"`
+	WalkFrames        int    `json:"walkFrames,omitempty"`
 	PNGBase64         string `json:"pngBase64"`
 	ImageBase64       string `json:"imageBase64"`
 	SpritesheetBase64 string `json:"spritesheetBase64"`
@@ -558,8 +559,6 @@ type EditFrameRequest struct {
 	Row               int    `json:"row"`
 	Col               int    `json:"col"`
 	Action            string `json:"action"`
-	DX                int    `json:"dx"`
-	DY                int    `json:"dy"`
 	PNGBase64         string `json:"pngBase64"`
 	ImageDataURL      string `json:"imageDataUrl"`
 	SpritesheetBase64 string `json:"spritesheetBase64"`

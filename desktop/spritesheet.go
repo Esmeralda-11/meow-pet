@@ -165,39 +165,6 @@ func SliceBatch2x2(img *image.NRGBA) (cells [4]*image.NRGBA, hadAlpha, stripped,
 	return cells, hadAlpha, stripped, false, domHex
 }
 
-// TransformSingleCell 执行单格精修：可选静默去纯色底、比例缩放（0.60..1.50）、水平翻转、偏移（-64..64），以脚底为锚点居中输出 192×208 透明帧。
-func TransformSingleCell(img *image.NRGBA, dx, dy int, scale float64, flipX, stripBg bool) (*image.NRGBA, bool, error) {
-	if img == nil || img.Bounds().Dx() < 1 || img.Bounds().Dy() < 1 {
-		return nil, false, errors.New("缺少有效单帧图片")
-	}
-	work := toNRGBA(img)
-	if stripBg {
-		var messy bool
-		work, _, _, _, messy = stripSolidBackgroundCanvas(work)
-		if messy { return work, true, nil }
-	}
-	if scale == 0 { scale = 1.0 } else { scale = clampFloat(scale, 0.60, 1.50) }
-	dx, dy = clampInt(dx, -64, 64), clampInt(dy, -64, 64)
-
-	dst := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
-	bb, ok := findOpaqueBoundsInRect(work, work.Bounds(), 18)
-	if !ok { return dst, false, nil }
-
-	crop := image.NewNRGBA(image.Rect(0, 0, bb.Dx(), bb.Dy()))
-	xdraw.Draw(crop, crop.Bounds(), work, bb.Min, xdraw.Src)
-	if flipX { flipHorizontalNRGBA(crop) }
-
-	baseFit := 1.0
-	if work.Bounds().Dx() != StandardCellW || work.Bounds().Dy() != StandardCellH || bb.Dx() > 184 || bb.Dy() > 200 {
-		baseFit = math.Min(172.0/float64(bb.Dx()), 188.0/float64(bb.Dy()))
-	}
-	dw := maxInt(1, int(math.Round(float64(bb.Dx())*baseFit*scale)))
-	dh := maxInt(1, int(math.Round(float64(bb.Dy())*baseFit*scale)))
-	dstX, dstY := (StandardCellW-dw)/2+dx, (FootBaselineY+dy)-dh
-	xdraw.CatmullRom.Scale(dst, image.Rect(dstX, dstY, dstX+dw, dstY+dh), crop, crop.Bounds(), xdraw.Over, nil)
-	return dst, false, nil
-}
-
 func cloneNRGBACell(src *image.NRGBA) *image.NRGBA {
 	if src == nil { return image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH)) }
 	b := src.Bounds()
@@ -212,15 +179,34 @@ func mirrorNRGBACell(src *image.NRGBA) *image.NRGBA {
 	return cp
 }
 
+func fitOpaqueToStandardCell(work *image.NRGBA) *image.NRGBA {
+	dst := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+	if work == nil { return dst }
+	bb, ok := findOpaqueBoundsInRect(work, work.Bounds(), 18)
+	if !ok { return dst }
+	baseFit := 1.0
+	if work.Bounds().Dx() != StandardCellW || work.Bounds().Dy() != StandardCellH || bb.Dx() > 184 || bb.Dy() > 200 {
+		baseFit = math.Min(172.0/float64(bb.Dx()), 188.0/float64(bb.Dy()))
+	}
+	dw := clampInt(int(math.Round(float64(bb.Dx())*baseFit)), 1, StandardCellW)
+	dh := clampInt(int(math.Round(float64(bb.Dy())*baseFit)), 1, FootBaselineY)
+	dstX, dstY := (StandardCellW-dw)/2, FootBaselineY-dh
+	xdraw.CatmullRom.Scale(dst, image.Rect(dstX, dstY, dstX+dw, dstY+dh), work, bb, xdraw.Over, nil)
+	return dst
+}
+
 func normalizePoseCell192x208(im *image.NRGBA) (*image.NRGBA, error) {
-	if im == nil { return nil, errors.New("缺少动作帧图片") }
+	if im == nil || im.Bounds().Dx() < 1 || im.Bounds().Dy() < 1 { return nil, errors.New("缺少动作帧图片") }
 	if im.Bounds().Dx() == StandardCellW && im.Bounds().Dy() == StandardCellH && HasAlphaTransparency(im) {
 		return cloneNRGBACell(im), nil
 	}
-	out, messy, err := TransformSingleCell(im, 0, 0, 1.0, false, !HasAlphaTransparency(im))
-	if err != nil { return nil, err }
-	if messy { return nil, newWorkshopErr(422, "messy_photo", messyPhotoGuidance) }
-	return out, nil
+	work := toNRGBA(im)
+	if !HasAlphaTransparency(work) {
+		var messy bool
+		work, _, _, _, messy = stripSolidBackgroundCanvas(work)
+		if messy { return nil, newWorkshopErr(422, "messy_photo", messyPhotoGuidance) }
+	}
+	return fitOpaqueToStandardCell(work), nil
 }
 
 func poseTransformCell(src *image.NRGBA, dx, dy int, sx, sy, deg, pivotYRatio float64) *image.NRGBA {
@@ -588,6 +574,21 @@ func composeCodex8x11Sheet(poses map[string]*image.NRGBA, meta progressiveSheetM
 	return sheet
 }
 
+// BuildProgressive8x11Sheet 将任意提供的动作帧（含单张 idle_open）标准化并合成为统一 codex-v2-8x11 (1536×2288) 精灵表。
+func BuildProgressive8x11Sheet(provided map[string]*image.NRGBA) *image.NRGBA {
+	norm := make(map[string]*image.NRGBA, maxInt(1, len(provided)))
+	for k, im := range provided {
+		if im == nil { continue }
+		if cell, err := normalizePoseCell192x208(im); err == nil && cell != nil {
+			norm[k] = cell
+		} else {
+			norm[k] = fitOpaqueToStandardCell(toNRGBA(im))
+		}
+	}
+	resolved, meta := resolveProgressivePoses(norm)
+	return composeCodex8x11Sheet(resolved, meta)
+}
+
 func loadSavedVariantPosesFromDisk(packDir, varID string) map[string]*image.NRGBA {
 	out := make(map[string]*image.NRGBA, 28)
 	tryLoad := func(diskKey, dstKey string) {
@@ -802,33 +803,9 @@ func extractPosesFromSheet(sheet *image.NRGBA, v PetVariant) map[string]*image.N
 	cols, rows := maxInt(1, v.Cols), maxInt(1, v.Rows)
 	if layout == "single-image" || (cols == 1 && rows == 1) {
 		base := extractNormalizedSheetCell(sheet, 1, 1, 0, 0, false)
-		blink := cloneNRGBACell(base)
-		applyProceduralBlinkHint(blink)
-		out["idle_open"], out["idle_blink"] = base, blink
-		out["read"], out["sleep"] = cloneNRGBACell(base), cloneNRGBACell(blink)
-		for _, k := range []string{"wave", "jump", "hold", "tilt", "walk_right_0", "walk_right_1", "walk_right_2", "walk_right_3"} {
-			out[k] = cloneNRGBACell(base)
-		}
-		return out
-	}
-
-	if layout == "compact-4x3" || (cols == 4 && rows == 3) {
-		c, r := maxInt(4, cols), maxInt(3, rows)
-		idle := extractNormalizedSheetCell(sheet, c, r, 0, 0, false)
-		pickOrIdle := func(rr, cc int, flip bool) *image.NRGBA {
-			cell := extractNormalizedSheetCell(sheet, c, r, rr, cc, flip)
-			if countCellOpaquePixels(cell) >= 6 { return cell }
-			if flip { return mirrorNRGBACell(idle) }
-			return cloneNRGBACell(idle)
-		}
-		out["idle_open"], out["idle_blink"] = idle, pickOrIdle(0, 1, false)
-		out["read"], out["sleep"] = pickOrIdle(2, 1, false), pickOrIdle(2, 2, false)
-		out["wave"], out["jump"] = pickOrIdle(0, 2, false), pickOrIdle(0, 2, false)
-		out["hold"], out["tilt"] = pickOrIdle(0, 3, false), pickOrIdle(0, 3, false)
-		for i := 0; i < 4; i++ {
-			out[fmt.Sprintf("walk_right_%d", i)] = pickOrIdle(1, i, false)
-		}
-		return out
+		sheet = BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": base})
+		cols, rows = 8, 11
+		v.Layout, v.WalkFrames = "codex-v2-8x11", 1
 	}
 
 	idle := extractNormalizedSheetCell(sheet, cols, rows, 0, 0, false)

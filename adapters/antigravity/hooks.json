@@ -5,14 +5,14 @@
       {
         "type": "command",
         "timeout": 5,
-        "command": "sh -c 'BIN=\"$HOME/.meow-pet/bin/meow-pet\"; if [ -x \"$BIN\" ]; then exec \"$BIN\" hook SessionStart --source antigravity; elif [ -f \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" ]; then exec node \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" SessionStart --source antigravity; fi'"
+        "command": "MeowPet hook SessionStart --source antigravity"
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
         "timeout": 5,
-        "command": "sh -c 'BIN=\"$HOME/.meow-pet/bin/meow-pet\"; if [ -x \"$BIN\" ]; then exec \"$BIN\" hook PreInvocation --source antigravity; elif [ -f \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" ]; then exec node \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" PreInvocation --source antigravity; fi'"
+        "command": "MeowPet hook PreInvocation --source antigravity"
       }
     ],
     "PreToolUse": [
@@ -22,7 +22,7 @@
           {
             "type": "command",
             "timeout": 35,
-            "command": "sh -c 'BIN=\"$HOME/.meow-pet/bin/meow-pet\"; if [ -x \"$BIN\" ]; then exec \"$BIN\" hook PreToolUse --source antigravity; elif [ -f \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" ]; then exec node \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" PreToolUse --source antigravity; fi'"
+            "command": "MeowPet hook PreToolUse --source antigravity"
           }
         ]
       }
@@ -34,7 +34,7 @@
           {
             "type": "command",
             "timeout": 5,
-            "command": "sh -c 'BIN=\"$HOME/.meow-pet/bin/meow-pet\"; if [ -x \"$BIN\" ]; then exec \"$BIN\" hook PostToolUse --source antigravity; elif [ -f \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" ]; then exec node \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" PostToolUse --source antigravity; fi'"
+            "command": "MeowPet hook PostToolUse --source antigravity"
           }
         ]
       }
@@ -43,14 +43,14 @@
       {
         "type": "command",
         "timeout": 5,
-        "command": "sh -c 'BIN=\"$HOME/.meow-pet/bin/meow-pet\"; if [ -x \"$BIN\" ]; then exec \"$BIN\" hook PostInvocation --source antigravity; elif [ -f \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" ]; then exec node \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" PostInvocation --source antigravity; fi'"
+        "command": "MeowPet hook PostInvocation --source antigravity"
       }
     ],
     "Stop": [
       {
         "type": "command",
         "timeout": 5,
-        "command": "sh -c 'BIN=\"$HOME/.meow-pet/bin/meow-pet\"; if [ -x \"$BIN\" ]; then exec \"$BIN\" hook Stop --source antigravity; elif [ -f \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" ]; then exec node \"${MEOW_PET_REPO}/cli/meow-hook.mjs\" Stop --source antigravity; fi'"
+        "command": "MeowPet hook Stop --source antigravity"
       }
     ]
   }

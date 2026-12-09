@@ -28,4 +28,4 @@ description: 控制桌面猫宠（切换猫咪、发送气泡、打开工坊）�
 - 猫咪列表工具 `meow_pet_list_cats`：列出内置示范猫 `dahei` 与全部本机私有猫咪。
 - 切换猫咪工具 `meow_pet_switch_cat`：按昵称参数 `name` 或猫包标识切换猫咪，或通过隐藏开关参数 `petHidden` 进入零耗电休眠。
 - 气泡通知工具 `meow_pet_notify`：向桌宠发送简短中文气泡参数 `text`、表情参数 `expression` 与动作参数 `motion`。
-- 打开工坊工具 `meow_pet_open_workshop`：在默认浏览器打开按需工坊页面（支持单帧微调与动作预览，关闭标签页即零内存）。
+- 打开工坊工具 `meow_pet_open_workshop`：在默认浏览器打开按需工坊页面（支持核心与扩展动作预览及一键统一大小，关闭标签页即零内存）。

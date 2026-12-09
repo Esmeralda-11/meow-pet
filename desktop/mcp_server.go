@@ -36,7 +36,7 @@ func mcpToolDefs() []map[string]any {
 		{"name": "meow_pet_state", "description": "读取桌面猫宠在线状态、当前猫咪、设置与子代理列表", "inputSchema": sc(map[string]any{})},
 		{"name": "meow_pet_list_cats", "description": "列出全部可用猫咪（含模板大黑与私有猫包）", "inputSchema": sc(map[string]any{})},
 		{"name": "meow_pet_switch_cat", "description": "按标识或中文昵称切换桌面猫咪，或控制显示/隐藏", "inputSchema": sc(map[string]any{"packId": sp("猫包标识"), "variantId": sp("角色标识"), "name": sp("中文昵称"), "petHidden": bp("是否隐藏")})},
-		{"name": "meow_pet_import_sheet", "description": "导入本地猫咪图片到工坊并热加载上桌", "inputSchema": sc(map[string]any{"imagePath": sp("本地图片路径"), "name": sp("猫咪昵称"), "packId": sp("分组标识"), "packName": sp("分组名"), "color": sp("主题色"), "layout": map[string]any{"type": "string", "enum": []string{"compact-4x3", "codex-v2-8x11", "single-image"}}, "cutout": bp("自动抠底")}, "imagePath", "name")},
+		{"name": "meow_pet_import_sheet", "description": "导入本地猫咪图片到工坊并热加载上桌", "inputSchema": sc(map[string]any{"imagePath": sp("本地图片路径"), "name": sp("猫咪昵称"), "packId": sp("分组标识"), "packName": sp("分组名"), "color": sp("主题色"), "layout": map[string]any{"type": "string", "enum": []string{"codex-v2-8x11", "single-image"}}, "cutout": bp("自动抠底")}, "imagePath", "name")},
 		{"name": "meow_pet_open_workshop", "description": "打开猫咪工坊网页", "inputSchema": sc(map[string]any{"tab": map[string]any{"type": "string", "enum": []string{"gallery", "create", "workbench", "settings"}}, "openBrowser": bp("是否打开浏览器")})},
 	}
 }
@@ -156,23 +156,21 @@ func executeMCPTool(port int, name string, args map[string]any) (map[string]any,
 		ext := strings.ToLower(filepath.Ext(absPath))
 		if ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".webp" && ext != ".gif" { return nil, errors.New("仅支持 PNG、JPG、WebP 或 GIF 图片") }
 		rawBytes, err := os.ReadFile(absPath); if err != nil { return nil, fmt.Errorf("读取本地图片失败: %w", err) }
-		b64, layout := base64.StdEncoding.EncodeToString(rawBytes), firstNonEmpty(sa("layout"), "compact-4x3")
+		b64, layout := base64.StdEncoding.EncodeToString(rawBytes), firstNonEmpty(sa("layout"), "codex-v2-8x11")
 		packID, packName, colHex := firstNonEmpty(sa("packId"), "my-cats"), firstNonEmpty(sa("packName"), "我的猫咪"), firstNonEmpty(sa("color"), "#5E6AD2")
 		if layout == "single-image" {
 			imp, err := mcpLoopbackJSON(port, http.MethodPost, "/api/workshop/import-cat", map[string]any{"name": catName, "packId": packID, "packName": packName, "color": colHex, "imageBase64": b64, "activate": true}, 20*time.Second)
 			if err != nil { return nil, err }
-			return map[string]any{"ok": true, "packId": imp["packId"], "variantId": imp["variantId"], "name": catName, "layout": "single-image", "imported": imp}, nil
+			return map[string]any{"ok": true, "packId": imp["packId"], "variantId": imp["variantId"], "name": catName, "layout": "codex-v2-8x11", "imported": imp}, nil
 		}
 		if cut, ok := args["cutout"].(bool); !ok || cut {
 			if cRes, cerr := mcpLoopbackJSON(port, http.MethodPost, "/api/workshop/cutout", map[string]any{"imageBase64": b64}, 20*time.Second); cerr == nil {
 				if cb, _ := cRes["pngBase64"].(string); cb != "" && cRes["fallbackClientCanvas"] != true { b64 = cb }
 			}
 		}
-		cols, rows, asym := 4, 3, false
-		if layout == "codex-v2-8x11" { cols, rows, asym = 8, 11, true } else { layout = "compact-4x3" }
-		imp, err := mcpLoopbackJSON(port, http.MethodPost, "/api/workshop/import", map[string]any{"packId": packID, "packName": packName, "name": catName, "variantName": catName, "color": colHex, "layout": layout, "frameWidth": StandardCellW, "frameHeight": StandardCellH, "cols": cols, "rows": rows, "asymmetric": asym, "pngBase64": b64, "activate": true}, 20*time.Second)
+		imp, err := mcpLoopbackJSON(port, http.MethodPost, "/api/workshop/import", map[string]any{"packId": packID, "packName": packName, "name": catName, "variantName": catName, "color": colHex, "layout": "codex-v2-8x11", "frameWidth": StandardCellW, "frameHeight": StandardCellH, "cols": 8, "rows": 11, "asymmetric": true, "pngBase64": b64, "activate": true}, 20*time.Second)
 		if err != nil { return nil, err }
-		return map[string]any{"ok": true, "packId": imp["packId"], "variantId": imp["variantId"], "name": catName, "layout": layout, "imported": imp}, nil
+		return map[string]any{"ok": true, "packId": imp["packId"], "variantId": imp["variantId"], "name": catName, "layout": "codex-v2-8x11", "imported": imp}, nil
 	case "meow_pet_open_workshop":
 		on, st := ensureEngineOnline(port, false)
 		suffix := ""

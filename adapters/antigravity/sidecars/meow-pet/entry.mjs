@@ -142,7 +142,7 @@ function launchPetBinary() {
       return { ok: true, launched: nativeBin };
     }
   }
-  return { ok: false, error: '未找到已安装的 MeowPet 程序，请先运行安装脚本' };
+  return { ok: false, error: '未找到已安装的 MeowPet 程序，请先下载并打开 MeowPet' };
 }
 
 async function isBridgeAlive() {

@@ -175,8 +175,6 @@ export const POSE_SLOTS = [
 ];
 
 export const POSE_INDEX_BY_KEY = Object.fromEntries(POSE_SLOTS.map((s) => [s.key, s.index]));
-export const LEGACY_12_POSE_ORDER = ['idle_open', 'idle_blink', 'walk_right', 'walk_left', 'wave', 'jump', 'hold', 'tilt', 'sleep', 'yarn', 'read', 'gaze'];
-export const LEGACY_POSE_FALLBACKS = { walk_right_0: 'walk_right', yarn_0: 'yarn', gaze_up: 'gaze' };
 
 export const PREVIEW_MODES = [
   { id: 'idle', label: '端坐眨眼' },
@@ -190,11 +188,6 @@ export const PREVIEW_MODES = [
   { id: 'wave', label: '招手' },
   { id: 'sleep', label: '熟睡' },
 ];
-
-export const AI_PROVIDERS = {
-  gemini: { id: 'gemini', label: 'Gemini 生图服务', defaultBaseUrl: 'https://generativelanguage.googleapis.com', defaultModel: 'gemini-2.5-flash-image-preview' },
-  'openai-compatible': { id: 'openai-compatible', label: 'OpenAI 兼容（如 gpt-image-1）', defaultBaseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-image-1' },
-};
 
 export const AGENT_DEFAULTS = {
   antigravity: { name: 'Antigravity', mode: 'plugin', snippet: '{\n  "mcpServers": {\n    "meowpet": { "command": "MeowPet", "args": ["mcp"] }\n  }\n}' },
@@ -229,8 +222,6 @@ export function normalizeAgentItem(it = {}) {
   else if (installed) badge = { text: '已安装', cls: 'is-installed', dot: false };
   return { id, name, isGuide, connected, pathDrift, managedByMagpie, installed, snippet, subNote, badge };
 }
-
-const SESSION_AI_KEY = 'meow_pet_v2_session_ai';
 
 function resolveStyleText(styleId = 'dahei', customStyle = '', maxCustom = 16) {
   if (styleId === 'custom') return `${String(customStyle || '').trim().slice(0, maxCustom) || 'Q萌圆润2D扁平卡通贴纸风'}，2D扁平轮廓清晰闭合无投影`;
@@ -434,27 +425,6 @@ export function composeReferencePngDataUrl({ batchIndex = 0, catName = '', demoI
   return cv.toDataURL('image/png');
 }
 
-export function loadSessionAiConfig() {
-  const fallback = { provider: 'gemini', apiKey: '', baseUrl: '', model: '' };
-  try {
-    const p = JSON.parse(sessionStorage.getItem(SESSION_AI_KEY) || 'null');
-    if (!p) return fallback;
-    return {
-      provider: AI_PROVIDERS[p.provider] ? p.provider : 'gemini',
-      apiKey: String(p.apiKey || ''), baseUrl: String(p.baseUrl || ''), model: String(p.model || ''),
-    };
-  } catch { return fallback; }
-}
-
-export function saveSessionAiConfig(cfg = {}) {
-  const clean = {
-    provider: AI_PROVIDERS[cfg.provider] ? cfg.provider : 'gemini',
-    apiKey: String(cfg.apiKey || '').trim(), baseUrl: String(cfg.baseUrl || '').trim(), model: String(cfg.model || '').trim(),
-  };
-  try { sessionStorage.setItem(SESSION_AI_KEY, JSON.stringify(clean)); } catch { /* ignore */ }
-  return clean;
-}
-
 export async function copyTextSafe(text) {
   const content = String(text || '');
   if (!content) return false;
@@ -491,13 +461,10 @@ export function sampleDominantCatColor(imgEl, fallback = '#5A6B5C') {
   } catch { return fallback; }
 }
 
-export function translateFriendlyError(rawMessage, httpStatus = 0, endpoint = '') {
+export function translateFriendlyError(rawMessage, httpStatus = 0) {
   const msg = String(rawMessage || '').trim();
-  const isAiGen = /\/ai-generate(?:$|\?)/i.test(String(endpoint || ''));
   if (/failed to fetch|networkerror|load failed|network request failed|econnrefused/i.test(msg)) return '暂未连接到桌面喵宠服务，请确认喵宠正在运行后再试';
   if (httpStatus === 413 || /payload too large|entity too large/i.test(msg)) return '图片体积较大，请换一张尺寸稍小的图片再试';
-  if (isAiGen && (httpStatus === 401 || httpStatus === 403 || /unauthor|forbidden|api[_\s-]?key|invalid.*key/i.test(msg))) return '生图密钥未通过验证，请核对密钥是否正确或账号是否支持生图';
-  if (isAiGen && (httpStatus === 429 || /quota|rate[_\s-]?limit|too many requests|resource_exhausted/i.test(msg))) return '当前请求较频繁或额度不足，推荐直接复制上方指令免费接力';
   if (/[\u4e00-\u9fa5]/.test(msg) && !/Traceback|SyntaxError|TypeError|ReferenceError/i.test(msg) && msg.length <= 200) return msg;
   if (/timeout|timed out|aborted/i.test(msg)) return '等待响应超时，请稍后重试';
   return '操作暂未完成，请稍后重试';

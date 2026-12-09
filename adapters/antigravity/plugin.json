@@ -1,8 +1,8 @@
 {
   "name": "meow-pet",
   "displayName": "MeowPet",
-  "version": "1.0.0",
-  "description": "极轻苹果纯原生桌面猫宠插件：状态跟随、多猫子代理联动、上下文环监控、高危命令门禁与免密钥传照片做猫宠",
+  "version": "2.0.0",
+  "description": "MeowPet 2.0 跨平台原生单文件桌面猫宠插件：状态跟随、多猫子代理联动、会话遥测、高危命令门禁与免密钥传照片做猫宠",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "/meow-pet 启动喵宠或打开猫咪工坊",

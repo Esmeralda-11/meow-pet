@@ -1,9 +1,9 @@
 {
   "mcpServers": {
-    "meow-pet": {
-      "command": "node",
+    "meowpet": {
+      "command": "MeowPet",
       "args": [
-        "${MEOW_PET_REPO}/cli/meow-mcp.mjs"
+        "mcp"
       ],
       "env": {
         "MEOW_PET_CLIENT": "antigravity",

@@ -377,12 +377,15 @@ func (ps *PackStore) ImportSingleCat(req ImportSingleCatRequest) (PetPack, PetVa
 	if err != nil { return PetPack{}, PetVariant{}, newWorkshopErr(400, "invalid_image", err.Error()) }
 	clean, _, _, domHex, messy := StripSolidBackground(im)
 	if messy { return PetPack{}, PetVariant{}, newWorkshopErr(422, "messy_photo", messyPhotoGuidance) }
-	pngBytes, err := encodePNGBytes(clean)
+	cell, err := normalizePoseCell192x208(clean)
+	if err != nil { return PetPack{}, PetVariant{}, err }
+	sheet := BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": cell})
+	pngBytes, err := encodePNGBytes(sheet)
 	if err != nil { return PetPack{}, PetVariant{}, err }
 	return ps.ImportSpriteSheet(ImportSpriteRequest{
 		PackID: req.PackID, PackName: req.PackName, VariantID: req.VariantID,
-		Name: req.Name, VariantName: req.Name, Color: firstNonEmpty(req.Color, domHex), Layout: "single-image",
-		FrameWidth: clean.Bounds().Dx(), FrameHeight: clean.Bounds().Dy(), Cols: 1, Rows: 1,
+		Name: req.Name, VariantName: req.Name, Color: firstNonEmpty(req.Color, domHex), Layout: "codex-v2-8x11",
+		FrameWidth: StandardCellW, FrameHeight: StandardCellH, Cols: 8, Rows: 11, WalkFrames: 1,
 		SpritesheetBase64: base64.StdEncoding.EncodeToString(pngBytes), Activate: req.Activate,
 	})
 }
@@ -400,14 +403,17 @@ func (ps *PackStore) ImportSpriteSheet(req ImportSpriteRequest) (PetPack, PetVar
 	varID := strings.TrimSpace(req.VariantID)
 	if !IsValidIdentifier(varID) { varID = MakeSafeSlug(varName, "cat") }
 
-	layout := firstNonEmpty(req.Layout, "single-image")
-	cols, rows := req.Cols, req.Rows
-	if cols <= 0 || rows <= 0 {
-		switch layout {
-		case "codex-v2-8x11": cols, rows = 8, 11
-		case "compact-4x3": cols, rows = 4, 3
-		default: layout, cols, rows = "single-image", 1, 1
+	layout := firstNonEmpty(req.Layout, "codex-v2-8x11")
+	cols, rows, walkFrames := req.Cols, req.Rows, req.WalkFrames
+	if layout == "single-image" || (cols == 1 && rows == 1) {
+		if im, _, derr := image.Decode(bytes.NewReader(imgBytes)); derr == nil {
+			sheet := BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": toNRGBA(im)})
+			if sb, serr := encodePNGBytes(sheet); serr == nil { imgBytes, ext = sb, ".png" }
 		}
+		layout, cols, rows, walkFrames = "codex-v2-8x11", 8, 11, 1
+	} else {
+		layout = "codex-v2-8x11"
+		if cols <= 0 || rows <= 0 { cols, rows = 8, 11 }
 	}
 	fw, fh := req.FrameWidth, req.FrameHeight
 	if fw <= 0 || fh <= 0 {
@@ -440,7 +446,7 @@ func (ps *PackStore) ImportSpriteSheet(req ImportSpriteRequest) (PetPack, PetVar
 
 	newVar := PetVariant{
 		ID: varID, Name: varName, Color: firstNonEmpty(req.Color, "#3c6117"), Thumb: thumbRel, Asset: assetRel,
-		Layout: layout, FrameWidth: fw, FrameHeight: fh, Cols: cols, Rows: rows, Asymmetric: req.Asymmetric,
+		Layout: layout, FrameWidth: fw, FrameHeight: fh, Cols: cols, Rows: rows, Asymmetric: req.Asymmetric, WalkFrames: walkFrames,
 	}
 	pjson := filepath.Join(packDir, "pack.json")
 	var pack PetPack
@@ -736,17 +742,13 @@ func (ps *PackStore) EditFrame(req EditFrameRequest) error {
 		switch strings.ToLower(strings.TrimSpace(req.Action)) {
 		case "clear":
 			clearCell()
-		case "nudge":
-			sub := image.NewNRGBA(image.Rect(0, 0, cw, ch))
-			xdraw.Draw(sub, sub.Bounds(), sheet, cellRect.Min, xdraw.Src)
-			clearCell()
-			xdraw.Draw(updated, cellRect.Add(image.Pt(req.DX, req.DY)).Intersect(cellRect), sub, image.Pt(maxInt(0, -req.DX), maxInt(0, -req.DY)), xdraw.Src)
 		case "replace":
 			repIm, err := decodeNRGBAFromBase64(firstNonEmpty(req.PNGBase64, req.ImageDataURL))
 			if err != nil { return err }
-			clean, _, _, _, _ := StripSolidBackground(repIm)
+			normCell, err := normalizePoseCell192x208(repIm)
+			if err != nil { return err }
 			clearCell()
-			xdraw.CatmullRom.Scale(updated, cellRect, clean, clean.Bounds(), xdraw.Over, nil)
+			xdraw.CatmullRom.Scale(updated, cellRect, normCell, normCell.Bounds(), xdraw.Over, nil)
 		default:
 			return errors.New("不支持的单帧操作")
 		}

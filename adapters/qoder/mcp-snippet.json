@@ -1,14 +1,13 @@
 {
   "mcpServers": {
-    "meow-pet": {
-      "command": "node",
+    "meowpet": {
+      "command": "MeowPet",
       "args": [
-        "${MEOW_PET_REPO}/cli/meow-mcp.mjs"
+        "mcp"
       ],
       "env": {
         "MEOW_PET_CLIENT": "qoder",
-        "MEOW_PET_PORT": "17920",
-        "MEOW_PET_HOME": "${MEOW_PET_HOME}"
+        "MEOW_PET_PORT": "17920"
       }
     }
   }

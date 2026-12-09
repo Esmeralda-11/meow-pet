@@ -133,7 +133,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
 p, h1, h2, h3 { text-wrap: pretty; }
 
-/* 彻底封杀浏览器自动填充浅蓝底，亮暗双模统一 */
 input:-webkit-autofill,
 input:-webkit-autofill:hover,
 input:-webkit-autofill:active,
@@ -208,7 +207,6 @@ textarea:-webkit-autofill:focus {
 .btn-sm { height: 30px; padding: 0 11px; font-size: 12.5px; }
 .btn-xs { height: 26px; padding: 0 9px; font-size: 12px; border-radius: 7px; }
 .btn-block { width: 100%; }
-.onion-btn.is-active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-line); font-weight: 620; }
 
 .link-btn { appearance: none; border: 0; background: transparent; color: var(--ink-2); padding: 2px 4px; font-size: 12px; font-weight: 520; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; transition: color 0.14s; }
 .link-btn:hover { color: var(--ink); }
@@ -224,6 +222,9 @@ textarea:-webkit-autofill:focus {
 .input-sm { height: 31px; font-size: 12.5px; }
 .input:hover:not(:focus), .select:hover:not(:focus), .drawer-textarea:hover:not(:focus) { border-color: var(--ink-3); }
 .input:focus, .select:focus, .drawer-textarea:focus { border-color: var(--accent-line); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field-label { font-size: 11.5px; font-weight: 560; color: var(--ink-2); }
 
 .status-msg { margin: 0; font-size: 12.5px; color: var(--ink-2); }
 .status-msg.is-ok { color: var(--accent-text); font-weight: 560; }
@@ -359,18 +360,6 @@ textarea:-webkit-autofill:focus {
 .callout-warm { padding: 11px 14px; border-radius: var(--r-md); border: 1px solid var(--warm-line); background: var(--warm-bg); color: var(--warm-ink); font-size: 12.5px; line-height: 1.55; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .callout-text { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--warm-ink); }
 
-.quiet-fold { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); box-shadow: var(--card-edge), var(--shadow); overflow: hidden; }
-.quiet-summary { list-style: none; cursor: pointer; user-select: none; padding: 9px 14px; font-size: 12.5px; font-weight: 560; color: var(--ink-2); display: flex; align-items: center; justify-content: space-between; transition: background 0.14s, color 0.14s; }
-.quiet-summary::-webkit-details-marker { display: none; }
-.quiet-summary:hover { color: var(--ink); background: var(--well); }
-.quiet-summary::after { content: "展开 ▾"; font-size: 11.5px; color: var(--ink-3); flex-shrink: 0; }
-.quiet-fold[open] > .quiet-summary { border-bottom: 1px solid var(--line); color: var(--ink); background: var(--well); }
-.quiet-fold[open] > .quiet-summary::after { content: "收起 ▴"; }
-.fold-body { padding: 13px 15px; display: flex; flex-direction: column; gap: 11px; }
-.direct-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-.field { display: flex; flex-direction: column; gap: 4px; }
-.field-label { font-size: 11.5px; font-weight: 560; color: var(--ink-2); }
-
 /* 右栏：吸顶试播舞台 + 核心 12 格与无外框扩展动作槽位 */
 .sticky-studio { position: sticky; top: 66px; display: flex; flex-direction: column; gap: 11px; }
 .stage-panel, .poses-panel { padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; }
@@ -410,11 +399,6 @@ textarea:-webkit-autofill:focus {
 .refiner-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .refiner-title { font-size: 12px; font-weight: 650; color: var(--ink); }
 .refiner-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.tool-cluster { display: inline-flex; align-items: center; background: var(--btn-bg); border: 1px solid var(--line-strong); border-radius: 7px; overflow: hidden; }
-.mini-tool { appearance: none; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--ink); height: 26px; min-width: 28px; padding: 0 6px; font-size: 11.5px; font-weight: 560; cursor: pointer; transition: background 0.12s; }
-.mini-tool:last-child { border-right: 0; }
-.mini-tool:hover:not(:disabled) { background: var(--btn-hover); }
-.mini-tool:disabled { opacity: 0.42; cursor: not-allowed; }
 
 /* 3. 设置与 AI 助手联动折叠面板 */
 .settings-wrap { max-width: 720px; width: 100%; margin: 0 auto; }
@@ -493,7 +477,7 @@ textarea:-webkit-autofill:focus {
 @media (max-width: 600px) {
   .topbar-inner { padding: 0 12px; }
   .container { padding: 18px 14px 56px; }
-  .identity-main, .relay-btn-grid, .direct-grid { grid-template-columns: 1fr; }
+  .identity-main, .relay-btn-grid { grid-template-columns: 1fr; }
   .photo-slot-wrap { width: 100%; height: 68px; }
   .pose-quad-tags { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ext-batch-bar, .ext-poses-bar { align-items: flex-start; flex-direction: column; gap: 5px; }
