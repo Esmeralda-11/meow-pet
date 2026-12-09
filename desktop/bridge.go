@@ -26,7 +26,6 @@ type BridgeController interface {
 	ReloadPacksFromDisk() []PetPack
 	ApplySettingsPatch(patch PetSettingsPatch) (PetSettings, error)
 	ReceiveEvent(ev PetEvent)
-	SetToy(req ToyRequest) ToyState
 	RequestApproval(in ApprovalRequestInput) (decision string, auto bool)
 	RespondApproval(id, decision string) bool
 	SpawnTestSubagents() []SubagentItem
@@ -45,6 +44,7 @@ type BridgeServer struct {
 	srv        *http.Server
 	sseMu      sync.Mutex
 	sseClients map[chan string]struct{}
+	agentEnv   *AgentEnv
 }
 
 func NewBridgeServer(port int, ctrl BridgeController) *BridgeServer {
@@ -172,6 +172,9 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(p, "/api/workshop/") && b.handleWorkshopAPI(w, r, p) {
 		return
 	}
+	if strings.HasPrefix(p, "/api/agents/") && b.handleAgentsAPI(w, r, p) {
+		return
+	}
 
 	switch {
 	case r.Method == http.MethodGet && (p == "/health" || p == "/api/health"):
@@ -216,23 +219,7 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.BroadcastSSE("state", b.controller.StateSnapshot())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": updated})
 		return
-	case r.Method == http.MethodPost && p == "/api/toy":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return
-		}
-		var req ToyRequest
-		if len(bytes.TrimSpace(raw)) > 0 {
-			if err := json.Unmarshal(raw, &req); err != nil {
-				writeJSONError(w, http.StatusBadRequest, "玩具参数无效: "+err.Error())
-				return
-			}
-		}
-		st := b.controller.SetToy(req)
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "toy": st})
-		return
+
 	case r.Method == http.MethodPost && p == "/api/event":
 		raw, err := readBodyLimited(w, r)
 		if err != nil {
@@ -579,4 +566,62 @@ func WakeExistingInstanceIfRunning(port int) bool {
 		_ = r2.Body.Close()
 	}
 	return true
+}
+
+func (b *BridgeServer) currentAgentEnv() AgentEnv {
+	if b.agentEnv != nil {
+		return b.agentEnv.normalized()
+	}
+	meowHome := ""
+	if b.controller != nil && b.controller.Store() != nil {
+		meowHome = b.controller.Store().HomeDir
+	}
+	return DefaultAgentEnv(meowHome, b.port)
+}
+
+func (b *BridgeServer) handleAgentsAPI(w http.ResponseWriter, r *http.Request, p string) bool {
+	env := b.currentAgentEnv()
+	switch {
+	case r.Method == http.MethodGet && p == "/api/agents/status":
+		writeJSON(w, http.StatusOK, env.Status())
+		return true
+	case r.Method == http.MethodPost && p == "/api/agents/connect":
+		var req AgentActionRequest
+		if !b.decodeReq(w, r, &req) {
+			return true
+		}
+		bak, msg, err := env.Connect(req.Client, req.Force)
+		if err != nil {
+			if conflict, ok := err.(*AgentConflictError); ok {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"ok": false, "code": "MAGPIE_MANAGED", "error": conflict.Msg,
+					"snippet": conflict.Snippet, "client": conflict.Client,
+				})
+				return true
+			}
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return true
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "client": strings.ToLower(strings.TrimSpace(req.Client)),
+			"backupPath": bak, "message": msg,
+		})
+		return true
+	case r.Method == http.MethodPost && p == "/api/agents/disconnect":
+		var req AgentActionRequest
+		if !b.decodeReq(w, r, &req) {
+			return true
+		}
+		bak, msg, err := env.Disconnect(req.Client)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return true
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "client": strings.ToLower(strings.TrimSpace(req.Client)),
+			"backupPath": bak, "message": msg,
+		})
+		return true
+	}
+	return false
 }

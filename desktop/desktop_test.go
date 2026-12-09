@@ -1,18 +1,22 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -273,30 +277,59 @@ func TestTransformSingleCellScaleFlipOffsetAndTrayMenu(t *testing.T) {
 		t.Fatalf("expected messy=true when stripBg=true on messy photo: messy=%v err=%v", messyFlag, err)
 	}
 
-	// 4. 验证双端统一的 11 项精炼状态栏/右键嵌套菜单结构
+	// 4. 验证双端统一的 10 项精简状态栏/右键嵌套菜单结构（无顶部标题行、无激光玩具项、首项切换猫咪、次项猫咪体型）
 	snap := AppStateSnapshot{
 		Settings: DefaultSettings(),
 		Packs: []PetPack{
 			{ID: "my-cats", Name: "我的猫咪", SlotLabel: "我的猫咪", Variants: []PetVariant{{ID: "xueqiu", Name: "雪球"}}},
 			{ID: "dahei", Name: "大黑", SlotLabel: "大黑", Variants: []PetVariant{{ID: "dahei", Name: "大黑"}}},
 		},
-		ActiveToy: ToyState{Kind: "laser"},
 	}
 	items := BuildTrayMenuItems(snap)
-	if len(items) != 11 {
-		t.Fatalf("expected 11 refined menu items, got %d: %+v", len(items), items)
+	var assertNoLegacyMenuText func(list []TrayMenuItem)
+	assertNoLegacyMenuText = func(list []TrayMenuItem) {
+		for _, it := range list {
+			if strings.Contains(it.Title, "喵宠 ·") || strings.Contains(it.Title, "激光") || strings.Contains(it.Title, "毛线球") || strings.Contains(it.Action, "toy") {
+				t.Fatalf("menu item must never contain legacy header or toy items: %+v", it)
+			}
+			if len(it.Submenu) > 0 {
+				assertNoLegacyMenuText(it.Submenu)
+			}
+		}
 	}
-	if items[0].Title != "喵宠 · 大黑" || !items[0].Disabled {
-		t.Fatalf("unexpected header item: %+v", items[0])
+	assertNoLegacyMenuText(items)
+
+	if len(items) != 10 {
+		t.Fatalf("expected 10 refined menu items, got %d: %+v", len(items), items)
 	}
-	if items[1].Title != "切换猫咪" || len(items[1].Submenu) == 0 {
-		t.Fatalf("expected nested cat submenu on item 2, got %+v", items[1])
+	if items[0].Title != "切换猫咪" || len(items[0].Submenu) == 0 {
+		t.Fatalf("expected item 1 to be 切换猫咪 with nested submenu, got %+v", items[0])
 	}
-	if items[2].Title != "打开猫咪工坊…" || items[3].Title != "激光红点逗猫" || !items[3].Checked || !items[4].Sep {
-		t.Fatalf("unexpected items 3..5: %+v", items[2:5])
+	if items[1].Title != "猫咪体型" || len(items[1].Submenu) != 3 {
+		t.Fatalf("expected item 2 to be 猫咪体型 with 3 scale tiers, got %+v", items[1])
 	}
-	if items[5].Title != "自由走动" || items[6].Title != "跳上窗口顶边" || items[7].Title != "隐藏桌面猫咪" || items[8].Title != "回到桌角" || !items[9].Sep || items[10].Title != "退出 MeowPet" {
-		t.Fatalf("unexpected items 6..11: %+v", items[5:])
+	if items[1].Submenu[0].Title != "小 (75%)" || items[1].Submenu[0].Checked ||
+		items[1].Submenu[1].Title != "标准 (100%)" || !items[1].Submenu[1].Checked ||
+		items[1].Submenu[2].Title != "大 (125%)" || items[1].Submenu[2].Checked {
+		t.Fatalf("unexpected default scale submenu check state: %+v", items[1].Submenu)
+	}
+	if items[2].Title != "打开猫咪工坊…" || !items[3].Sep ||
+		items[4].Title != "自由走动" || !items[4].Checked ||
+		items[5].Title != "跳上窗口顶边" || !items[5].Checked ||
+		items[6].Title != "隐藏桌面猫咪" ||
+		items[7].Title != "回到桌角" ||
+		!items[8].Sep ||
+		items[9].Title != "退出 MeowPet" {
+		t.Fatalf("unexpected items 3..10: %+v", items[2:])
+	}
+
+	// 验证体型档位与隐藏状态切换文案
+	snapSmallHidden := snap
+	snapSmallHidden.Settings.MainScale = 0.75
+	snapSmallHidden.Settings.PetHidden = true
+	itemsSmall := BuildTrayMenuItems(snapSmallHidden)
+	if !itemsSmall[1].Submenu[0].Checked || itemsSmall[1].Submenu[1].Checked || itemsSmall[6].Title != "显示桌面猫咪" {
+		t.Fatalf("unexpected 75%% scale / hidden menu state: scale=%+v hide=%+v", itemsSmall[1].Submenu, itemsSmall[6])
 	}
 }
 
@@ -479,7 +512,7 @@ func TestPackStoreDaheiAndImportSingleCat(t *testing.T) {
 	}
 }
 
-func TestSingleImagePhysicsPerchToyAndDirtyPowerSaver(t *testing.T) {
+func TestSingleImagePhysicsPerchAndDirtyPowerSaver(t *testing.T) {
 	catImg := image.NewNRGBA(image.Rect(0, 0, 192, 208))
 	drawTestCatWithGreenEyes(catImg, 96, 118, 48, 62, color.NRGBA{230, 140, 65, 255})
 	rawPNG, _ := encodePNGBytes(catImg)
@@ -526,22 +559,7 @@ func TestSingleImagePhysicsPerchToyAndDirtyPowerSaver(t *testing.T) {
 		t.Fatalf("expected cat to snap & perch on active window top bar (Y=420), got OnWindowPerch=%v Y=%.1f", actor.OnWindowPerch, actor.Y)
 	}
 
-	// 4. 互动逗猫（激光红点追逐）
-	actor.ActivateToy("laser", 20, now+2.0)
-	if !actor.IsVisuallyDirty() {
-		t.Fatal("expected ActivateToy to mark actor visually dirty")
-	}
-	startX := actor.X
-	for i := 0; i < 15; i++ {
-		actor.Step(0.04, now+2.0+float64(i)*0.04, "free", "daily")
-	}
-	poseToy := actor.CurrentPose(now+2.6, "daily")
-	if !poseToy.Toy.Active || poseToy.Toy.Kind != "laser" {
-		t.Fatalf("expected active laser toy in pose, got %+v", poseToy.Toy)
-	}
-	if math.Abs(actor.X-startX) < 5.0 {
-		t.Fatal("expected cat to sprint and chase the laser dot")
-	}
+	// 4. 省电帧率映射验证（已彻底移除激光红点玩具状态）
 	if FrameIntervalMsForFps(24, true) != 42 || FrameIntervalMsForFps(60, true) != 16 {
 		t.Fatal("unexpected frame interval mapping for PowerSaverFps")
 	}
@@ -811,14 +829,10 @@ func TestWorkshopAndBridgeHTTPAPI(t *testing.T) {
 		t.Fatalf("expected 2.0 companion settings defaults in /api/state, got %+v", settingsMap)
 	}
 
-	// 4. POST /api/toy 激光红点 & 喝水催睡提醒配置
-	codeToy, resToy := doJSON(http.MethodPost, "/api/toy", map[string]any{"toy": "laser", "durationSec": 25})
-	if codeToy != 200 || resToy["ok"] != true {
-		t.Fatalf("POST /api/toy failed: %d %+v", codeToy, resToy)
-	}
-	toyObj, _ := resToy["toy"].(map[string]any)
-	if toyObj["kind"] != "laser" {
-		t.Fatalf("expected active toy=laser, got %+v", toyObj)
+	// 4. 验证旧版 POST /api/toy 已彻底移除（返回 404），同时喝水与催睡提醒保持正常
+	codeRemovedToy, _ := doJSON(http.MethodPost, "/api/toy", map[string]any{"toy": "laser"})
+	if codeRemovedToy != http.StatusNotFound {
+		t.Fatalf("expected deleted POST /api/toy to return 404, got %d", codeRemovedToy)
 	}
 
 	hyd := 60
@@ -855,5 +869,416 @@ func TestWorkshopAndBridgeHTTPAPI(t *testing.T) {
 	})
 	if codeAI != 200 || resAI["ok"] != true || !sawTransparentBg {
 		t.Fatalf("expected ai-generate gpt-image-1 transparent background proxy success: code=%d sawTransparent=%v res=%+v", codeAI, sawTransparentBg, resAI)
+	}
+}
+
+func TestAgentConfigLosslessMergeBackupDriftAndMagpie409(t *testing.T) {
+	tmpHome := t.TempDir()
+	tmpMeow := filepath.Join(tmpHome, ".meow-pet")
+	t.Setenv("MEOW_PET_HOME", tmpMeow)
+	t.Setenv("MEOW_HEADLESS", "1")
+
+	exeV1 := filepath.Join(tmpHome, "Downloads", "MeowPet")
+	exeV2 := "/Applications/MeowPet.app/Contents/MacOS/MeowPet"
+
+	// 预置用户已有配置文件（含注释与其他 MCP server，绝对不可在合并或断开时丢失）
+	codexDir := filepath.Join(tmpHome, ".codex")
+	qoderDir := filepath.Join(tmpHome, ".qoder")
+	wbDir := filepath.Join(tmpHome, ".workbuddy")
+	agyPluginsDir := filepath.Join(tmpHome, ".gemini", "config", "plugins")
+	for _, d := range []string{codexDir, qoderDir, wbDir, agyPluginsDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	origCodexTOML := strings.Join([]string{
+		"# 用户顶层全局注释：请勿破坏",
+		`model = "gpt-5-codex"`,
+		"",
+		"# 现有 GitHub MCP 服务",
+		"[mcp_servers.github]",
+		`command = "npx"`,
+		`args = ["-y", "@modelcontextprotocol/server-github"]`,
+		"",
+	}, "\n")
+	codexCfgPath := filepath.Join(codexDir, "config.toml")
+	if err := os.WriteFile(codexCfgPath, []byte(origCodexTOML), 0o644); err != nil {
+		t.Fatalf("write codex config: %v", err)
+	}
+
+	origQoderJSON := `{
+  // 用户原有 Qoder 注释与配置
+  "theme": "obsidian",
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "server-fs"]
+    }
+  }
+}`
+	qoderCfgPath := filepath.Join(qoderDir, "mcp.json")
+	if err := os.WriteFile(qoderCfgPath, []byte(origQoderJSON), 0o644); err != nil {
+		t.Fatalf("write qoder config: %v", err)
+	}
+
+	origWBJSON := `{"workspace":"default","mcpServers":{"git":{"command":"uvx","args":["mcp-server-git"]}}}`
+	wbCfgPath := filepath.Join(wbDir, "mcp.json")
+	if err := os.WriteFile(wbCfgPath, []byte(origWBJSON), 0o644); err != nil {
+		t.Fatalf("write workbuddy config: %v", err)
+	}
+
+	ctrl := NewAppController(17996, true)
+	defer ctrl.QuitApplication()
+	ctrl.bridge.agentEnv = &AgentEnv{
+		HomeDir:        tmpHome,
+		MeowHomeDir:    tmpMeow,
+		ExecutablePath: exeV1,
+		Port:           17996,
+		GOOS:           "darwin",
+	}
+	ts := httptest.NewServer(ctrl.bridge)
+	defer ts.Close()
+
+	doJSON := func(method, path string, payload any) (int, map[string]any) {
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, ts.URL+path, body)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return resp.StatusCode, out
+	}
+
+	// 1. 初始探测状态：5 个客户端齐全，位于 Downloads 时 inApplications=false
+	cSt, rSt := doJSON(http.MethodGet, "/api/agents/status", nil)
+	if cSt != 200 || rSt["ok"] != true || rSt["inApplications"] != false {
+		t.Fatalf("unexpected initial /api/agents/status: %d %+v", cSt, rSt)
+	}
+	clientsArr, _ := rSt["clients"].([]any)
+	if len(clientsArr) != 5 {
+		t.Fatalf("expected 5 agent clients, got %d", len(clientsArr))
+	}
+
+	// 2. Codex TOML 锚点无损合并 + 自动备份验证
+	cConnCodex, rConnCodex := doJSON(http.MethodPost, "/api/agents/connect", map[string]any{"client": "codex"})
+	if cConnCodex != 200 || rConnCodex["ok"] != true {
+		t.Fatalf("connect codex failed: %d %+v", cConnCodex, rConnCodex)
+	}
+	codexBak, _ := rConnCodex["backupPath"].(string)
+	if !strings.HasPrefix(codexBak, filepath.Join(tmpMeow, "backups", "agents")) {
+		t.Fatalf("expected backup inside backups/agents, got %q", codexBak)
+	}
+	bakBytes, err := os.ReadFile(codexBak)
+	if err != nil || string(bakBytes) != origCodexTOML {
+		t.Fatalf("expected codex backup to match original file verbatim: err=%v", err)
+	}
+	mergedCodexBytes, _ := os.ReadFile(codexCfgPath)
+	mergedCodex := string(mergedCodexBytes)
+	for _, mustKeep := range []string{
+		"# 用户顶层全局注释：请勿破坏",
+		`model = "gpt-5-codex"`,
+		"# 现有 GitHub MCP 服务",
+		"[mcp_servers.github]",
+		"@modelcontextprotocol/server-github",
+		codexAnchorBegin,
+		"[mcp_servers.meowpet]",
+		exeV1,
+		codexAnchorEnd,
+	} {
+		if !strings.Contains(mergedCodex, mustKeep) {
+			t.Fatalf("merged codex config missing %q:\n%s", mustKeep, mergedCodex)
+		}
+	}
+
+	// 3. Qoder & WorkBuddy JSON 无损合并（保留其他 mcpServers 与顶层字段）+ Antigravity 插件写入
+	for _, cid := range []string{"qoder", "workbuddy", "antigravity"} {
+		code, res := doJSON(http.MethodPost, "/api/agents/connect", map[string]any{"client": cid})
+		if code != 200 || res["ok"] != true {
+			t.Fatalf("connect %s failed: %d %+v", cid, code, res)
+		}
+		bak, _ := res["backupPath"].(string)
+		if _, err := os.Stat(bak); err != nil {
+			t.Fatalf("expected backup file for %s at %q: %v", cid, bak, err)
+		}
+	}
+
+	var qoderParsed map[string]any
+	qoderRaw, _ := os.ReadFile(qoderCfgPath)
+	if err := json.Unmarshal(qoderRaw, &qoderParsed); err != nil {
+		t.Fatalf("merged qoder json invalid: %v", err)
+	}
+	if qoderParsed["theme"] != "obsidian" {
+		t.Fatalf("expected top-level theme preserved in qoder json, got %+v", qoderParsed)
+	}
+	qSrvs, _ := qoderParsed["mcpServers"].(map[string]any)
+	if qSrvs["filesystem"] == nil || qSrvs["meowpet"] == nil {
+		t.Fatalf("expected both filesystem and meowpet in qoder mcpServers: %+v", qSrvs)
+	}
+
+	var wbParsed map[string]any
+	wbRaw, _ := os.ReadFile(wbCfgPath)
+	if err := json.Unmarshal(wbRaw, &wbParsed); err != nil {
+		t.Fatalf("merged workbuddy json invalid: %v", err)
+	}
+	wbSrvs, _ := wbParsed["mcpServers"].(map[string]any)
+	if wbSrvs["git"] == nil || wbSrvs["meowpet"] == nil {
+		t.Fatalf("expected both git and meowpet in workbuddy mcpServers: %+v", wbSrvs)
+	}
+
+	// 4. 路径漂移 pathDrift 检测 + inApplications 检测 + 一键修复
+	ctrl.bridge.agentEnv.ExecutablePath = exeV2
+	var driftResp AgentStatusResponse
+	stReq, _ := http.Get(ts.URL + "/api/agents/status")
+	_ = json.NewDecoder(stReq.Body).Decode(&driftResp)
+	_ = stReq.Body.Close()
+	if !driftResp.InApplications {
+		t.Fatal("expected inApplications=true when executable is under /Applications/")
+	}
+	for _, c := range driftResp.Clients {
+		if c.ID == "doubao" {
+			if c.Mode != "guide" || !strings.Contains(c.Snippet, "17996") {
+				t.Fatalf("unexpected doubao guide status: %+v", c)
+			}
+			continue
+		}
+		if !c.Connected || !c.PathDrift {
+			t.Fatalf("expected client %s to be connected=true and pathDrift=true after exe move, got %+v", c.ID, c)
+		}
+	}
+
+	// 重新 connect Codex 一键修复漂移路径，且不重复追加锚点块
+	cFix, _ := doJSON(http.MethodPost, "/api/agents/connect", map[string]any{"client": "codex"})
+	if cFix != 200 {
+		t.Fatalf("expected codex drift repair 200, got %d", cFix)
+	}
+	fixedCodexBytes, _ := os.ReadFile(codexCfgPath)
+	fixedCodex := string(fixedCodexBytes)
+	if strings.Count(fixedCodex, codexAnchorBegin) != 1 || !strings.Contains(fixedCodex, exeV2) {
+		t.Fatalf("expected single updated anchor block after drift repair:\n%s", fixedCodex)
+	}
+
+	// 5. 断开后干净清理（保留用户原有配置与其他 server）+ Antigravity .git 仓库防误删保护
+	for _, cid := range []string{"codex", "qoder", "workbuddy", "antigravity"} {
+		code, res := doJSON(http.MethodPost, "/api/agents/disconnect", map[string]any{"client": cid})
+		if code != 200 || res["ok"] != true {
+			t.Fatalf("disconnect %s failed: %d %+v", cid, code, res)
+		}
+	}
+	afterCodexBytes, _ := os.ReadFile(codexCfgPath)
+	afterCodex := string(afterCodexBytes)
+	if strings.Contains(afterCodex, "meowpet") || !strings.Contains(afterCodex, "# 用户顶层全局注释：请勿破坏") || !strings.Contains(afterCodex, "[mcp_servers.github]") {
+		t.Fatalf("expected clean codex disconnect preserving comments & github server, got:\n%s", afterCodex)
+	}
+	afterQoderBytes, _ := os.ReadFile(qoderCfgPath)
+	var afterQoder map[string]any
+	_ = json.Unmarshal(afterQoderBytes, &afterQoder)
+	afterQSrvs, _ := afterQoder["mcpServers"].(map[string]any)
+	if afterQSrvs["meowpet"] != nil || afterQSrvs["filesystem"] == nil || afterQoder["theme"] != "obsidian" {
+		t.Fatalf("expected clean qoder disconnect preserving filesystem & theme, got: %+v", afterQoder)
+	}
+
+	// 验证损坏 JSON 绝不覆写破坏原文件
+	brokenJSON := []byte(`{"mcpServers": { broken_syntax`)
+	_ = os.WriteFile(qoderCfgPath, brokenJSON, 0o644)
+	cBroken, _ := doJSON(http.MethodPost, "/api/agents/connect", map[string]any{"client": "qoder"})
+	if cBroken == 200 {
+		t.Fatal("expected malformed qoder JSON to be rejected without overwriting")
+	}
+	stillBroken, _ := os.ReadFile(qoderCfgPath)
+	if !bytes.Equal(stillBroken, brokenJSON) {
+		t.Fatal("malformed qoder JSON file must remain untouched on parse failure")
+	}
+	_ = os.WriteFile(qoderCfgPath, afterQoderBytes, 0o644)
+
+	// 验证 Antigravity 目录存在 .git 开发仓库时拒绝误删
+	agyRepoDir := filepath.Join(agyPluginsDir, "meow-pet", ".git")
+	_ = os.MkdirAll(agyRepoDir, 0o755)
+	cGitProtect, _ := doJSON(http.MethodPost, "/api/agents/disconnect", map[string]any{"client": "antigravity"})
+	if cGitProtect == 200 {
+		t.Fatal("expected disconnect to refuse deleting antigravity plugin dir containing .git")
+	}
+	_ = os.RemoveAll(filepath.Join(agyPluginsDir, "meow-pet"))
+
+	// 6. Magpie 托管避让 409 Conflict 拦截（force=false 拦截且不改文件，force=true 允许写入）
+	magpieCodex := "# magpie:begin\n" + afterCodex
+	_ = os.WriteFile(codexCfgPath, []byte(magpieCodex), 0o644)
+
+	c409, r409 := doJSON(http.MethodPost, "/api/agents/connect", map[string]any{"client": "codex", "force": false})
+	if c409 != http.StatusConflict || r409["ok"] != false || r409["code"] != "MAGPIE_MANAGED" || r409["client"] != "codex" {
+		t.Fatalf("expected 409 MAGPIE_MANAGED conflict, got %d %+v", c409, r409)
+	}
+	if snip, _ := r409["snippet"].(string); !strings.Contains(snip, "[mcp_servers.meowpet]") {
+		t.Fatalf("expected copyable snippet in 409 response, got %q", snip)
+	}
+	untouchedMagpie, _ := os.ReadFile(codexCfgPath)
+	if string(untouchedMagpie) != magpieCodex {
+		t.Fatal("file managed by Magpie must not be modified when force=false")
+	}
+
+	cForce, rForce := doJSON(http.MethodPost, "/api/agents/connect", map[string]any{"client": "codex", "force": true})
+	if cForce != 200 || rForce["ok"] != true {
+		t.Fatalf("expected force=true to override Magpie block, got %d %+v", cForce, rForce)
+	}
+}
+
+func TestMCPServerInitializeToolsListAndDualFraming(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmpHome)
+	t.Setenv("MEOW_HEADLESS", "1")
+	t.Setenv("MEOW_MCP_NO_AUTOSTART", "1")
+	t.Setenv("MEOW_PET_NO_OPEN", "1")
+	t.Setenv("MEOW_MCP_FRAMING", "")
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen loopback: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ctrl := NewAppController(port, true)
+	defer ctrl.QuitApplication()
+	srv := &http.Server{Handler: ctrl.bridge}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	// 1. NDJSON 换行帧协议验证：initialize + notifications/initialized（无响应）+ tools/list（7 个工具齐全）
+	ndjsonInput := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+	}, "\n") + "\n"
+
+	var ndjsonOut bytes.Buffer
+	if err := ServeMCPStream(strings.NewReader(ndjsonInput), &ndjsonOut, port); err != nil {
+		t.Fatalf("ServeMCPStream NDJSON error: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(ndjsonOut.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 NDJSON responses (notification ignored), got %d:\n%s", len(lines), ndjsonOut.String())
+	}
+
+	var initResp map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &initResp); err != nil {
+		t.Fatalf("unmarshal initialize response: %v", err)
+	}
+	resInit, _ := initResp["result"].(map[string]any)
+	srvInfo, _ := resInit["serverInfo"].(map[string]any)
+	if resInit["protocolVersion"] != "2024-11-05" || srvInfo["name"] != "meow-pet" || srvInfo["version"] != AppVersion {
+		t.Fatalf("unexpected initialize result: %+v", initResp)
+	}
+
+	var listResp map[string]any
+	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
+		t.Fatalf("unmarshal tools/list response: %v", err)
+	}
+	resList, _ := listResp["result"].(map[string]any)
+	toolsArr, _ := resList["tools"].([]any)
+	wantTools := []string{
+		"meow_pet_start",
+		"meow_pet_notify",
+		"meow_pet_state",
+		"meow_pet_list_cats",
+		"meow_pet_switch_cat",
+		"meow_pet_import_sheet",
+		"meow_pet_open_workshop",
+	}
+	if len(toolsArr) != len(wantTools) {
+		t.Fatalf("expected %d MCP tools, got %d: %+v", len(wantTools), len(toolsArr), toolsArr)
+	}
+	gotToolSet := map[string]bool{}
+	for _, item := range toolsArr {
+		m, _ := item.(map[string]any)
+		name, _ := m["name"].(string)
+		gotToolSet[name] = true
+	}
+	for _, wt := range wantTools {
+		if !gotToolSet[wt] {
+			t.Fatalf("missing required MCP tool %q in tools/list: %+v", wt, gotToolSet)
+		}
+	}
+
+	// 2. Content-Length 头部帧协议验证（含连续多帧无换行拼接：initialize + tools/call meow_pet_list_cats + meow_pet_notify）
+	makeCLFrame := func(body string) string {
+		return fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
+	}
+	clStream := makeCLFrame(`{"jsonrpc":"2.0","id":"cl-1","method":"initialize","params":{"protocolVersion":"2024-11-05"}}`) +
+		makeCLFrame(`{"jsonrpc":"2.0","id":"cl-2","method":"tools/call","params":{"name":"meow_pet_list_cats","arguments":{}}}`) +
+		makeCLFrame(`{"jsonrpc":"2.0","id":"cl-3","method":"tools/call","params":{"name":"meow_pet_notify","arguments":{"text":"单测气泡通知","status":"WORKING"}}}`)
+
+	var clOut bytes.Buffer
+	if err := ServeMCPStream(strings.NewReader(clStream), &clOut, port); err != nil {
+		t.Fatalf("ServeMCPStream Content-Length error: %v", err)
+	}
+
+	// 逐帧解析输出的 Content-Length 响应，核验头部字节长度与 JSON 载荷严格 1:1 匹配
+	br := bufio.NewReader(&clOut)
+	var clResponses []map[string]any
+	for {
+		hdr, herr := br.ReadString('\n')
+		if herr == io.EOF && strings.TrimSpace(hdr) == "" {
+			break
+		}
+		if !strings.HasPrefix(hdr, "Content-Length: ") {
+			t.Fatalf("expected Content-Length header, got %q (err=%v)", hdr, herr)
+		}
+		n, nerr := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(hdr, "Content-Length:")))
+		if nerr != nil || n <= 0 {
+			t.Fatalf("invalid Content-Length %q: %v", hdr, nerr)
+		}
+		sep, _ := br.ReadString('\n')
+		if sep != "\r\n" {
+			t.Fatalf("expected CRLF blank separator line, got %q", sep)
+		}
+		payload := make([]byte, n)
+		if _, rerr := io.ReadFull(br, payload); rerr != nil {
+			t.Fatalf("read Content-Length payload (%d bytes) failed: %v", n, rerr)
+		}
+		var parsed map[string]any
+		if jerr := json.Unmarshal(payload, &parsed); jerr != nil {
+			t.Fatalf("unmarshal Content-Length JSON payload: %v (%s)", jerr, string(payload))
+		}
+		clResponses = append(clResponses, parsed)
+	}
+	if len(clResponses) != 3 {
+		t.Fatalf("expected 3 Content-Length responses, got %d", len(clResponses))
+	}
+	if clResponses[0]["id"] != "cl-1" || clResponses[1]["id"] != "cl-2" || clResponses[2]["id"] != "cl-3" {
+		t.Fatalf("unexpected Content-Length response IDs: %+v", clResponses)
+	}
+	catsRes, _ := clResponses[1]["result"].(map[string]any)
+	catsStruct, _ := catsRes["structuredContent"].(map[string]any)
+	if catsStruct["ok"] != true {
+		t.Fatalf("expected meow_pet_list_cats ok=true, got %+v", clResponses[1])
+	}
+	notifyRes, _ := clResponses[2]["result"].(map[string]any)
+	notifyStruct, _ := notifyRes["structuredContent"].(map[string]any)
+	if notifyStruct["delivered"] != true {
+		t.Fatalf("expected meow_pet_notify delivered=true, got %+v", clResponses[2])
+	}
+
+	// 3. 验证极速钩子子命令 RunHookCLI（在线投递 + 离线静默返回 0）
+	if code := RunHookCLI([]string{"PreInvocation", "--source", "codex"}, strings.NewReader(`{"tool_name":"go test","text":"正在跑测试"}`), port); code != 0 {
+		t.Fatalf("expected RunHookCLI online exit 0, got %d", code)
+	}
+	snapHook := ctrl.StateSnapshot()
+	if snapHook.Status != "WORKING" || (snapHook.SpeechText != "正在跑测试" && snapHook.ThinkingText != "正在跑测试") {
+		t.Fatalf("expected RunHookCLI event delivered to controller, got status=%q speech=%q thinking=%q", snapHook.Status, snapHook.SpeechText, snapHook.ThinkingText)
+	}
+	if codeOffline := RunHookCLI([]string{"Stop", "--source", "codex"}, strings.NewReader(`{}`), 1); codeOffline != 0 {
+		t.Fatalf("expected RunHookCLI offline to return 0 silently, got %d", codeOffline)
 	}
 }

@@ -284,7 +284,6 @@ type OverlayHost struct {
 	stopped       bool
 	speechText    string
 	speechClearAt float64
-	appliedToySig string
 	lastStateHash string
 }
 
@@ -604,18 +603,6 @@ func (o *OverlayHost) syncFromController() {
 	o.mainBody.Scale = st.MainScale
 	o.mainBody.SetExternalStatus(snap.Status)
 
-	toySig := fmt.Sprintf("%s:%.0f", snap.ActiveToy.Kind, snap.ActiveToy.ExpiresAt)
-	if toySig != o.appliedToySig {
-		o.appliedToySig = toySig
-		now := nowSeconds()
-		rem := snap.ActiveToy.ExpiresAt - now
-		if snap.ActiveToy.Kind == "" || snap.ActiveToy.Kind == "none" || rem <= 0 {
-			o.mainBody.ActivateToy("none", 0, now)
-		} else {
-			o.mainBody.ActivateToy(snap.ActiveToy.Kind, rem, now)
-		}
-	}
-
 	if snap.SpeechText != "" && snap.SpeechText != o.speechText {
 		o.speechText = snap.SpeechText
 		dur := math.Max(4.8, float64(len([]rune(o.speechText)))*0.08+3.0)
@@ -840,10 +827,6 @@ func (o *OverlayHost) renderFrame(force bool) {
 	minX, maxX := mainPose.DrawLeft-140, mainPose.DrawLeft+float64(mainPose.DrawW)+140
 	minY := math.Min(mainPose.HeadTopY-108, mainPose.ShadowY-mainPose.ShadowRY-8)
 	maxY := math.Max(mainPose.DrawTop+float64(mainPose.DrawH), mainPose.ShadowY+mainPose.ShadowRY) + 18
-	if mainPose.Toy.Active {
-		minX, maxX = math.Min(minX, mainPose.Toy.X-24), math.Max(maxX, mainPose.Toy.X+24)
-		minY, maxY = math.Min(minY, mainPose.Toy.Y-24), math.Max(maxY, mainPose.Toy.Y+24)
-	}
 	for _, p := range o.mainBody.Particles {
 		minX, maxX = math.Min(minX, p.X-18), math.Max(maxX, p.X+18)
 		minY, maxY = math.Min(minY, p.Y-18), math.Max(maxY, p.Y+18)
@@ -883,14 +866,13 @@ func (o *OverlayHost) renderFrame(force bool) {
 		winY = maxInt(int(vt), int(vb)-needH)
 	}
 
-	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%s|%s|%d|%d|%v:%d:%d",
+	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%s|%s|%d|%d",
 		winX, winY, needW, needH,
 		mainPose.Row, mainPose.Col, mainPose.Mirrored, mainPose.TiltDeg,
 		mainPose.DrawW, mainPose.DrawH, int(math.Round(mainPose.DrawLeft)), int(math.Round(mainPose.DrawTop)),
 		snap.Status, o.speechText, len(o.mainBody.Particles), len(o.subActors),
-		mainPose.Toy.Active, int(mainPose.Toy.X), int(mainPose.Toy.Y),
 	)
-	if !force && len(o.subActors) == 0 && len(o.mainBody.Particles) == 0 && !mainPose.Toy.Active && stateHash == o.lastStateHash {
+	if !force && len(o.subActors) == 0 && len(o.mainBody.Particles) == 0 && stateHash == o.lastStateHash {
 		return
 	}
 	o.lastStateHash = stateHash
@@ -912,17 +894,6 @@ func (o *OverlayHost) renderFrame(force bool) {
 	}
 
 	o.drawShadow(winX, winY, mainPose)
-	if mainPose.Toy.Active {
-		tx, ty := int(math.Round(mainPose.Toy.X))-winX, int(math.Round(mainPose.Toy.Y))-winY
-		if mainPose.Toy.Kind == "yarn" {
-			o.fillCircle(tx, ty, 10.5, 244, 114, 182, 245)
-			o.fillCircle(tx-3, ty-3, 4.0, 251, 207, 232, 180)
-		} else {
-			o.fillCircle(tx, ty, 9.5, 255, 38, 68, 95)
-			o.fillCircle(tx, ty, 4.5, 255, 42, 62, 255)
-			o.fillCircle(tx, ty, 2.0, 255, 235, 238, 255)
-		}
-	}
 	o.blitNRGBA(mainPose.Frame, int(math.Round(mainPose.DrawLeft))-winX, int(math.Round(mainPose.DrawTop))-winY)
 	o.drawParticles(winX, winY, o.mainBody.Particles)
 	o.drawMainHUD(winX, winY, mainPose, snap)

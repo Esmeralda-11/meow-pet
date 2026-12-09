@@ -33,8 +33,10 @@ const (
 	cmdToggleRoam    = 1004
 	cmdOpenWorkshop  = 1005
 	cmdQuit          = 1006
-	cmdToyLaser      = 1007
 	cmdTogglePerch   = 1009
+	cmdScale75       = 1011
+	cmdScale100      = 1012
+	cmdScale125      = 1013
 	cmdToggleThisSub = 1020
 	cmdSelectCatBase = 2000
 )
@@ -72,7 +74,7 @@ func (o *OverlayHost) addTrayIcon() {
 	nid.uFlags = nifMessage | nifIcon | nifTip
 	nid.uCallbackMessage = wmTrayCallback
 	nid.hIcon = o.trayIcon
-	copyUTF16(nid.szTip[:], "喵宠 · "+ResolveActiveCatName(snap))
+	copyUTF16(nid.szTip[:], "MeowPet · "+ResolveActiveCatName(snap))
 	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 	o.trayAdded = true
 }
@@ -94,7 +96,7 @@ func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot) {
 	nid.hWnd = o.hwnd
 	nid.uID = 1
 	nid.uFlags = nifTip
-	copyUTF16(nid.szTip[:], "喵宠 · "+ResolveActiveCatName(snap))
+	copyUTF16(nid.szTip[:], "MeowPet · "+ResolveActiveCatName(snap))
 	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
@@ -113,11 +115,7 @@ func (o *OverlayHost) removeTrayIcon() {
 func (o *OverlayHost) onTrayMessage(lParam uintptr) {
 	ev := uint32(lParam & 0xFFFF)
 	switch ev {
-	case wmRButtonUp:
-		if pt, ok := getCursorScreenPos(); ok {
-			o.showContextMenu(pt.X, pt.Y, nil)
-		}
-	case wmLButtonUp:
+	case wmRButtonUp, wmLButtonUp:
 		if pt, ok := getCursorScreenPos(); ok {
 			o.showContextMenu(pt.X, pt.Y, nil)
 		}
@@ -157,10 +155,7 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 		appendMenuSep(hMenu)
 	}
 
-	// 1. 顶部灰显标题：喵宠 · <当前猫咪名>
-	appendMenuItem(hMenu, mfString|mfGrayed|mfDisabled, 0, "喵宠 · "+ResolveActiveCatName(snap))
-
-	// 2. 切换猫咪 ▶（嵌套子菜单，按分组列出所有猫咪，当前猫带勾选）
+	// 1. 切换猫咪 ▶（按分组列出全部猫咪，当前猫带勾选）
 	hCatMenu, _, _ := procCreatePopupMenu.Call()
 	var choices []catChoice
 	for pi, p := range snap.Packs {
@@ -176,27 +171,33 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 	}
 	appendSubMenu(hMenu, hCatMenu, "切换猫咪")
 
+	// 2. 猫咪体型 ▶（小 75% / 标准 100% / 大 125%）
+	hScaleMenu, _, _ := procCreatePopupMenu.Call()
+	scaleTier := NearestMainScaleTier(st.MainScale)
+	appendCheckedItem(hScaleMenu, cmdScale75, "小 (75%)", scaleTier == 0, true)
+	appendCheckedItem(hScaleMenu, cmdScale100, "标准 (100%)", scaleTier == 1, true)
+	appendCheckedItem(hScaleMenu, cmdScale125, "大 (125%)", scaleTier == 2, true)
+	appendSubMenu(hMenu, hScaleMenu, "猫咪体型")
+
 	// 3. 打开猫咪工坊…
 	appendMenuItem(hMenu, mfString, cmdOpenWorkshop, "打开猫咪工坊…")
-	// 4. 激光红点逗猫
-	appendCheckedItem(hMenu, cmdToyLaser, "激光红点逗猫", snap.ActiveToy.Kind == "laser", true)
-	// 5. 分割线
+	// 4. 分割线
 	appendMenuSep(hMenu)
-	// 6. 自由走动
+	// 5. 自由走动
 	appendCheckedItem(hMenu, cmdToggleRoam, "自由走动", st.Roam == "free", true)
-	// 7. 跳上窗口顶边
+	// 6. 跳上窗口顶边
 	appendCheckedItem(hMenu, cmdTogglePerch, "跳上窗口顶边", st.PerchOnWindows, true)
-	// 8. 隐藏桌面猫咪 / 显示桌面猫咪
+	// 7. 隐藏桌面猫咪 / 显示桌面猫咪
 	hideTitle := "隐藏桌面猫咪"
 	if st.PetHidden {
 		hideTitle = "显示桌面猫咪"
 	}
 	appendMenuItem(hMenu, mfString, cmdToggleHide, hideTitle)
-	// 9. 回到桌角
+	// 8. 回到桌角
 	appendMenuItem(hMenu, mfString, cmdResetCorner, "回到桌角")
-	// 10. 分割线
+	// 9. 分割线
 	appendMenuSep(hMenu)
-	// 11. 退出 MeowPet
+	// 10. 退出 MeowPet
 	appendMenuItem(hMenu, mfString, cmdQuit, "退出 MeowPet")
 
 	procSetForegroundWindow.Call(o.hwnd)
@@ -221,17 +222,20 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choi
 			o.subOverrides[targetSub.item.ID] = next
 			o.renderFrame(true)
 		}
+	case cmdScale75:
+		sc := 0.75
+		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{MainScale: &sc})
+	case cmdScale100:
+		sc := 1.00
+		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{MainScale: &sc})
+	case cmdScale125:
+		sc := 1.25
+		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{MainScale: &sc})
 	case cmdToggleHide:
 		next := !st.PetHidden
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &next})
 	case cmdResetCorner:
 		o.ctrl.ResetCornerPosition()
-	case cmdToyLaser:
-		if snap.ActiveToy.Kind == "laser" {
-			o.ctrl.SetToy(ToyRequest{Toy: "none"})
-		} else {
-			o.ctrl.SetToy(ToyRequest{Toy: "laser", DurationSec: 25})
-		}
 	case cmdTogglePerch:
 		next := !st.PerchOnWindows
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PerchOnWindows: &next})

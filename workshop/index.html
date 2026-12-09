@@ -10,8 +10,12 @@
     try {
       var t = localStorage.getItem('meow-theme');
       if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
-      var p = localStorage.getItem('meow-palette');
-      if (p && ['forest', 'graphite', 'amber', 'ocean'].indexOf(p) >= 0) document.documentElement.dataset.palette = p;
+      var legacyMap = { forest: 'sage', amber: 'clay', ocean: 'slate', graphite: 'pebble' };
+      var raw = localStorage.getItem('meow-palette') || 'sage';
+      var p = legacyMap[raw] || raw;
+      if (['sage', 'clay', 'slate', 'pebble'].indexOf(p) < 0) p = 'sage';
+      if (p !== raw) localStorage.setItem('meow-palette', p);
+      document.documentElement.dataset.palette = p;
     } catch (e) {}
   </script>
   <link rel="stylesheet" href="/workshop/styles.css" />
@@ -30,12 +34,11 @@
         <button type="button" class="seg-btn" data-tab="settings" role="tab" aria-selected="false">设置</button>
       </nav>
       <div class="topbar-right">
-        <button type="button" id="btn-laser-toy" class="tool-btn laser-btn" title="在桌面放出激光红点逗猫"><span class="laser-dot" aria-hidden="true"></span><span id="lbl-laser-toy">逗猫</span></button>
         <div class="tint-dots" role="group" aria-label="主题配色">
-          <button type="button" class="tint-dot" data-palette="forest" style="background:#005b36" title="墨绿" aria-label="墨绿主题"></button>
-          <button type="button" class="tint-dot" data-palette="graphite" style="background:#3a3e45" title="石墨" aria-label="石墨主题"></button>
-          <button type="button" class="tint-dot" data-palette="amber" style="background:#b36619" title="琥珀" aria-label="琥珀主题"></button>
-          <button type="button" class="tint-dot" data-palette="ocean" style="background:#1d5bb8" title="海蓝" aria-label="海蓝主题"></button>
+          <button type="button" class="tint-dot" data-palette="sage" style="background:#6B7D6D" title="鼠尾灰绿" aria-label="鼠尾灰绿"></button>
+          <button type="button" class="tint-dot" data-palette="clay" style="background:#9A7461" title="陶雾暖砂" aria-label="陶雾暖砂"></button>
+          <button type="button" class="tint-dot" data-palette="slate" style="background:#67798B" title="雾岚板岩" aria-label="雾岚板岩"></button>
+          <button type="button" class="tint-dot" data-palette="pebble" style="background:#78766F" title="暖石岩灰" aria-label="暖石岩灰"></button>
         </div>
         <button type="button" id="btn-theme" class="tool-btn" title="切换亮色或深色外观">自动</button>
         <button type="button" id="btn-toggle-pet" class="tool-btn" title="显示或隐藏桌面猫咪">隐藏</button>
@@ -45,7 +48,7 @@
 
   <section id="approval-bar" class="approval-bar" hidden>
     <div class="approval-inner">
-      <div class="approval-copy"><span class="approval-badge">高危命令待确认</span><code id="approval-cmd" class="approval-cmd"></code></div>
+      <div class="approval-copy"><span class="approval-badge">高危操作待确认</span><code id="approval-cmd" class="approval-cmd"></code></div>
       <div class="row-inline">
         <button type="button" id="btn-approve-deny" class="btn btn-danger btn-sm">拦截</button>
         <button type="button" id="btn-approve-allow" class="btn btn-primary btn-sm">允许</button>
@@ -57,7 +60,7 @@
     <!-- 1. 我的猫咪 -->
     <section id="panel-gallery" class="tab-panel" role="tabpanel">
       <div class="section-head">
-        <div><h1 class="page-title">我的猫咪</h1><p class="page-sub">点选卡片立即切换桌面陪伴，也可随时进入任意猫咪补齐或精修动作</p></div>
+        <h1 class="page-title">我的猫咪</h1>
         <div class="row-inline">
           <button type="button" id="btn-restore-dahei" class="btn btn-sm" hidden>恢复默认大黑</button>
           <button type="button" id="btn-goto-create" class="btn btn-primary btn-sm">+ 制作新猫咪</button>
@@ -71,12 +74,12 @@
       <div class="studio-top">
         <div class="mode-switch" role="tablist" aria-label="制作模式选择">
           <button type="button" id="btn-mode-batches" class="mode-card is-active" data-mode="batches" role="tab" aria-selected="true">
-            <span class="mode-title">✨ 12 动作精绘<span class="mode-rec">推荐 · 免费 AI 稳出</span></span>
-            <span class="mode-desc">分 3 批 × 4 格接力，走路、跳跃、拎起与熟睡全套鲜活</span>
+            <span class="mode-title">12 动作精绘<span class="mode-rec">推荐</span></span>
+            <span class="mode-desc">3 批 × 4 格接力，散步、跳跃、拎起与熟睡全套动作</span>
           </button>
           <button type="button" id="btn-mode-single" class="mode-card" data-mode="single" role="tab" aria-selected="false">
-            <span class="mode-title">⚡ 30 秒单图速成</span>
-            <span class="mode-desc">只画 1 张全身端坐立绘，桌面自带呼吸、眨眼与轻跳微动</span>
+            <span class="mode-title">30 秒单图速成</span>
+            <span class="mode-desc">1 张正面端坐全身图，桌面自带呼吸与眨眼微动</span>
           </button>
         </div>
         <div id="editing-banner" class="editing-banner" hidden>
@@ -87,7 +90,7 @@
       </div>
 
       <div class="workbench">
-        <!-- 左栏：基础设定 + 免费 AI 接力 + 拖放粘贴 -->
+        <!-- 左栏：猫咪设定 + 绘画接力 + 拖放粘贴 -->
         <div class="workbench-left">
           <div class="panel-card identity-card">
             <div class="identity-main">
@@ -95,7 +98,11 @@
                 <div class="name-row">
                   <label class="sr-only" for="inp-cat-name">猫咪名字</label>
                   <input id="inp-cat-name" class="input name-input" type="text" placeholder="给猫咪起个名字（如：团子）" maxlength="20" />
-                  <input id="inp-cat-color" class="color-swatch" type="color" value="#005b36" title="猫咪主题代表色" aria-label="猫咪主题代表色" />
+                  <input id="inp-cat-color" class="color-swatch" type="color" value="#5A6B5C" title="猫咪代表色" aria-label="猫咪代表色" />
+                </div>
+                <div class="traits-row">
+                  <label class="sr-only" for="inp-cat-traits">花纹特征（选填）</label>
+                  <input id="inp-cat-traits" class="input input-sm" type="text" placeholder="选填花纹特征，如：左脸黑斑、右前爪白袜、绿眼，避免画成通用模板猫" maxlength="60" />
                 </div>
                 <div id="style-chips" class="chip-row" role="radiogroup" aria-label="选择画风"></div>
                 <div id="custom-style-wrap" class="custom-style-row" hidden>
@@ -133,7 +140,7 @@
                 </button>
               </div>
               <div class="relay-subbar">
-                <span id="batch-relay-hint" class="quiet-note">适用豆包、即梦、ChatGPT、Gemini 等任意免费生图工具</span>
+                <span class="quiet-note">适用豆包、即梦、ChatGPT、Gemini 等任意免费生图工具</span>
                 <button type="button" id="btn-toggle-batch-prompt" class="link-btn">查看/微调指令</button>
               </div>
               <div id="batch-prompt-drawer" class="prompt-drawer" hidden>
@@ -156,7 +163,7 @@
               </div>
               <div id="batch-loading" class="progress-bar-wrap" hidden><div class="progress-track"><div class="progress-fill"></div></div><span class="quiet-note">正在自动切分四格动作并对齐脚底基准…</span></div>
               <div id="batch-messy-card" class="callout-warm" hidden>
-                <p class="callout-text">这张图背景较为繁杂，像是实拍原照。请先把参考图和上方指令发给豆包、即梦或 Gemini 画成纯色底 2×2 四格立绘，再贴回来即可稳稳切出透明小猫。</p>
+                <p class="callout-text">这张图背景较繁杂，像是实拍原照。请先把参考图和上方指令发给豆包、即梦或 Gemini 画成纯色底 2×2 四格图，再贴回来即可切出干净小猫。</p>
                 <button type="button" id="btn-batch-messy-copy" class="btn btn-sm">复制本批指令</button>
               </div>
               <p id="batch-status-msg" class="status-msg" hidden></p>
@@ -166,7 +173,7 @@
           <!-- 模式 B 左栏：30 秒单图速成 -->
           <div id="pane-single-left" class="left-flow" hidden>
             <div class="panel-card relay-card">
-              <p class="relay-guide">保存参考图并复制 95 字单图指令 → 发给豆包、即梦、ChatGPT 或 Gemini → 把画好的 1 张全身立绘贴回下方</p>
+              <p class="relay-guide">下载参考图并复制单图指令 → 发给豆包 / 即梦 / ChatGPT / Gemini → 贴回全身图</p>
               <div class="relay-btn-grid">
                 <button type="button" id="btn-single-dl-ref" class="btn btn-tactile">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -178,7 +185,7 @@
                 </button>
               </div>
               <div class="relay-subbar">
-                <span class="quiet-note">只需画 1 张正面乖巧端坐全身立绘</span>
+                <span class="quiet-note">只需画 1 张正面乖巧端坐全身图</span>
                 <button type="button" id="btn-toggle-single-prompt" class="link-btn">查看/微调指令</button>
               </div>
               <div id="single-prompt-drawer" class="prompt-drawer" hidden>
@@ -192,7 +199,7 @@
 
             <div class="panel-card drop-card">
               <input id="inp-single-image" type="file" accept="image/png,image/webp,image/jpeg,image/gif" hidden />
-              <div id="single-dropzone" class="paste-zone" tabindex="0" role="button" aria-label="拖入或粘贴单张猫咪全身立绘">
+              <div id="single-dropzone" class="paste-zone" tabindex="0" role="button" aria-label="拖入或粘贴单张猫咪全身图">
                 <div class="paste-icon" aria-hidden="true">
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 </div>
@@ -201,7 +208,7 @@
               </div>
               <div id="single-loading" class="progress-bar-wrap" hidden><div class="progress-track"><div class="progress-fill"></div></div><span class="quiet-note">正在生成透明猫咪与动态呼吸预览…</span></div>
               <div id="single-messy-card" class="callout-warm" hidden>
-                <p class="callout-text">这张图背景较为繁杂，像是实拍生活照。请先把猫照和上方 95 字单图指令发给任意免费 AI 画成 Q 萌全身立绘，再粘贴回来效果会非常干净。</p>
+                <p class="callout-text">这张图背景较繁杂，像是实拍生活照。请先把猫照和上方单图指令发给任意免费生图工具画成纯色底全身图，再粘贴回来即可。</p>
                 <button type="button" id="btn-single-messy-copy" class="btn btn-sm">复制单图指令</button>
               </div>
               <p id="single-status-msg" class="status-msg" hidden></p>
@@ -209,24 +216,24 @@
           </div>
 
           <details id="fold-direct-ai" class="quiet-fold">
-            <summary class="quiet-summary"><span id="lbl-direct-fold">我有接口密钥 · 本批一键直出</span></summary>
+            <summary class="quiet-summary"><span id="lbl-direct-fold">自备生图密钥 · 本批直接出图</span></summary>
             <div class="fold-body">
               <div class="direct-grid">
                 <div class="field">
-                  <label class="field-label" for="sel-ai-provider">接口协议</label>
+                  <label class="field-label" for="sel-ai-provider">生图服务</label>
                   <select id="sel-ai-provider" class="select">
-                    <option value="gemini">Gemini 生图接口</option>
-                    <option value="openai-compatible">OpenAI 兼容接口（如 gpt-image-1）</option>
+                    <option value="gemini">Gemini 生图服务</option>
+                    <option value="openai-compatible">OpenAI 兼容服务（如 gpt-image-1）</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label class="field-label" for="inp-ai-key">接口密钥（仅存当前会话）</label>
-                  <input id="inp-ai-key" class="input" type="password" placeholder="粘贴密钥，关闭窗口即自动清除" autocomplete="off" />
+                  <label class="field-label" for="inp-ai-key">生图密钥（仅存当前窗口）</label>
+                  <input id="inp-ai-key" class="input" type="password" placeholder="粘贴密钥，关闭窗口自动清除" autocomplete="off" />
                 </div>
-                <div class="field"><label class="field-label" for="inp-ai-base">接口地址（可选）</label><input id="inp-ai-base" class="input" type="url" placeholder="留空使用官方默认地址" /></div>
-                <div class="field"><label class="field-label" for="inp-ai-model">模型名称（可选）</label><input id="inp-ai-model" class="input" type="text" placeholder="留空使用推荐生图模型" /></div>
+                <div class="field"><label class="field-label" for="inp-ai-base">服务地址（选填）</label><input id="inp-ai-base" class="input" type="url" placeholder="留空使用官方默认地址" /></div>
+                <div class="field"><label class="field-label" for="inp-ai-model">模型名称（选填）</label><input id="inp-ai-model" class="input" type="text" placeholder="留空使用推荐生图模型" /></div>
               </div>
-              <div class="row-inline"><button type="button" id="btn-ai-generate" class="btn btn-primary btn-sm">立即生成并载入预览</button><span id="ai-gen-status" class="status-msg"></span></div>
+              <div class="row-inline"><button type="button" id="btn-ai-generate" class="btn btn-primary btn-sm">立即生成并载入舞台</button><span id="ai-gen-status" class="status-msg"></span></div>
             </div>
           </details>
         </div>
@@ -235,10 +242,10 @@
         <aside class="workbench-right">
           <div class="sticky-studio">
             <div class="panel-card stage-panel">
-              <div class="stage-header"><span class="stage-title">活体动态试播舞台</span><span class="quiet-note">点猫咪本体可触发 Q 弹回弹</span></div>
-              <div id="live-stage-pedestal" class="stage-pedestal" title="点一下猫咪试试 Q 弹互动">
+              <div class="stage-header"><span class="stage-title">活体动态试播舞台</span><span class="quiet-note">点猫咪可互动回弹</span></div>
+              <div id="live-stage-pedestal" class="stage-pedestal" title="点一下猫咪试试互动">
                 <canvas id="live-cat-canvas" width="280" height="196"></canvas>
-                <div id="stage-empty-hint" class="stage-empty"><span>等待贴入猫咪画作</span><small>贴入任意一批或单张立绘即可实时动起来</small></div>
+                <div id="stage-empty-hint" class="stage-empty"><span>等待贴入猫咪画作</span><small>贴入任意一批或单张全身图即可实时预览</small></div>
               </div>
               <div id="stage-motion-bar" class="motion-pills" role="group" aria-label="试播动作切换"></div>
             </div>
@@ -278,9 +285,9 @@
       </div>
     </section>
 
-    <!-- 3. 设置（Apple 系统设置清单风） -->
+    <!-- 3. 设置 -->
     <section id="panel-settings" class="tab-panel settings-wrap" role="tabpanel" hidden>
-      <div class="section-head"><div><h1 class="page-title">设置</h1><p class="page-sub">管理桌面猫咪体型、散步习惯与健康作息提醒</p></div></div>
+      <div class="section-head"><h1 class="page-title">设置</h1></div>
       <div class="panel-card settings-card">
         <div class="card-header"><h2 class="card-title">日常陪伴</h2></div>
         <div class="set-row"><span class="set-label">主宠体型大小</span><div class="range-wrap"><input id="rng-main-scale" type="range" min="0.35" max="1.40" step="0.05" aria-label="主宠体型大小" /><span id="val-main-scale" class="range-val">100%</span></div></div>
@@ -292,9 +299,9 @@
             <button type="button" class="seg-btn" data-temp="lively">活泼</button>
           </div>
         </div>
-        <div class="set-row"><div class="set-copy"><span class="set-label">自由走动</span><span class="set-note">开启后猫咪会在屏幕底部悠闲散步与小跑</span></div><input id="chk-roam" class="switch" type="checkbox" checked aria-label="自由走动" /></div>
-        <div class="set-row"><div class="set-copy"><span class="set-label">跳上窗口顶边</span><span class="set-note">允许猫咪跃上当前活跃窗口顶部趴卧陪伴</span></div><input id="chk-perch-windows" class="switch" type="checkbox" checked aria-label="跳上窗口顶边" /></div>
-        <div class="set-row"><div class="set-copy"><span class="set-label">低配省电 24 帧</span><span class="set-note">降低平时动画刷新率，减少笔记本电池消耗</span></div><input id="chk-power-saver" class="switch" type="checkbox" checked aria-label="低配省电 24 帧" /></div>
+        <div class="set-row"><div class="set-copy"><span class="set-label">自由走动</span><span class="set-note">在屏幕底部散步与小跑</span></div><input id="chk-roam" class="switch" type="checkbox" checked aria-label="自由走动" /></div>
+        <div class="set-row"><div class="set-copy"><span class="set-label">跳上窗口顶边</span><span class="set-note">跃上当前活跃窗口顶部趴卧陪伴</span></div><input id="chk-perch-windows" class="switch" type="checkbox" checked aria-label="跳上窗口顶边" /></div>
+        <div class="set-row"><div class="set-copy"><span class="set-label">低配省电 24 帧</span><span class="set-note">降低平时动画刷新率以节省电量</span></div><input id="chk-power-saver" class="switch" type="checkbox" checked aria-label="低配省电 24 帧" /></div>
         <div class="set-row">
           <span class="set-label">久坐喝水提醒</span>
           <div class="seg" id="seg-hydration" role="radiogroup" aria-label="久坐喝水提醒">
@@ -317,9 +324,26 @@
       </div>
 
       <details id="fold-geek-lab" class="panel-card lab-fold">
-        <summary class="lab-summary"><div><span class="card-title">实验室 · AI 编程伴读</span><span class="set-note">联动代码助手工作状态、子代理分身与高危命令拦截</span></div></summary>
+        <summary class="lab-summary">
+          <div>
+            <span class="card-title">AI 助手联动</span>
+            <span class="set-note">仅开发者按需开启 · 零环境依赖一键接入本机编程与对话助手</span>
+          </div>
+        </summary>
         <div class="lab-body">
-          <div class="set-row"><div class="set-copy"><span class="set-label">开启伴读联动</span><span class="set-note">根据外部编程工具事件自动切换思考与工作动作</span></div><input id="chk-geek-enabled" class="switch" type="checkbox" aria-label="开启伴读联动" /></div>
+          <div class="agents-section">
+            <div class="agents-head">
+              <span class="agents-title">本机 AI 客户端一键接入</span>
+              <button type="button" id="btn-refresh-agents" class="btn btn-ghost btn-xs">刷新状态</button>
+            </div>
+            <div id="agents-app-notice" class="callout-warm agents-notice" hidden>
+              当前正从下载或临时目录运行，建议先移入「应用程序」再一键接入，避免后续移动导致路径失效
+            </div>
+            <div id="agents-list" class="agents-list"></div>
+          </div>
+
+          <div class="lab-subhead">伴读状态与安全设置</div>
+          <div class="set-row"><div class="set-copy"><span class="set-label">开启伴读联动</span><span class="set-note">根据助手工作事件自动切换思考与专注动作</span></div><input id="chk-geek-enabled" class="switch" type="checkbox" aria-label="开启伴读联动" /></div>
           <div class="set-row"><span class="set-label">头顶气泡</span><input id="chk-speech" class="switch" type="checkbox" aria-label="头顶气泡" /></div>
           <div class="set-row"><span class="set-label">状态标签</span><input id="chk-status-pill" class="switch" type="checkbox" aria-label="状态标签" /></div>
           <div class="set-row"><span class="set-label">上下文速率条</span><input id="chk-telemetry" class="switch" type="checkbox" aria-label="上下文速率条" /></div>
@@ -353,6 +377,25 @@
       <div class="modal-foot">
         <button type="button" id="btn-dialog-cancel" class="btn btn-sm">取消</button>
         <button type="submit" id="btn-dialog-ok" class="btn btn-primary btn-sm">确认</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="move-dialog" class="modal">
+    <form id="form-move" class="modal-box" method="dialog">
+      <h3 id="move-dialog-title" class="modal-title">移动到分组</h3>
+      <div class="field">
+        <label class="field-label" for="sel-move-pack">选择目标分组</label>
+        <select id="sel-move-pack" class="select"></select>
+      </div>
+      <div id="move-new-wrap" class="field" hidden>
+        <label class="field-label" for="inp-move-new-pack">新分组名称</label>
+        <input id="inp-move-new-pack" class="input" type="text" maxlength="24" placeholder="输入新分组名称，如：狸花家族" />
+      </div>
+      <p id="move-dialog-err" class="status-msg is-error" hidden></p>
+      <div class="modal-foot">
+        <button type="button" id="btn-move-cancel" class="btn btn-sm">取消</button>
+        <button type="submit" id="btn-move-ok" class="btn btn-primary btn-sm">确认移动</button>
       </div>
     </form>
   </dialog>

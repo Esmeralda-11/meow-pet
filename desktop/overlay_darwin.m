@@ -155,7 +155,7 @@ static MeowAppControllerObjC *gMeowHost = nil;
     if (_statusItem.button) {
         _statusItem.button.imagePosition = NSImageOnly;
         _statusItem.button.imageScaling = NSImageScaleProportionallyDown;
-        _statusItem.button.toolTip = @"喵宠 MeowPet";
+        _statusItem.button.toolTip = @"MeowPet";
         _statusItem.button.target = self;
         _statusItem.button.action = @selector(onStatusBarClicked:);
         [_statusItem.button sendActionOn:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseUp)];
@@ -410,7 +410,7 @@ void meowDarwinSetTrayIcon(const void *rgbaPixels, int width, int height, const 
     NSData *data = (rgbaPixels != NULL && width > 0 && height > 0)
         ? [NSData dataWithBytes:rgbaPixels length:(NSUInteger)(width * height * 4)]
         : nil;
-    NSString *tip = tooltip ? [NSString stringWithUTF8String:tooltip] : @"喵宠 MeowPet";
+    NSString *tip = tooltip ? [NSString stringWithUTF8String:tooltip] : @"MeowPet";
     BOOL hid = (trayHidden != 0);
     if ([NSThread isMainThread]) {
         if (gMeowHost) [gMeowHost applyTrayIconData:data width:width height:height tooltip:tip hidden:hid];

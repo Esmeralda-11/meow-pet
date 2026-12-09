@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,8 +43,9 @@ import (
 )
 
 type subagentActor struct {
-	item SubagentItem
-	body *CatActor
+	item          SubagentItem
+	body          *CatActor
+	localOverride *bool
 }
 type darwinRect struct{ Left, Top, Right, Bottom float64 }
 
@@ -60,6 +62,7 @@ type OverlayHost struct {
 	winX, winY               int
 	mainBody                 *CatActor
 	subActors                []*subagentActor
+	subOverrides             map[string]bool
 	activePack, activeVar    string
 	trayAtlas                *SpriteAtlas
 	trayTooltip              string
@@ -72,20 +75,25 @@ type OverlayHost struct {
 	stopped                  bool
 	speechText               string
 	speechClearAt            float64
-	appliedToySig            string
 }
 
 func NewOverlayHost(ctrl *AppController) *OverlayHost {
-	return &OverlayHost{ctrl: ctrl, lastTick: time.Now()}
+	return &OverlayHost{ctrl: ctrl, subOverrides: make(map[string]bool), lastTick: time.Now()}
 }
 func currentDarwinHost() *OverlayHost {
 	darwinHostMu.Lock()
 	defer darwinHostMu.Unlock()
 	return darwinHost
 }
-func (o *OverlayHost) RequestSync()            { C.meowDarwinRequestSync() }
-func (o *OverlayHost) RequestResetPosition()   { C.meowDarwinRequestResetPos() }
-func (o *OverlayHost) ClearSubagentOverrides() { o.RequestSync() }
+func (o *OverlayHost) RequestSync()          { C.meowDarwinRequestSync() }
+func (o *OverlayHost) RequestResetPosition() { C.meowDarwinRequestResetPos() }
+func (o *OverlayHost) ClearSubagentOverrides() {
+	o.subOverrides = make(map[string]bool)
+	for _, sa := range o.subActors {
+		sa.localOverride = nil
+	}
+	o.RequestSync()
+}
 func (o *OverlayHost) Stop() {
 	if !o.stopped {
 		o.stopped = true
@@ -142,7 +150,7 @@ func renderTrayCatRGBA(atlas *SpriteAtlas) ([]byte, int, int) {
 
 func (o *OverlayHost) refreshTrayIconIfNeeded(snap AppStateSnapshot, atlas *SpriteAtlas) {
 	st := snap.Settings
-	tooltip := "喵宠 · " + ResolveActiveCatName(snap)
+	tooltip := "MeowPet · " + ResolveActiveCatName(snap)
 	if o.traySynced && o.trayAtlas == atlas && o.trayTooltip == tooltip && o.trayHidden == st.TrayHidden {
 		return
 	}
@@ -236,7 +244,7 @@ func goDarwinPointerEvent(kind C.int, px, py C.double) {
 		return
 	}
 	if int(kind) == 5 {
-		o.popupMenu(true)
+		o.popupMenu(true, nil)
 		return
 	}
 	if o.isHidden {
@@ -275,7 +283,14 @@ func goDarwinPointerEvent(kind C.int, px, py C.double) {
 			o.renderFrame()
 		}
 	case 4:
-		o.popupMenu(false)
+		var targetSub *subagentActor
+		for i := len(o.subActors) - 1; i >= 0; i-- {
+			if o.subActors[i].body.HitTest(x, y) {
+				targetSub = o.subActors[i]
+				break
+			}
+		}
+		o.popupMenu(false, targetSub)
 	}
 }
 
@@ -288,6 +303,32 @@ func goDarwinMenuAction(action *C.char) {
 	act, snap := C.GoString(action), o.ctrl.StateSnapshot()
 	st := snap.Settings
 	switch {
+	case strings.HasPrefix(act, "toggle_sub_hud:"):
+		subID := strings.TrimPrefix(act, "toggle_sub_hud:")
+		if subID != "" {
+			if o.subOverrides == nil {
+				o.subOverrides = make(map[string]bool)
+			}
+			cur := st.ShowSubagentHud
+			if v, ok := o.subOverrides[subID]; ok {
+				cur = v
+			}
+			for _, sa := range o.subActors {
+				if sa.item.ID == subID && sa.localOverride != nil {
+					cur = *sa.localOverride
+					break
+				}
+			}
+			next := !cur
+			o.subOverrides[subID] = next
+			for _, sa := range o.subActors {
+				if sa.item.ID == subID {
+					v := next
+					sa.localOverride = &v
+				}
+			}
+			o.renderFrame()
+		}
 	case act == "toggle_hide":
 		v := !st.PetHidden
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &v})
@@ -296,18 +337,6 @@ func goDarwinMenuAction(action *C.char) {
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &v})
 	case act == "reset_pos":
 		o.ctrl.ResetCornerPosition()
-	case act == "toy_laser":
-		if snap.ActiveToy.Kind == "laser" {
-			o.ctrl.SetToy(ToyRequest{Toy: "none"})
-		} else {
-			o.ctrl.SetToy(ToyRequest{Toy: "laser", DurationSec: 25})
-		}
-	case act == "toy_yarn":
-		if snap.ActiveToy.Kind == "yarn" {
-			o.ctrl.SetToy(ToyRequest{Toy: "none"})
-		} else {
-			o.ctrl.SetToy(ToyRequest{Toy: "yarn", DurationSec: 25})
-		}
 	case act == "toggle_perch":
 		v := !st.PerchOnWindows
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PerchOnWindows: &v})
@@ -323,6 +352,10 @@ func goDarwinMenuAction(action *C.char) {
 		C.free(unsafe.Pointer(u))
 	case act == "quit":
 		o.ctrl.QuitApplication()
+	case strings.HasPrefix(act, "scale:"):
+		if sc, err := strconv.ParseFloat(strings.TrimPrefix(act, "scale:"), 64); err == nil && sc > 0 {
+			_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{MainScale: &sc})
+		}
 	case strings.HasPrefix(act, "cat:"):
 		if parts := strings.SplitN(strings.TrimPrefix(act, "cat:"), "/", 2); len(parts) == 2 {
 			p, v, show := parts[0], parts[1], false
@@ -390,14 +423,6 @@ func (o *OverlayHost) syncFromController() {
 	o.mainBody.Scale = st.MainScale
 	o.mainBody.SetExternalStatus(snap.Status)
 	now := float64(time.Now().UnixNano()) / 1e9
-	if sig := fmt.Sprintf("%s:%.0f", snap.ActiveToy.Kind, snap.ActiveToy.ExpiresAt); sig != o.appliedToySig {
-		o.appliedToySig = sig
-		if rem := snap.ActiveToy.ExpiresAt - now; snap.ActiveToy.Kind == "" || snap.ActiveToy.Kind == "none" || rem <= 0 {
-			o.mainBody.ActivateToy("none", 0, now)
-		} else {
-			o.mainBody.ActivateToy(snap.ActiveToy.Kind, rem, now)
-		}
-	}
 	if snap.SpeechText != "" && snap.SpeechText != o.speechText {
 		o.speechText = snap.SpeechText
 		o.speechClearAt = now + math.Max(4.8, float64(len([]rune(o.speechText)))*0.08+3.0)
@@ -418,7 +443,12 @@ func (o *OverlayHost) syncFromController() {
 		sx := clampFloat(o.mainBody.X-110-float64(i)*96, o.mainBody.WorkLeft+70, o.mainBody.WorkRight-70)
 		b := NewCatActor(it.ID, true, o.ctrl.PickSubagentAtlas(i), o.mainBody.WorkLeft, o.mainBody.WorkTop, o.mainBody.WorkRight, o.mainBody.WorkBottom, st.SubagentScale, sx, true)
 		b.SetExternalStatus(it.Status)
-		next = append(next, &subagentActor{item: it, body: b})
+		var ov *bool
+		if v, ok := o.subOverrides[it.ID]; ok {
+			val := v
+			ov = &val
+		}
+		next = append(next, &subagentActor{item: it, body: b, localOverride: ov})
 	}
 	o.subActors = next
 	o.ensureTimer(FrameIntervalMsForFps(st.PowerSaverFps, true))
@@ -483,9 +513,6 @@ func (o *OverlayHost) renderFrame() {
 		sps[i] = sa.body.CurrentPose(nowSec, st.Temperament)
 	}
 	minX, maxX, minY, maxY := mp.DrawLeft-140, mp.DrawLeft+float64(mp.DrawW)+140, math.Min(mp.HeadTopY-108, mp.ShadowY-mp.ShadowRY-8), math.Max(mp.DrawTop+float64(mp.DrawH), mp.ShadowY+mp.ShadowRY)+18
-	if mp.Toy.Active {
-		minX, maxX, minY, maxY = math.Min(minX, mp.Toy.X-24), math.Max(maxX, mp.Toy.X+24), math.Min(minY, mp.Toy.Y-24), math.Max(maxY, mp.Toy.Y+24)
-	}
 	for _, p := range o.mainBody.Particles {
 		minX, maxX, minY, maxY = math.Min(minX, p.X-18), math.Max(maxX, p.X+18), math.Min(minY, p.Y-18), math.Max(maxY, p.Y+18)
 	}
@@ -508,15 +535,6 @@ func (o *OverlayHost) renderFrame() {
 		o.drawParticles(sa.body.Particles)
 	}
 	o.drawEllipse(mp.ShadowX-float64(o.winX), mp.ShadowY-float64(o.winY), mp.ShadowRX, mp.ShadowRY, 10, 12, 18, mp.ShadowAlpha)
-	if mp.Toy.Active {
-		tx, ty := mp.Toy.X-float64(o.winX), mp.Toy.Y-float64(o.winY)
-		if mp.Toy.Kind == "yarn" {
-			o.drawEllipse(tx, ty, 10.5, 10.5, 244, 114, 182, 0.96)
-		} else {
-			o.drawEllipse(tx, ty, 9.5, 9.5, 255, 38, 68, 0.38)
-			o.drawEllipse(tx, ty, 4.5, 4.5, 255, 42, 62, 1.0)
-		}
-	}
 	o.blitRGBA(mp.Frame, int(math.Round(mp.DrawLeft))-o.winX, int(math.Round(mp.DrawTop))-o.winY)
 	o.drawParticles(o.mainBody.Particles)
 
@@ -598,9 +616,26 @@ func (o *OverlayHost) drawParticles(ps []PetParticle) {
 	}
 }
 
-func (o *OverlayHost) popupMenu(fromStatusItem bool) {
+func (o *OverlayHost) popupMenu(fromStatusItem bool, targetSub *subagentActor) {
 	snap := o.ctrl.StateSnapshot()
 	items := BuildTrayMenuItems(snap)
+	if targetSub != nil {
+		subVisible := snap.Settings.ShowSubagentHud
+		if targetSub.localOverride != nil {
+			subVisible = *targetSub.localOverride
+		} else if v, ok := o.subOverrides[targetSub.item.ID]; ok {
+			subVisible = v
+		}
+		label := "显示此子代理头顶信息"
+		if subVisible {
+			label = "隐藏此子代理头顶信息"
+		}
+		head := []TrayMenuItem{
+			{Title: label, Action: "toggle_sub_hud:" + targetSub.item.ID},
+			{Sep: true},
+		}
+		items = append(head, items...)
+	}
 	jb, _ := json.Marshal(items)
 	cs := C.CString(string(jb))
 	fromInt := 0

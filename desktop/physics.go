@@ -386,19 +386,12 @@ func fnv1a64(s string) uint64 {
 
 type holdSample struct{ t, x, y float64 }
 
-type ToyVisual struct {
-	Active         bool
-	Kind           string
-	X, Y, Radius   float64
-}
-
 type PetPose struct {
 	Frame                                                     *image.NRGBA
 	Row, Col, DrawW, DrawH                                    int
 	Mirrored                                                  bool
 	TiltDeg, DrawLeft, DrawTop, HeadX, HeadTopY               float64
 	ShadowX, ShadowY, ShadowRX, ShadowRY, ShadowAlpha         float64
-	Toy                                                       ToyVisual
 }
 
 type CatActor struct {
@@ -411,9 +404,6 @@ type CatActor struct {
 
 	PerchAllowed, OnWindowPerch                 bool
 	ActiveTopBar                                ActiveWindowTopBar
-
-	ToyKind                                     string
-	ToyExpiresAt, ToyX, ToyY, ToyVX, ToyVY      float64
 
 	Pressing                                    bool
 	PressStartAt, PressX, PressY, HoldX, HoldY  float64
@@ -501,29 +491,6 @@ func (b *CatActor) SetActiveWindowTopBar(bar ActiveWindowTopBar, allowed bool) {
 	}
 }
 
-func (b *CatActor) ActivateToy(kind string, durationSec, now float64) {
-	k := strings.ToLower(strings.TrimSpace(kind))
-	if k == "" || k == "none" || k == "off" {
-		b.ToyKind, b.ToyExpiresAt = "", 0
-		b.MarkDirty()
-		return
-	}
-	if k != "laser" && k != "yarn" { k = "laser" }
-	if durationSec <= 0 { durationSec = 25 }
-	b.ToyKind, b.ToyExpiresAt, b.OnWindowPerch = k, now+clampFloat(durationSec, 3, 180), false
-	span := math.Max(120, b.WorkRight-b.WorkLeft-160)
-	b.ToyX = b.WorkLeft + 80 + rand.Float64()*span
-	if math.Abs(b.ToyX-b.X) < 80 {
-		if b.X > (b.WorkLeft+b.WorkRight)*0.5 { b.ToyX = math.Max(b.WorkLeft+60, b.X-180) } else { b.ToyX = math.Min(b.WorkRight-60, b.X+180) }
-	}
-	b.ToyY, b.ToyVX, b.ToyVY = b.FloorY-8, 140, -260
-	if rand.Intn(2) == 0 { b.ToyVX = -140 }
-	if b.State == StateNapping || b.State == StateResting || b.State == StatePerched {
-		b.DestinationX = b.ToyX
-		b.transition(StateSprinting)
-	}
-	b.MarkDirty()
-}
 
 func (b *CatActor) SetWorkArea(l, t, r, bot float64) {
 	b.WorkLeft, b.WorkTop, b.WorkRight, b.WorkBottom, b.FloorY = l, t, r, bot, bot-10.0
@@ -576,7 +543,7 @@ func (b *CatActor) SetExternalStatus(raw string) {
 	norm := normalizeStatus(raw)
 	if norm != b.ExternalStatus { b.ExternalStatus, b.StatusElapsed = norm, 0; b.MarkDirty() }
 	if norm == "WAITING" || norm == "SLEEP" {
-		if b.State != StateHeld && b.State != StateAirborne && b.ToyKind == "" { b.transition(StateNapping) }
+		if b.State != StateHeld && b.State != StateAirborne { b.transition(StateNapping) }
 	} else if b.State == StateNapping && isActiveWork(norm) {
 		b.transition(StateResting)
 		b.SquashVel += 1.0
@@ -718,47 +685,6 @@ func (b *CatActor) PointerUp(px, py, now float64) bool {
 	return true
 }
 
-func (b *CatActor) stepToy(dt, now, minX, maxX float64) {
-	if b.ToyKind == "" { return }
-	if now >= b.ToyExpiresAt {
-		b.ToyKind, b.ToyExpiresAt = "", 0
-		if b.State == StateSprinting || b.State == StateStrolling { b.transition(StateResting) }
-		b.MarkDirty()
-		return
-	}
-	b.MarkDirty()
-	floor := b.FloorY - 6
-	switch b.ToyKind {
-	case "laser":
-		b.ToyX += b.ToyVX * dt
-		b.ToyY = floor - 4 - math.Abs(math.Sin(b.ElapsedT*7.5))*18.0
-		if b.ToyX <= minX+20 { b.ToyX, b.ToyVX = minX+20, math.Abs(b.ToyVX) } else if b.ToyX >= maxX-20 { b.ToyX, b.ToyVX = maxX-20, -math.Abs(b.ToyVX) }
-		if math.Abs(b.ToyX-b.X) < 30 && b.State != StateHeld && b.State != StateAirborne {
-			b.SquashVel += 1.5
-			b.SpawnParticles(ParticleStar, 2)
-			jumpSpan := 140.0 + rand.Float64()*180.0
-			if b.X > (minX+maxX)*0.5 { b.ToyX, b.ToyVX = clampFloat(b.X-jumpSpan, minX+24, maxX-24), -135 } else { b.ToyX, b.ToyVX = clampFloat(b.X+jumpSpan, minX+24, maxX-24), 135 }
-		}
-	case "yarn":
-		b.ToyVY += 980.0 * dt
-		b.ToyX += b.ToyVX * dt
-		b.ToyY += b.ToyVY * dt
-		if b.ToyY >= floor { b.ToyY, b.ToyVY, b.ToyVX = floor, -math.Max(130, math.Abs(b.ToyVY)*0.68), b.ToyVX*0.92 }
-		if b.ToyX <= minX+20 { b.ToyX, b.ToyVX = minX+20, math.Max(110, math.Abs(b.ToyVX)) } else if b.ToyX >= maxX-20 { b.ToyX, b.ToyVX = maxX-20, -math.Max(110, math.Abs(b.ToyVX)) }
-		if math.Abs(b.ToyX-b.X) < 36 && b.State != StateHeld {
-			dir := 1.0
-			if b.X > b.ToyX || b.X > maxX-80 { dir = -1.0 }
-			if b.X < minX+80 { dir = 1.0 }
-			b.ToyVX, b.ToyVY = dir*(190+rand.Float64()*110), -(280 + rand.Float64()*120)
-			b.TriggerGesture(GesturePawWave)
-			b.SquashVel += 1.2
-		}
-	}
-	if !b.IsSubagent && b.State != StateHeld && b.State != StateAirborne && b.State != StateCoiling {
-		b.OnWindowPerch, b.DestinationX = false, clampFloat(b.ToyX, minX, maxX)
-		if math.Abs(b.DestinationX-b.X) > 24 && b.State != StateSprinting { b.transition(StateSprinting) }
-	}
-}
 
 func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicked, doubleClicked bool) {
 	if dt <= 0 { return false, false }
@@ -798,7 +724,6 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		}
 	}
 
-	b.stepToy(dt, now, minX, maxX)
 	floor := b.ActiveFloorY()
 	squashTarget, swayTarget := 0.0, 0.0
 
@@ -819,7 +744,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		b.Y += b.VY * dt
 		if b.X < minX { b.X, b.VX = minX, math.Abs(b.VX)*0.55 } else if b.X > maxX { b.X, b.VX = maxX, -math.Abs(b.VX)*0.55 }
 		squashTarget, swayTarget = -math.Min(0.12, math.Abs(b.VY)/5600.0), clampFloat(b.VX*0.02, -8, 8)
-		if !b.IsSubagent && b.ToyKind == "" && b.PerchAllowed && b.ActiveTopBar.Valid && b.VY > 0 &&
+		if !b.IsSubagent && b.PerchAllowed && b.ActiveTopBar.Valid && b.VY > 0 &&
 			prevY <= b.ActiveTopBar.TopY+12 && b.Y >= b.ActiveTopBar.TopY &&
 			b.X >= b.ActiveTopBar.Left+w*0.35 && b.X <= b.ActiveTopBar.Right-w*0.35 {
 			b.OnWindowPerch, floor = true, b.ActiveTopBar.TopY
@@ -862,9 +787,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		dx := b.DestinationX - b.X
 		if math.Abs(dx) <= speed*dt+2 {
 			b.X = clampFloat(b.DestinationX, minX, maxX)
-			if b.ToyKind == "" {
-				if b.OnWindowPerch { b.transition(StatePerched) } else { b.transition(StateResting) }
-			}
+			if b.OnWindowPerch { b.transition(StatePerched) } else { b.transition(StateResting) }
 		} else {
 			if dx > 0 { b.Facing, b.X = 1, b.X+speed*dt } else { b.Facing, b.X = -1, b.X-speed*dt }
 			b.X = clampFloat(b.X, minX, maxX)
@@ -883,7 +806,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 	case StateResting, StatePerched:
 		b.Y = floor
 		if b.State == StatePerched && !b.OnWindowPerch && b.StateElapsed >= 5.5 { b.transition(StateResting) }
-		if !b.IsSubagent && b.ToyKind == "" && roam == "free" && temperament != "quiet" && b.ElapsedT >= b.NextDecisionAt {
+		if !b.IsSubagent && roam == "free" && temperament != "quiet" && b.ElapsedT >= b.NextDecisionAt {
 			b.decideRoam(temperament, minX, maxX)
 		}
 	}
@@ -928,7 +851,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		if b.BlinkStartAt >= 0 { sig |= 1 << 15 }
 		if sig != b.lastPoseSig { b.lastPoseSig, b.dirtyFlag = sig, true }
 	}
-	if !b.IsHighFreqActive(now) && b.ToyKind == "" {
+	if !b.IsHighFreqActive(now) {
 		b.settledFrames++
 		if b.settledFrames > 2 && (b.Atlas == nil || b.Atlas.Variant.Layout != "single-image" || uint64(math.Floor(b.ElapsedT*5.0))<<16|uint64(b.State) == b.lastPoseSig) {
 			b.dirtyFlag = false
@@ -988,7 +911,7 @@ func (b *CatActor) transition(next CatMotionState) {
 }
 
 func (b *CatActor) IsHighFreqActive(now float64) bool {
-	if b.ToyKind != "" || b.State == StateHeld || b.State == StateAirborne || b.State == StateStrolling ||
+	if b.State == StateHeld || b.State == StateAirborne || b.State == StateStrolling ||
 		b.State == StateSprinting || b.State == StateCoiling || b.State == StateTouchdown ||
 		b.State == StateDazed || b.State == StateCelebrating {
 		return true
@@ -1049,12 +972,6 @@ func (b *CatActor) CurrentPose(now float64, temperament string) PetPose {
 
 	floor := b.ActiveFloorY()
 	shadowRatio := clampFloat(1.0-math.Max(0, floor-spriteBottomY)/400.0, 0.25, 1.0)
-	var toyVis ToyVisual
-	if b.ToyKind != "" && now < b.ToyExpiresAt {
-		rad := 5.5
-		if b.ToyKind == "yarn" { rad = 10.5 }
-		toyVis = ToyVisual{Active: true, Kind: b.ToyKind, X: b.ToyX, Y: b.ToyY, Radius: rad}
-	}
 
 	return PetPose{
 		Frame: b.Atlas.ScaledFrame(row, col, mirrored, drawW, drawH, tilt, blinkHint),
@@ -1063,7 +980,6 @@ func (b *CatActor) CurrentPose(now float64, temperament string) PetPose {
 		HeadX: centerX, HeadTopY: b.SmoothedHeadY,
 		ShadowX: centerX, ShadowY: floor - 2.0,
 		ShadowRX: baseW * 0.30 * shadowRatio, ShadowRY: math.Max(3.5, baseH*0.048*shadowRatio), ShadowAlpha: 0.24 * shadowRatio,
-		Toy: toyVis,
 	}
 }
 

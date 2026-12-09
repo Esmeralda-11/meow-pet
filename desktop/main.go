@@ -37,7 +37,6 @@ type AppController struct {
 	clientSource    string
 	telemetry       TelemetryInfo
 	subagents       []SubagentItem
-	activeToy       ToyState
 	nextHydrationAt time.Time
 	lastBedtimeDate string
 	approvals       map[string]*approvalSlot
@@ -73,7 +72,7 @@ func NewAppController(port int, headless bool) *AppController {
 	ctrl := &AppController{
 		store: store, port: port, headless: headless, startTime: time.Now(),
 		settings: st, status: "IDLE", badge: "待命", clientSource: "standalone",
-		activeToy: ToyState{Kind: "none"}, approvals: make(map[string]*approvalSlot),
+		approvals: make(map[string]*approvalSlot),
 		atlasCache: make(map[string]*SpriteAtlas), quitCh: make(chan struct{}),
 	}
 	ctrl.resetHydrationTimerLocked(time.Now())
@@ -145,10 +144,6 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 		if packs[i].ID == c.settings.PackID { cp := packs[i]; active = &cp; break }
 	}
 	if active == nil && len(packs) > 0 { cp := packs[0]; active = &cp }
-	nowSec := float64(time.Now().UnixNano()) / 1e9
-	if c.activeToy.Kind != "" && c.activeToy.Kind != "none" && c.activeToy.ExpiresAt > 0 && nowSec >= c.activeToy.ExpiresAt {
-		c.activeToy = ToyState{Kind: "none"}
-	}
 	subs := make([]SubagentItem, len(c.subagents))
 	copy(subs, c.subagents)
 	pend := make([]ApprovalRequest, 0, len(c.approvalOrd))
@@ -158,7 +153,7 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 	return AppStateSnapshot{
 		OK: true, Settings: c.settings, Packs: packs, ActivePack: active,
 		Status: c.status, Badge: c.badge, ThinkingText: c.thinkingText, SpeechText: c.speechText,
-		ClientSource: c.clientSource, Telemetry: c.telemetry, Subagents: subs, PendingApprovals: pend, ActiveToy: c.activeToy,
+		ClientSource: c.clientSource, Telemetry: c.telemetry, Subagents: subs, PendingApprovals: pend,
 	}
 }
 
@@ -183,24 +178,6 @@ func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings,
 	return next, nil
 }
 
-func (c *AppController) SetToy(req ToyRequest) ToyState {
-	kind := strings.ToLower(strings.TrimSpace(req.Toy))
-	nowSec := float64(time.Now().UnixNano()) / 1e9
-	c.mu.Lock()
-	switch kind {
-	case "laser", "yarn":
-		dur := req.DurationSec
-		if dur <= 0 { dur = 25 }
-		c.activeToy = ToyState{Kind: kind, ExpiresAt: nowSec + clampFloat(dur, 3, 180)}
-		if kind == "laser" { c.speechText = "喵呜！发现神秘小红点！" } else { c.speechText = "喵～毛线球来啦！" }
-	default:
-		c.activeToy = ToyState{Kind: "none"}
-	}
-	st := c.activeToy
-	c.mu.Unlock()
-	c.syncOverlay()
-	return st
-}
 
 func (c *AppController) ReceiveEvent(ev PetEvent) {
 	c.mu.Lock()
@@ -415,13 +392,24 @@ func resolveListenPort() int {
 func init() { runtime.LockOSThread() }
 
 func main() {
-	for _, arg := range os.Args[1:] {
-		if arg == "version" || arg == "--version" || arg == "-v" {
+	port := resolveListenPort()
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "mcp":
+			os.Exit(RunMCPServer(os.Stdin, os.Stdout, port))
+		case "hook":
+			os.Exit(RunHookCLI(os.Args[2:], os.Stdin, port))
+		case "version", "--version", "-v":
 			fmt.Printf("MeowPet %s (%s)\n", AppVersion, EngineName)
 			return
 		}
 	}
-	port := resolveListenPort()
+	for _, arg := range os.Args[1:] {
+		if arg == "--version" || arg == "-v" {
+			fmt.Printf("MeowPet %s (%s)\n", AppVersion, EngineName)
+			return
+		}
+	}
 	headless := strings.TrimSpace(os.Getenv("MEOW_HEADLESS")) == "1"
 	if !headless && WakeExistingInstanceIfRunning(port) { return }
 	ctrl := NewAppController(port, headless)
