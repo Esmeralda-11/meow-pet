@@ -1193,9 +1193,12 @@ void meowDarwinReleaseAtlas(uint64_t atlasID) {
     (void)doomed;
 }
 
-void meowDarwinPresentScene(const MeowSceneFrame *scene) {
+void meowDarwinPresentScene(const MeowSceneFrame *scene, const MeowSubagentDesc *subs, const MeowParticleDesc *particles) {
     if (gMeowHost && scene) {
-        [gMeowHost presentScene:scene];
+        MeowSceneFrame local = *scene;
+        local.subs = subs;
+        local.particles = particles;
+        [gMeowHost presentScene:&local];
     }
 }
 

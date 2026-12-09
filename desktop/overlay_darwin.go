@@ -72,7 +72,7 @@ void meowDarwinRequestSync(void);
 void meowDarwinRequestResetPos(void);
 void meowDarwinUploadAtlas(uint64_t atlasID, const void *premulRGBA, int imgW, int imgH, int cols, int rows, int cellW, int cellH);
 void meowDarwinReleaseAtlas(uint64_t atlasID);
-void meowDarwinPresentScene(const MeowSceneFrame *scene);
+void meowDarwinPresentScene(const MeowSceneFrame *scene, const MeowSubagentDesc *subs, const MeowParticleDesc *particles);
 void meowDarwinSetTrayIcon(const void *rgbaPixels, int width, int height, const char *tooltip, int trayHidden);
 void meowDarwinSetTimerMs(int intervalMs);
 void meowDarwinGetPrimaryWorkArea(double *l, double *t, double *r, double *b);
@@ -160,7 +160,7 @@ type OverlayHost struct {
 	pollOnce sync.Once
 
 	cSubBuf  []C.MeowSubagentDesc
-	cPartBuf [32]C.MeowParticleDesc
+	cPartBuf []C.MeowParticleDesc
 }
 
 func NewOverlayHost(ctrl *AppController) *OverlayHost {
@@ -168,6 +168,7 @@ func NewOverlayHost(ctrl *AppController) *OverlayHost {
 		ctrl:            ctrl,
 		subOverrides:    make(map[string]bool),
 		uploadedAtlases: make(map[uint64]bool),
+		cPartBuf:        make([]C.MeowParticleDesc, 32),
 		lastTick:        time.Now(),
 		stopCh:          make(chan struct{}),
 	}
@@ -615,7 +616,7 @@ func (o *OverlayHost) syncFromController() {
 		C.meowDarwinSetTimerMs(0)
 		var hiddenScene C.MeowSceneFrame
 		hiddenScene.hidden = 1
-		C.meowDarwinPresentScene(&hiddenScene)
+		C.meowDarwinPresentScene(&hiddenScene, nil, nil)
 		return
 	}
 
@@ -996,14 +997,16 @@ func (o *OverlayHost) renderFrame() {
 	scene.badge = cb
 	scene.telemetry = ct
 	scene.subCount = C.int(len(o.cSubBuf))
+	var subsPtr *C.MeowSubagentDesc
 	if len(o.cSubBuf) > 0 {
-		scene.subs = &o.cSubBuf[0]
+		subsPtr = &o.cSubBuf[0]
 	}
 	scene.particleCount = C.int(pCount)
+	var partsPtr *C.MeowParticleDesc
 	if pCount > 0 {
-		scene.particles = &o.cPartBuf[0]
+		partsPtr = &o.cPartBuf[0]
 	}
-	C.meowDarwinPresentScene(&scene)
+	C.meowDarwinPresentScene(&scene, subsPtr, partsPtr)
 }
 
 func (o *OverlayHost) popupMenu(fromStatusItem bool, targetSub *subagentActor) {
