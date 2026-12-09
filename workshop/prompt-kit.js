@@ -1,12 +1,14 @@
-// MeowPet 2.0 猫咪工坊：核心 3 批 + 可选鲜活进阶包动作规格、零黑话短指令、参考图合成与图像工具
+// MeowPet 2.0 猫咪工坊：核心 3 批 + 扩展动作规格、零黑话短指令、参考图合成与图像工具
 
 export const STYLE_PRESETS = [
-  { id: 'dahei', label: '像大黑卡通', shortStyle: 'Q萌圆润扁平卡通风，线条干净利落' },
-  { id: 'watercolor', label: '暖系水彩', shortStyle: '治愈暖系绘本水彩风，笔触柔和温暖' },
-  { id: 'felt', label: '软萌毛毡', shortStyle: '蓬松羊毛毡手作玩偶风，圆滚立体软萌' },
-  { id: 'pixel', label: '复古像素', shortStyle: '精致16位复古像素贴纸风，轮廓清脆' },
+  { id: 'dahei', label: '像大黑卡通', shortStyle: 'Q萌圆润2D扁平卡通贴纸风，线条干净闭合无投影' },
+  { id: 'watercolor', label: '暖系水彩', shortStyle: '治愈暖系2D绘本水彩贴纸风，笔触柔和轮廓清晰闭合无投影' },
+  { id: 'felt', label: '软萌毛毡', shortStyle: '2D扁平毛毡贴纸插画风，柔和短绒毛毡肌理、清晰闭合轮廓、纯平背景绝无地面与投影' },
+  { id: 'pixel', label: '复古像素', shortStyle: '精致16位2D复古像素贴纸风，轮廓清脆闭合无投影' },
   { id: 'custom', label: '自定义词', shortStyle: '' },
 ];
+
+export const CHROMA_BG_RULE = '纯平涂纯品红背景（精确色号 #FF00FF），整张画布背景完全均匀纯平，绝无渐变、绝无地面或桌面、绝无任何投影或阴影、绝无环境反光，猫咪边缘干净闭合';
 
 export const HOLD_NO_HAND_RULE = '绝对不要画任何人手、手指、手掌、手臂、绳子、衣架或夹子，画面中只能有小猫自己！';
 
@@ -26,46 +28,48 @@ export const BATCH_META = [
     subnote: '', promptRule: `左下悬空拎起格严禁外物：${HOLD_NO_HAND_RULE}`,
   },
   {
-    index: 2, id: 'core-3', isCore: true, shortTitle: '第 3 批', subtitle: '真步态行走', title: '第 3 批 · 真步态行走',
+    index: 2, id: 'core-3', isCore: true, shortTitle: '第 3 批', subtitle: '走路步态', title: '第 3 批 · 走路步态',
     keys: ['walk_right_0', 'walk_right_1', 'walk_right_2', 'walk_right_3'],
     guideLocked: '已用已有成品锁定花纹 → 下载角色锁定图并复制步态指令 → 贴回四格图',
     guideUnlocked: '建议先完成第 1 批锁定花纹，或直接下载参考图生图 → 贴回四格图',
-    subnote: '默认向右走 4 格完整迈步，左走自动镜像；不对称花纹可在下方进阶包补画左走',
-    promptRule: '步态要求：同一只猫朝右体长与头身比例完全一致，四腿按跨步着地、重心下压、换脚收拢、蹬地抬身4个连续步态相位交替迈步，绝不画成4张一模一样的姿势。',
+    subnote: '默认向右走 4 格完整迈步，左走自动镜像；三花等不对称花纹可点下方「独立左走」补画',
+    promptRule: '步态硬要求：四格均为纯正侧面朝右、体型与头身比例完全一致、背部与尾巴全程保持同一水平高度仅微幅轻摆（严禁某一格突然高竖尾巴或压低）；严格按对角步态左右前爪交替迈步，绝不重复迈同一只前爪导致瘸腿！',
   },
   {
-    index: 3, id: 'adv-a', isCore: false, shortTitle: '进阶包 A', subtitle: '玩毛线 4 格', shortPill: 'A · 玩毛线', title: '进阶包 A · 玩毛线 4 格',
+    index: 3, id: 'ext-yarn', isCore: false, shortTitle: '玩毛线', subtitle: '连续拨球 4 格', shortPill: '玩毛线', title: '玩毛线 · 连续拨球 4 格',
     keys: ['yarn_0', 'yarn_1', 'yarn_2', 'yarn_3'],
     guideLocked: '下载角色锁定图并复制玩毛线指令 → 生图后贴回四格图',
-    guideUnlocked: '建议先完成核心第 1 批锁定花纹，再按需补画玩毛线 4 格 → 贴回四格图',
-    subnote: '可选补画：4 格连续拨球动作，随时可给新猫或已有老猫单独添加',
-    promptRule: '连贯要求：按抬爪瞄准、下拍触球、球滚扑抓、搂球回拉4个因果动作绘制，全身比例与小毛线球大小颜色严格一致。',
+    guideUnlocked: '建议先完成第 1 批锁定花纹，再按需补画「玩毛线」4 格 → 贴回四格图',
+    subnote: '4 格同朝向连续拨球循环动作，可随时为新猫或已有猫咪补充',
+    promptRule: '连贯硬要求：四格中猫咪始终位于画面右侧、身体朝向严格保持向左（绝不左右掉头、绝不突然躺倒翻滚！），同一颗红色小毛线球始终在猫咪左前方地面小幅来回移动，四格体型比例完全一致且首尾自然循环。',
   },
   {
-    index: 4, id: 'adv-b', isCore: false, shortTitle: '进阶包 B', subtitle: '鼠标张望 4 向（默认）', shortPill: 'B · 张望 4 向', title: '进阶包 B · 鼠标张望 4 向',
+    index: 4, id: 'ext-gaze-4', isCore: false, shortTitle: '跟鼠标 4 向', subtitle: '上下左右转头', shortPill: '跟鼠标 4 向', title: '跟鼠标 4 向 · 上下左右转头',
     keys: ['gaze_up', 'gaze_right', 'gaze_down', 'gaze_left'],
-    guideLocked: '下载角色锁定图并复制 4 向张望指令 → 生图后贴回四格图',
-    guideUnlocked: '建议先完成核心第 1 批锁定花纹，再按需补画鼠标张望 4 向 → 贴回四格图',
-    subnote: '可选补画：身体端坐不动，眼神与小脑袋随鼠标上、右、下、左实时转动',
+    guideLocked: '下载角色锁定图并复制「跟鼠标 4 向」指令 → 生图后贴回四格图',
+    guideUnlocked: '建议先完成第 1 批锁定花纹，再按需补画「跟鼠标 4 向」→ 贴回四格图',
+    subnote: '身体端坐不动，眼神与小脑袋随鼠标上、右、下、左实时转动',
     promptRule: '转头要求：4格身体均保持正面乖巧端坐不动、全身比例严格一致，只转动头部与眼神分别望向上方、右侧、下方、左侧。',
   },
   {
-    index: 5, id: 'adv-b-plus', isCore: false, shortTitle: '进阶包 B+', subtitle: '斜向 4 格（升级 8 向）', shortPill: 'B+ · 斜向 8 向', title: '进阶包 B+ · 斜向 4 格（升级 8 向）',
+    index: 5, id: 'ext-gaze-8', isCore: false, shortTitle: '跟鼠标 8 向', subtitle: '四角斜向转头', shortPill: '跟鼠标 8 向', title: '跟鼠标 8 向 · 四角斜向转头',
     keys: ['gaze_ur', 'gaze_dr', 'gaze_dl', 'gaze_ul'],
-    guideLocked: '下载角色锁定图并复制斜向张望指令 → 生图后贴回四格图',
-    guideUnlocked: '建议先完成第 1 批与进阶包 B，再补画斜向 4 格升级为 8 向跟随',
-    subnote: '可选补画：配合进阶包 B 解锁完整 8 方向丝滑鼠标视线跟随',
+    guideLocked: '下载角色锁定图并复制「跟鼠标 8 向」斜角指令 → 生图后贴回四格图',
+    guideUnlocked: '建议先完成第 1 批与「跟鼠标 4 向」，再补画斜向 4 格升级完整 8 向跟随',
+    subnote: '配合「跟鼠标 4 向」解锁完整 8 方向丝滑鼠标视线跟随',
     promptRule: '转头要求：4格身体均保持正面乖巧端坐不动、全身比例严格一致，只转动头部与眼神分别望向右上、右下、左下、左上4个斜角方位。',
   },
   {
-    index: 6, id: 'adv-c', isCore: false, shortTitle: '进阶包 C', subtitle: '不对称左走 4 格', shortPill: 'C · 不对称左走', title: '进阶包 C · 不对称左走 4 格',
+    index: 6, id: 'ext-walk-left', isCore: false, shortTitle: '独立左走', subtitle: '左侧花纹步态', shortPill: '独立左走', title: '独立左走 · 左侧花纹步态',
     keys: ['walk_left_0', 'walk_left_1', 'walk_left_2', 'walk_left_3'],
-    guideLocked: '下载角色锁定图并复制左走步态指令 → 生图后贴回四格图',
-    guideUnlocked: '建议先完成核心第 1 批锁定花纹，再按需补画左侧不对称步态',
-    subnote: '可选补画：专为三花、玳瑁、阴阳脸等左右不对称花纹猫咪还原真实左侧迈步',
-    promptRule: '左走要求：同一只猫朝左体长与头身比例完全一致，真实还原身体左侧不对称花纹，四腿按跨步着地、重心下压、换脚收拢、蹬地抬身4个连续步态相位交替迈步，绝不画成4张一模一样的姿势。',
+    guideLocked: '下载角色锁定图并复制「独立左走」步态指令 → 生图后贴回四格图',
+    guideUnlocked: '建议先完成第 1 批锁定花纹，再按需补画「独立左走」4 格 → 贴回四格图',
+    subnote: '专为三花、玳瑁、阴阳脸等左右不对称花纹猫咪还原真实左侧迈步',
+    promptRule: '步态硬要求：四格均为纯正侧面朝左、真实还原身体左侧不对称花纹、体型与头身比例完全一致、背部与尾巴全程保持同一水平高度仅微幅轻摆（严禁某一格突然高竖尾巴或压低）；严格按对角步态左右前爪交替迈步，绝不重复迈同一只前爪导致瘸腿！',
   },
 ];
+
+const JUMP_POSE_DESC = '正面微侧向上轻盈跃起（面向镜头略偏右侧约15度，双前爪欢快举起、双后爪自然微收腾空，姿态圆润可爱，正向跃起与左右镜像都很自然）';
 
 export const POSE_SLOTS = [
   // 核心第 1 批：静态陪伴
@@ -75,39 +79,99 @@ export const POSE_SLOTS = [
   { index: 3, key: 'sleep', batch: 0, isCore: true, corner: '右下', short: '熟睡', full: '蜷缩熟睡', desc: '团成软糯圆团闭眼安静熟睡', singleDesc: '身体蜷缩成软糯圆团，闭眼安静熟睡', mode: 'sleep' },
   // 核心第 2 批：互动反馈
   { index: 4, key: 'wave', batch: 1, isCore: true, corner: '左上', short: '招手', full: '举爪招手', desc: '正面端坐开心举起一只前爪招手', singleDesc: '正面端坐开心举起一只前爪打招呼', mode: 'wave' },
-  { index: 5, key: 'jump', batch: 1, isCore: true, corner: '右上', short: '跃起', full: '腾空跃起', desc: '四肢轻盈舒展向上腾空跃起', singleDesc: '开心腾空向上跃起，四爪轻盈舒展', mode: 'jump' },
+  { index: 5, key: 'jump', batch: 1, isCore: true, corner: '右上', short: '跃起', full: '腾空跃起', desc: JUMP_POSE_DESC, singleDesc: JUMP_POSE_DESC, mode: 'jump' },
   {
     index: 6, key: 'hold', batch: 1, isCore: true, corner: '左下', short: '拎起', full: '悬空拎起',
-    desc: '小猫悬空放松自然垂挂（后颈微提、双前爪自然微垂、双后爪与尾巴舒展下垂、四周纯留白）',
-    singleDesc: '小猫悬空放松自然垂挂，后颈微提、双前爪自然微垂、双后爪与尾巴舒展下垂，四周纯留白',
+    desc: '小猫悬空放松自然垂挂（后颈微提、双前爪自然微垂、双后爪与尾巴舒展下垂、四周留足边距不贴边）',
+    singleDesc: '小猫悬空放松自然垂挂，后颈微提、双前爪自然微垂、双后爪与尾巴舒展下垂，四周留足边距不贴边',
     extraRule: HOLD_NO_HAND_RULE, mode: 'hold',
   },
   { index: 7, key: 'tilt', batch: 1, isCore: true, corner: '右下', short: '歪头', full: '好奇歪头', desc: '正面端坐微歪小脑袋好奇张望', singleDesc: '正面端坐脑袋歪向一侧，眼神好奇灵动', mode: 'idle' },
-  // 核心第 3 批：真步态行走（默认向右 4 帧循环）
-  { index: 8, key: 'walk_right_0', batch: 2, isCore: true, corner: '左上', short: '迈步①', full: '迈步①跨出', desc: '侧面朝右迈步①右前左后跨步着地', singleDesc: '侧面朝右平视行走，右前爪与左后爪向前跨步着地，体长比例标准', mode: 'walk' },
-  { index: 9, key: 'walk_right_1', batch: 2, isCore: true, corner: '右上', short: '迈步②', full: '迈步②落脚', desc: '侧面朝右迈步②落脚承重重心微下压', singleDesc: '侧面朝右平视行走，前爪稳稳落脚承重、身体重心微下压，体长比例标准', mode: 'walk' },
-  { index: 10, key: 'walk_right_2', batch: 2, isCore: true, corner: '左下', short: '迈步③', full: '迈步③收拢', desc: '侧面朝右迈步③四腿交错换脚收拢', singleDesc: '侧面朝右平视行走，四腿在身下自然交错换脚收拢，体长比例标准', mode: 'walk' },
-  { index: 11, key: 'walk_right_3', batch: 2, isCore: true, corner: '右下', short: '迈步④', full: '迈步④蹬起', desc: '侧面朝右迈步④后腿蹬地轻盈抬身', singleDesc: '侧面朝右平视行走，左前爪前伸、后腿蹬地轻盈抬身，体长比例标准', mode: 'walk' },
-  // 进阶包 A：玩毛线 4 格
-  { index: 12, key: 'yarn_0', batch: 3, isCore: false, corner: '左上', short: '瞄准', full: '抬爪瞄准', desc: '俯身盯住面前小毛线球高抬一只前爪瞄准', singleDesc: '活泼俯身盯住面前的小毛线球，高抬一只前爪准备拍击', mode: 'yarn' },
-  { index: 13, key: 'yarn_1', batch: 3, isCore: false, corner: '右上', short: '拍球', full: '拍击触球', desc: '前爪向下拍击触碰按住小毛线球', singleDesc: '俯身挥下前爪轻拍按住面前的小毛线球', mode: 'yarn' },
-  { index: 14, key: 'yarn_2', batch: 3, isCore: false, corner: '左下', short: '追扑', full: '追扑滚球', desc: '小毛线球向前滚出半步小猫欢快扑抓', singleDesc: '小毛线球滚出半步，小猫开心向前小扑伸爪抓球', mode: 'yarn' },
-  { index: 15, key: 'yarn_3', batch: 3, isCore: false, corner: '右下', short: '回拉', full: '抱球回拉', desc: '双前爪搂住小毛线球开心往回拉', singleDesc: '双前爪开心搂住小毛线球往怀里回拉', mode: 'yarn' },
-  // 进阶包 B：鼠标张望 4 向
+  // 核心第 3 批：走路步态（默认向右 4 帧循环）
+  {
+    index: 8, key: 'walk_right_0', batch: 2, isCore: true, corner: '左上', short: '迈步①', full: '迈步①右爪迈',
+    desc: '纯侧面朝右迈步①：右前爪向前大步迈出着地、左后爪向前跨出，左前爪与右后爪向后蹬地（宽剪刀步），尾巴自然水平微翘',
+    singleDesc: '纯侧面朝右迈步①：右前爪向前大步迈出着地、左后爪向前跨出，左前爪与右后爪向后蹬地（宽剪刀步），尾巴自然水平微翘',
+    mode: 'walk',
+  },
+  {
+    index: 9, key: 'walk_right_1', batch: 2, isCore: true, corner: '右上', short: '迈步②', full: '迈步②右爪撑',
+    desc: '纯侧面朝右迈步②：右前爪垂直撑地承重，左前爪收于胸下准备前迈，后腿交错过渡，头身大小与尾巴高度与左上格完全一致',
+    singleDesc: '纯侧面朝右迈步②：右前爪垂直撑地承重，左前爪收于胸下准备前迈，后腿交错过渡，头身大小与尾巴高度与左上格完全一致',
+    mode: 'walk',
+  },
+  {
+    index: 10, key: 'walk_right_2', batch: 2, isCore: true, corner: '左下', short: '迈步③', full: '迈步③换左爪',
+    desc: '纯侧面朝右迈步③（必须换脚！）：换成左前爪向前大步迈出着地、右后爪向前跨出，右前爪与左后爪向后蹬地（与左上格严格左右互换），尾巴保持同一水平高度',
+    singleDesc: '纯侧面朝右迈步③（必须换脚！）：换成左前爪向前大步迈出着地、右后爪向前跨出，右前爪与左后爪向后蹬地（与左上格严格左右互换），尾巴保持同一水平高度',
+    mode: 'walk',
+  },
+  {
+    index: 11, key: 'walk_right_3', batch: 2, isCore: true, corner: '右下', short: '迈步④', full: '迈步④左爪撑',
+    desc: '纯侧面朝右迈步④：左前爪垂直撑地承重，右前爪收于胸下过渡回左上格，头身大小与尾巴高度与前三格完全一致',
+    singleDesc: '纯侧面朝右迈步④：左前爪垂直撑地承重，右前爪收于胸下过渡回左上格，头身大小与尾巴高度与前三格完全一致',
+    mode: 'walk',
+  },
+  // 扩展动作：玩毛线 4 格
+  {
+    index: 12, key: 'yarn_0', batch: 3, isCore: false, corner: '左上', short: '盯球', full: '半伏盯球',
+    desc: '位于画面右侧面向左半伏坐定，低头盯紧左前方地面红色小毛线球，左前爪微抬蓄力准备轻拍',
+    singleDesc: '位于画面右侧面向左半伏坐定，低头盯紧左前方地面红色小毛线球，左前爪微抬蓄力准备轻拍',
+    mode: 'yarn',
+  },
+  {
+    index: 13, key: 'yarn_1', batch: 3, isCore: false, corner: '右上', short: '轻拍', full: '伸爪轻拍',
+    desc: '仍在画面右侧面向左微倾身，左前爪向前轻拍碰触左前方的红色小毛线球',
+    singleDesc: '仍在画面右侧面向左微倾身，左前爪向前轻拍碰触左前方的红色小毛线球',
+    mode: 'yarn',
+  },
+  {
+    index: 14, key: 'yarn_2', batch: 3, isCore: false, corner: '左下', short: '追拨', full: '前探追拨',
+    desc: '仍在画面右侧面向左，左前爪拨动红色小毛线球向左滚出半个身位，身子前探伸爪追拨（仍面向左不离场）',
+    singleDesc: '仍在画面右侧面向左，左前爪拨动红色小毛线球向左滚出半个身位，身子前探伸爪追拨（仍面向左不离场）',
+    mode: 'yarn',
+  },
+  {
+    index: 15, key: 'yarn_3', batch: 3, isCore: false, corner: '右下', short: '勾回', full: '轻巧勾回',
+    desc: '仍在画面右侧面向左，用左前爪将红色小毛线球轻巧勾回左前方原位，准备衔接左上格循环（不躺倒不掉头）',
+    singleDesc: '仍在画面右侧面向左，用左前爪将红色小毛线球轻巧勾回左前方原位，准备衔接左上格循环（不躺倒不掉头）',
+    mode: 'yarn',
+  },
+  // 扩展动作：跟鼠标 4 向
   { index: 16, key: 'gaze_up', batch: 4, isCore: false, corner: '左上', short: '看上', full: '看上方', desc: '身体正面端坐不动，抬头与眼神望向上方', singleDesc: '身体保持正面乖巧端坐不动，只仰起小脑袋与眼神望向上方', mode: 'gaze' },
   { index: 17, key: 'gaze_right', batch: 4, isCore: false, corner: '右上', short: '看右', full: '看右侧', desc: '身体正面端坐不动，转头与眼神望向画面右侧', singleDesc: '身体保持正面乖巧端坐不动，只转动头部与眼神望向画面右侧', mode: 'gaze' },
   { index: 18, key: 'gaze_down', batch: 4, isCore: false, corner: '左下', short: '看下', full: '看下方', desc: '身体正面端坐不动，低头与眼神望向下方', singleDesc: '身体保持正面乖巧端坐不动，只微低小脑袋与眼神望向正下方', mode: 'gaze' },
   { index: 19, key: 'gaze_left', batch: 4, isCore: false, corner: '右下', short: '看左', full: '看左侧', desc: '身体正面端坐不动，转头与眼神望向画面左侧', singleDesc: '身体保持正面乖巧端坐不动，只转动头部与眼神望向画面左侧', mode: 'gaze' },
-  // 进阶包 B+：斜向 4 格（升级 8 向）
+  // 扩展动作：跟鼠标 8 向（四角斜向）
   { index: 20, key: 'gaze_ur', batch: 5, isCore: false, corner: '左上', short: '看右上', full: '看右上', desc: '身体正面端坐不动，微仰转头与眼神望向右上角', singleDesc: '身体保持正面乖巧端坐不动，只微仰转头与眼神望向右上角', mode: 'gaze' },
   { index: 21, key: 'gaze_dr', batch: 5, isCore: false, corner: '右上', short: '看右下', full: '看右下', desc: '身体正面端坐不动，微低转头与眼神望向右下角', singleDesc: '身体保持正面乖巧端坐不动，只微低转头与眼神望向右下角', mode: 'gaze' },
   { index: 22, key: 'gaze_dl', batch: 5, isCore: false, corner: '左下', short: '看左下', full: '看左下', desc: '身体正面端坐不动，微低转头与眼神望向左下角', singleDesc: '身体保持正面乖巧端坐不动，只微低转头与眼神望向左下角', mode: 'gaze' },
   { index: 23, key: 'gaze_ul', batch: 5, isCore: false, corner: '右下', short: '看左上', full: '看左上', desc: '身体正面端坐不动，微仰转头与眼神望向左上角', singleDesc: '身体保持正面乖巧端坐不动，只微仰转头与眼神望向左上角', mode: 'gaze' },
-  // 进阶包 C：不对称左走 4 格
-  { index: 24, key: 'walk_left_0', batch: 6, isCore: false, corner: '左上', short: '左走①', full: '左走①跨出', desc: '侧面朝左迈步①左前右后跨步着地', singleDesc: '侧面朝左平视行走，真实还原左侧花纹，左前爪与右后爪跨步着地', mode: 'walk' },
-  { index: 25, key: 'walk_left_1', batch: 6, isCore: false, corner: '右上', short: '左走②', full: '左走②落脚', desc: '侧面朝左迈步②落脚承重重心微下压', singleDesc: '侧面朝左平视行走，真实还原左侧花纹，前爪落脚承重重心微下压', mode: 'walk' },
-  { index: 26, key: 'walk_left_2', batch: 6, isCore: false, corner: '左下', short: '左走③', full: '左走③收拢', desc: '侧面朝左迈步③四腿交错换脚收拢', singleDesc: '侧面朝左平视行走，真实还原左侧花纹，四腿在身下自然交错收拢', mode: 'walk' },
-  { index: 27, key: 'walk_left_3', batch: 6, isCore: false, corner: '右下', short: '左走④', full: '左走④蹬起', desc: '侧面朝左迈步④后腿蹬地轻盈抬身', singleDesc: '侧面朝左平视行走，真实还原左侧花纹，后腿蹬地轻盈抬身', mode: 'walk' },
+  // 扩展动作：独立左走 4 格
+  {
+    index: 24, key: 'walk_left_0', batch: 6, isCore: false, corner: '左上', short: '左走①', full: '左走①左爪迈',
+    desc: '纯侧面朝左迈步①：真实还原左侧不对称花纹，左前爪向前大步迈出着地、右后爪向前跨出，右前爪与左后爪向后蹬地（宽剪刀步），尾巴自然水平微翘',
+    singleDesc: '纯侧面朝左迈步①：真实还原左侧不对称花纹，左前爪向前大步迈出着地、右后爪向前跨出，右前爪与左后爪向后蹬地（宽剪刀步），尾巴自然水平微翘',
+    mode: 'walk',
+  },
+  {
+    index: 25, key: 'walk_left_1', batch: 6, isCore: false, corner: '右上', short: '左走②', full: '左走②左爪撑',
+    desc: '纯侧面朝左迈步②：真实还原左侧不对称花纹，左前爪垂直撑地承重，右前爪收于胸下准备前迈，后腿交错过渡，头身大小与尾巴高度与左上格完全一致',
+    singleDesc: '纯侧面朝左迈步②：真实还原左侧不对称花纹，左前爪垂直撑地承重，右前爪收于胸下准备前迈，后腿交错过渡，头身大小与尾巴高度与左上格完全一致',
+    mode: 'walk',
+  },
+  {
+    index: 26, key: 'walk_left_2', batch: 6, isCore: false, corner: '左下', short: '左走③', full: '左走③换右爪',
+    desc: '纯侧面朝左迈步③（必须换脚！）：真实还原左侧不对称花纹，换成右前爪向前大步迈出着地、左后爪向前跨出，左前爪与右后爪向后蹬地（与左上格严格左右互换），尾巴保持同一水平高度',
+    singleDesc: '纯侧面朝左迈步③（必须换脚！）：真实还原左侧不对称花纹，换成右前爪向前大步迈出着地、左后爪向前跨出，左前爪与右后爪向后蹬地（与左上格严格左右互换），尾巴保持同一水平高度',
+    mode: 'walk',
+  },
+  {
+    index: 27, key: 'walk_left_3', batch: 6, isCore: false, corner: '右下', short: '左走④', full: '左走④右爪撑',
+    desc: '纯侧面朝左迈步④：真实还原左侧不对称花纹，右前爪垂直撑地承重，左前爪收于胸下过渡回左上格，头身大小与尾巴高度与前三格完全一致',
+    singleDesc: '纯侧面朝左迈步④：真实还原左侧不对称花纹，右前爪垂直撑地承重，左前爪收于胸下过渡回左上格，头身大小与尾巴高度与前三格完全一致',
+    mode: 'walk',
+  },
 ];
 
 export const POSE_INDEX_BY_KEY = Object.fromEntries(POSE_SLOTS.map((s) => [s.key, s.index]));
@@ -168,8 +232,8 @@ export function normalizeAgentItem(it = {}) {
 
 const SESSION_AI_KEY = 'meow_pet_v2_session_ai';
 
-function resolveStyleText(styleId = 'dahei', customStyle = '', maxCustom = 14) {
-  if (styleId === 'custom') return String(customStyle || '').trim().slice(0, maxCustom) || 'Q萌圆润扁平卡通风';
+function resolveStyleText(styleId = 'dahei', customStyle = '', maxCustom = 16) {
+  if (styleId === 'custom') return `${String(customStyle || '').trim().slice(0, maxCustom) || 'Q萌圆润2D扁平卡通贴纸风'}，2D扁平轮廓清晰闭合无投影`;
   return (STYLE_PRESETS.find((s) => s.id === styleId) || STYLE_PRESETS[0]).shortStyle;
 }
 
@@ -177,16 +241,14 @@ function cleanTraitText(traits = '', maxLen = 44) {
   return String(traits || '').trim().replace(/\s+/g, '，').slice(0, maxLen);
 }
 
-function pickContrastSolidBg(traits = '') {
-  const t = String(traits || '');
-  if (/绿|青/.test(t)) return /白/.test(t) ? '均匀浅雾蓝纯色底（避开白毛与绿眼）' : '均匀纯白对比底（避开毛色与绿眼）';
-  if (/白/.test(t)) return '均匀柔和浅灰绿纯色底（避开白毛与眼色）';
-  return '均匀柔和浅灰绿纯色底（避开猫自身毛色与眼色）';
-}
-
 function formatTraitClause(traits = '') {
   const clean = cleanTraitText(traits);
   return clean ? `特征细节：${clean}（严格保留左右不对称斑块、眼色与四爪白袜高度，不要画成对称通用猫）。` : '';
+}
+
+function ensurePeriod(text = '') {
+  const s = String(text || '').trim();
+  return !s ? '' : (/[。！!]$/.test(s) ? s : `${s}。`);
 }
 
 export function buildBatchPrompt({ batchIndex = 0, catName = '', styleId = 'dahei', customStyle = '', traits = '', hasPhoto = false, hasLockedRef = false } = {}) {
@@ -194,34 +256,34 @@ export function buildBatchPrompt({ batchIndex = 0, catName = '', styleId = 'dahe
   const meta = BATCH_META[bIdx] || BATCH_META[0];
   const cleanName = String(catName || '').trim().slice(0, 6);
   const nameTag = cleanName ? `「${cleanName}」` : '';
-  const style = resolveStyleText(styleId, customStyle, 14);
+  const style = resolveStyleText(styleId, customStyle, 16);
   const poseText = POSE_SLOTS.filter((p) => p.batch === bIdx).map((c) => `${c.corner}${c.desc}`).join('；');
   const lead = (bIdx > 0 && hasLockedRef)
     ? `严格按参考图锁定同一只猫${nameTag}的脸型毛色、头身比与左右花纹，画2×2四格全身图（${style}）：`
     : (hasPhoto
       ? `左图仅参考画风比例，按右图还原${nameTag || '猫咪'}毛色眼色与左右花纹，画2×2四格全身图（${style}）：`
       : `参考附图头身比例，画同一只${nameTag || '猫咪'}2×2四格全身动作图（${style}）：`);
-  const ruleClause = meta.promptRule ? `${meta.promptRule}` : '';
-  return `${lead}${poseText}。${ruleClause}${formatTraitClause(traits)}${pickContrastSolidBg(traits)}，四格留宽间距防粘连，无分割线无阴影无文字，双耳四爪尾巴完整不裁切。`;
+  const ruleClause = ensurePeriod(meta.promptRule);
+  return `${lead}${poseText}。${ruleClause}${formatTraitClause(traits)}背景硬要求：${CHROMA_BG_RULE}，四格留宽间距防粘连，无分割线、无边框、无文字水印，双耳四爪尾巴完整不裁切。`;
 }
 
 export function buildSinglePosePrompt({ catName = '', styleId = 'dahei', customStyle = '', traits = '', hasPhoto = false } = {}) {
   const cleanName = String(catName || '').trim().slice(0, 6);
   const subject = cleanName ? `「${cleanName}」猫咪` : '猫咪';
-  const style = resolveStyleText(styleId, customStyle, 12);
+  const style = resolveStyleText(styleId, customStyle, 16);
   const head = hasPhoto
     ? `对照参考图还原${subject}毛色、眼色与花纹，${style}，只画1张正面乖巧端坐全身图。`
     : `只画1张${subject}正面乖巧端坐全身图：${style}。`;
-  return `${head}${formatTraitClause(traits)}双耳四爪尾巴完整居中留白不裁切，${pickContrastSolidBg(traits)}防粘连，无阴影无文字。`;
+  return `${head}${formatTraitClause(traits)}双耳四爪尾巴完整居中不裁切，背景硬要求：${CHROMA_BG_RULE}，无边框无文字水印。`;
 }
 
 export const buildSingleCatPrompt = buildSinglePosePrompt;
 
 export function buildSingleCellPrompt({ cellIndex = 0, styleId = 'dahei', customStyle = '', traits = '' } = {}) {
   const slot = POSE_SLOTS[Math.max(0, Math.min(POSE_SLOTS.length - 1, Number(cellIndex) || 0))] || POSE_SLOTS[0];
-  const style = resolveStyleText(styleId, customStyle, 10).split('，')[0];
-  const extra = slot.extraRule ? `${slot.extraRule}` : '';
-  return `锁定参考图同一只猫毛色花纹与头身比例，${style}，只画1只全身「${slot.singleDesc}」。${extra}${formatTraitClause(traits)}双耳四爪尾巴完整不裁切，${pickContrastSolidBg(traits)}无阴影无文字。`;
+  const style = resolveStyleText(styleId, customStyle, 16);
+  const extra = ensurePeriod(slot.extraRule);
+  return `锁定参考图同一只猫毛色花纹与头身比例，${style}，只画1只全身「${slot.singleDesc}」。${extra}${formatTraitClause(traits)}双耳四爪尾巴完整不裁切，背景硬要求：${CHROMA_BG_RULE}，无边框无文字水印。`;
 }
 
 export function h(tag, props = {}, ...children) {
@@ -418,7 +480,7 @@ export function sampleDominantCatColor(imgEl, fallback = '#5A6B5C') {
       for (let x = 5; x < sz - 5; x++) {
         const i = (y * sz + x) * 4;
         const [r, g, b, a] = [data[i], data[i + 1], data[i + 2], data[i + 3]];
-        if (a < 120 || (g > 205 && r < 95 && b < 95) || (r > 242 && g > 242 && b > 242)) continue;
+        if (a < 120 || (g > 205 && r < 95 && b < 95) || (r > 200 && b > 200 && g < 95) || (r > 242 && g > 242 && b > 242)) continue;
         const w = 1.4 - (Math.hypot(x - sz / 2, y - sz / 2) / sz);
         rS += r * w; gS += g * w; bS += b * w; wS += w;
       }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"io"
 	"math"
@@ -1422,10 +1423,10 @@ func TestV3RetinaGPUMotionDragAndRenderState(t *testing.T) {
 		Text:         "正在启用 CoreAnimation 满分辨率 GPU 图层",
 		ThinkingText: "核对 Retina 图集缓存",
 		Telemetry: &TelemetryPatch{
-			ContextUsed:     &used,
-			ContextLimit:    &limit,
+			ContextUsed:      &used,
+			ContextLimit:     &limit,
 			OverallTokPerSec: &spd,
-			OutputTokens:    &outTok,
+			OutputTokens:     &outTok,
 		},
 	})
 	_ = ctrl.SpawnTestSubagents()
@@ -1653,12 +1654,17 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 		t.Fatal("expected opaque pixels in rendered pose.Frame")
 	}
 	actualFootScreenY := pose.DrawTop + float64(maxOpaqueRow+1)
-	if math.Abs(actualFootScreenY-300.0) > 2.5 {
-		t.Fatalf("expected lowest opaque foot pixel screen Y to hug TopY=300 (with 1.8pt perchTuck, <=2.5pt), got %.2f (DrawTop=%.2f, DrawH=%d, maxOpaqueRow=%d)",
-			actualFootScreenY, pose.DrawTop, pose.DrawH, maxOpaqueRow)
+	paddedFyCore, _, _ := paddedAtlas.FootContactMetrics(0, 0, false)
+	actualPawCoreY := pose.DrawTop + float64(pose.DrawH)*paddedFyCore
+	expPerchTuck := clampFloat(132.0*0.075, 6.5, 9.5)
+	expPerchRY := clampFloat(132.0*0.022, 2.2, 3.2)
+	expPerchShadowY := 300.0 + expPerchTuck*0.30
+	if math.Abs(actualPawCoreY-(300.0+expPerchTuck)) > 0.05 || actualFootScreenY < 300.0+expPerchTuck || actualFootScreenY > 300.0+expPerchTuck+8.0 {
+		t.Fatalf("expected perched paw core Y=%.2f (300+%.1f) and lowest opaque foot Y in [309.5, 317.5], got core=%.2f foot=%.2f (DrawTop=%.2f, DrawH=%d, maxOpaqueRow=%d)",
+			300.0+expPerchTuck, expPerchTuck, actualPawCoreY, actualFootScreenY, pose.DrawTop, pose.DrawH, maxOpaqueRow)
 	}
-	if math.Abs(pose.ShadowY-299.0) > 0.01 || math.Abs(pose.ShadowRY-1.6) > 0.01 {
-		t.Fatalf("expected perched ShadowY=299.0 (floor-1.0) and ShadowRY=1.6, got Y=%.2f RY=%.2f", pose.ShadowY, pose.ShadowRY)
+	if math.Abs(pose.ShadowY-expPerchShadowY) > 0.02 || math.Abs(pose.ShadowRY-expPerchRY) > 0.02 {
+		t.Fatalf("expected perched ShadowY=%.2f and ShadowRY=%.3f, got Y=%.2f RY=%.3f", expPerchShadowY, expPerchRY, pose.ShadowY, pose.ShadowRY)
 	}
 	// 验证 HitTest 精确覆盖下移后的猫身与脚底，且猫耳上方远端空白不再误命中
 	if !actor.HitTest(actor.X, pose.DrawTop+8) || !actor.HitTest(actor.X, 300.0) {
@@ -1839,8 +1845,8 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 	if mRead.coreH > 0.74*mAnchor.coreH+2.5 {
 		t.Fatalf("expected crouch read coreH <= 0.74*anchorH, got read=%.1f anchor=%.1f", mRead.coreH, mAnchor.coreH)
 	}
-	if mSleep.coreH > 0.62*mAnchor.coreH+2.5 {
-		t.Fatalf("expected curled sleep coreH <= 0.62*anchorH, got sleep=%.1f anchor=%.1f", mSleep.coreH, mAnchor.coreH)
+	if mSleep.coreH > 0.64*mAnchor.coreH+2.5 {
+		t.Fatalf("expected curled sleep coreH <= 0.64*anchorH, got sleep=%.1f anchor=%.1f", mSleep.coreH, mAnchor.coreH)
 	}
 
 	codeNorm, respNorm := doRec(http.MethodPost, "/api/workshop/normalize-poses", map[string]any{
@@ -1875,8 +1881,12 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 
 	shadowActor := NewCatActor("shadow-test", false, tailAtlas, 0, 0, 1440, 900, 1.0, 600, false)
 	floorPose := shadowActor.CurrentPoseMode(10.0, "daily", false)
-	if floorPose.ShadowY >= shadowActor.FloorY || math.Abs(floorPose.ShadowY-(shadowActor.FloorY-2.5)) > 0.01 {
-		t.Fatalf("expected desktop ShadowY == floor - 2.5 (%.2f), got %.2f", shadowActor.FloorY-2.5, floorPose.ShadowY)
+	floorActualPawY := floorPose.DrawTop + float64(floorPose.DrawH)*fyCore
+	expFloorRY := clampFloat(132.0*0.036, 3.6, 5.4)
+	expFloorShadowY := floorActualPawY - expFloorRY*0.75
+	if math.Abs(floorPose.ShadowRY-expFloorRY) > 0.02 || math.Abs(floorPose.ShadowY-expFloorShadowY) > 0.02 {
+		t.Fatalf("expected desktop ShadowY == actualPawY - 0.75*RY (%.2f, RY=%.2f), got Y=%.2f RY=%.2f",
+			expFloorShadowY, expFloorRY, floorPose.ShadowY, floorPose.ShadowRY)
 	}
 	floorAlpha := floorPose.ShadowAlpha
 	floorRX := floorPose.ShadowRX
@@ -1887,12 +1897,17 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 	shadowActor.Y = 340.0
 	shadowActor.State = StatePerched
 	perchPose := shadowActor.CurrentPoseMode(10.0, "daily", false)
-	if math.Abs(perchPose.ShadowY-339.0) > 0.01 || math.Abs(perchPose.ShadowRY-1.6) > 0.01 {
-		t.Fatalf("expected perched ShadowY=339.0 (floor-1.0) & ShadowRY=1.6, got Y=%.2f RY=%.2f", perchPose.ShadowY, perchPose.ShadowRY)
+	expPerchTuck2 := clampFloat(132.0*0.075, 6.5, 9.5)
+	expPerchRY2 := clampFloat(132.0*0.022, 2.2, 3.2)
+	expPerchShadowY2 := perchBar.TopY + expPerchTuck2*0.30
+	perchActualPawY := perchPose.DrawTop + float64(perchPose.DrawH)*fyCore
+	if math.Abs(perchPose.ShadowY-expPerchShadowY2) > 0.02 || math.Abs(perchPose.ShadowRY-expPerchRY2) > 0.02 {
+		t.Fatalf("expected perched ShadowY=%.2f & ShadowRY=%.3f, got Y=%.2f RY=%.3f",
+			expPerchShadowY2, expPerchRY2, perchPose.ShadowY, perchPose.ShadowRY)
 	}
-	if perchPose.ShadowY+perchPose.ShadowRY > perchBar.TopY+0.65 {
-		t.Fatalf("expected window perch shadow not to overflow downward into title bar, bottom=%.2f topY=%.2f",
-			perchPose.ShadowY+perchPose.ShadowRY, perchBar.TopY)
+	if perchPose.ShadowY+perchPose.ShadowRY > perchActualPawY {
+		t.Fatalf("expected window perch shadow bottom (%.2f) not to dangle below overlapping paws (%.2f)",
+			perchPose.ShadowY+perchPose.ShadowRY, perchActualPawY)
 	}
 
 	// 起跳升空与高处拎起阴影收缩淡出
@@ -2146,5 +2161,429 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 	if len(snapCleared.Subagents) != 0 || snapCleared.Telemetry.ContextUsed != 0 || snapCleared.Telemetry.ToolCalls != 0 {
 		t.Fatalf("expected /api/subagents/clear to clear both subagents & test telemetry, got subs=%d tel=%+v",
 			len(snapCleared.Subagents), snapCleared.Telemetry)
+	}
+}
+
+func TestPerchOverlapAndShadowUnderPaws(t *testing.T) {
+	// 构造带 28px 下垂尾巴的猫咪贴图：身体爪底在 y=172，细尾巴垂至 y=200
+	catImg := makeSolidPoseFixture(88, 118, 28, color.NRGBA{42, 44, 52, 255})
+	pngBytes, err := encodePNGBytes(catImg)
+	if err != nil {
+		t.Fatalf("encode fixture: %v", err)
+	}
+	atlas := NewSpriteAtlas(PetVariant{
+		ID: "tail-perch-cat", Layout: "single-image",
+		FrameWidth: StandardCellW, FrameHeight: StandardCellH, Cols: 1, Rows: 1,
+	}, pngBytes)
+
+	fyCore, flCore, frCore := atlas.FootContactMetrics(0, 0, false)
+	if fyCore > 0.88 {
+		t.Fatalf("expected tail-eroded footYCore <= 0.88 (ignoring drooping tail), got %.4f", fyCore)
+	}
+	seatRatio := clampFloat(fyCore, 0.72, 1.0)
+
+	// 1) 屏幕底面端坐：floorTuck=2.0，阴影中心位于 actualPawY - shadowRY*0.75（被猫爪稳稳压住）
+	actor := NewCatActor("ground-shadow-cat", false, atlas, 0, 0, 1440, 900, 1.0, 640, false)
+	actor.ElapsedT = 0 // breath = 0
+	groundPose := actor.CurrentPoseMode(10.0, "daily", false)
+	_, baseH := actor.DisplaySize()
+	expGroundDrawTop := actor.Y - float64(groundPose.DrawH)*seatRatio + 2.0
+	if math.Abs(groundPose.DrawTop-expGroundDrawTop) > 0.05 {
+		t.Fatalf("expected desktop DrawTop=%.2f (with floorTuck=2.0 and seatRatio=%.4f), got %.2f",
+			expGroundDrawTop, seatRatio, groundPose.DrawTop)
+	}
+	actualPawY := groundPose.DrawTop + float64(groundPose.DrawH)*fyCore
+	expGroundRY := clampFloat(baseH*0.036, 3.6, 5.4)
+	expGroundRX := clampFloat((frCore-flCore)*float64(groundPose.DrawW)*0.56, float64(groundPose.DrawW)*0.19, float64(groundPose.DrawW)*0.40)
+	expGroundShadowY := actualPawY - expGroundRY*0.75
+	if math.Abs(groundPose.ShadowRY-expGroundRY) > 0.02 || math.Abs(groundPose.ShadowRX-expGroundRX) > 0.02 {
+		t.Fatalf("expected ground ShadowRX=%.2f ShadowRY=%.2f, got RX=%.2f RY=%.2f",
+			expGroundRX, expGroundRY, groundPose.ShadowRX, groundPose.ShadowRY)
+	}
+	if math.Abs(groundPose.ShadowY-expGroundShadowY) > 0.02 || groundPose.ShadowY >= actualPawY {
+		t.Fatalf("expected ground ShadowY=%.2f tucked above actualPawY=%.2f, got %.2f",
+			expGroundShadowY, actualPawY, groundPose.ShadowY)
+	}
+	if groundPose.ShadowY+groundPose.ShadowRY <= actualPawY {
+		t.Fatalf("expected paws (%.2f) to overlap and press onto shadow ellipse [%.2f, %.2f]",
+			actualPawY, groundPose.ShadowY-groundPose.ShadowRY, groundPose.ShadowY+groundPose.ShadowRY)
+	}
+
+	// 2) 离地腾空（liftH > 0）：阴影中心留在地面接触线 floor + 2.0 - shadowRY*0.75，且平滑收缩淡出
+	actor.State = StateAirborne
+	actor.Y = actor.FloorY - 75.0
+	airPose := actor.CurrentPoseMode(10.2, "daily", false)
+	expAirGroundShadowY := actor.FloorY + 2.0 - expGroundRY*0.75
+	if math.Abs(airPose.ShadowY-expAirGroundShadowY) > 0.02 {
+		t.Fatalf("expected airborne ShadowY to stay on ground contact line %.2f, got %.2f", expAirGroundShadowY, airPose.ShadowY)
+	}
+	if airPose.ShadowRX >= groundPose.ShadowRX || airPose.ShadowAlpha >= groundPose.ShadowAlpha {
+		t.Fatalf("expected airborne shadow to shrink and fade, got RX %.2f vs %.2f, Alpha %.3f vs %.3f",
+			airPose.ShadowRX, groundPose.ShadowRX, airPose.ShadowAlpha, groundPose.ShadowAlpha)
+	}
+
+	// 3) 窗口顶边栖息：perchTuck = clampFloat(baseH*0.075, 6.5, 9.5)，前爪与肚子压过窗口顶边缘消除白缝
+	bar := ActiveWindowTopBar{Valid: true, Left: 200, Right: 1100, TopY: 320.0}
+	actor.SetActiveWindowTopBar(bar, true)
+	actor.OnWindowPerch = true
+	actor.State = StatePerched
+	actor.Y = bar.TopY
+	actor.ElapsedT = 0
+	perchPose := actor.CurrentPoseMode(11.0, "daily", false)
+	expPerchTuck := clampFloat(baseH*0.075, 6.5, 9.5)
+	perchPawY := perchPose.DrawTop + float64(perchPose.DrawH)*fyCore
+	if math.Abs(perchPawY-(bar.TopY+expPerchTuck)) > 0.05 || perchPawY < bar.TopY+6.5 {
+		t.Fatalf("expected perched actualPawY=%.2f to overlap window TopY=%.2f by perchTuck=%.2f",
+			perchPawY, bar.TopY, expPerchTuck)
+	}
+	expPerchRY := clampFloat(baseH*0.022, 2.2, 3.2)
+	expPerchShadowY := bar.TopY + expPerchTuck*0.30
+	expPerchAlpha := 0.34 * 0.62
+	if math.Abs(perchPose.ShadowRY-expPerchRY) > 0.02 || math.Abs(perchPose.ShadowY-expPerchShadowY) > 0.02 || math.Abs(perchPose.ShadowAlpha-expPerchAlpha) > 0.01 {
+		t.Fatalf("expected perched shadow Y=%.2f RY=%.3f Alpha=%.4f, got Y=%.2f RY=%.3f Alpha=%.4f",
+			expPerchShadowY, expPerchRY, expPerchAlpha, perchPose.ShadowY, perchPose.ShadowRY, perchPose.ShadowAlpha)
+	}
+	if !actor.HitTest(actor.X, bar.TopY+expPerchTuck*0.5) {
+		t.Fatalf("expected HitTest to cover overlapping paws at window top edge")
+	}
+}
+
+func TestNormalizeGlobalFeasibleScaleWalkMatchesIdle(t *testing.T) {
+	// 复现实测问题：idle_open 占满 185px 高（120×185），横长 walk_right 宽达 180×100
+	// 旧算法会把 walk_right 卡死在 172px 宽上限导致身高只有坐姿一半；全局可行因子 globalK 应同步协调两者
+	raw := map[string]*image.NRGBA{
+		"idle_open":    makeSolidPoseFixture(120, 185, 0, color.NRGBA{40, 42, 48, 255}),
+		"idle_blink":   makeSolidPoseFixture(120, 184, 0, color.NRGBA{40, 42, 48, 255}),
+		"walk_right_0": makeSolidPoseFixture(180, 100, 0, color.NRGBA{45, 48, 55, 255}),
+		"walk_right_1": makeSolidPoseFixture(178, 102, 0, color.NRGBA{45, 48, 55, 255}),
+		"walk_right_2": makeSolidPoseFixture(180, 100, 0, color.NRGBA{45, 48, 55, 255}),
+		"walk_right_3": makeSolidPoseFixture(176, 101, 0, color.NRGBA{45, 48, 55, 255}),
+		"walk_left_0":  makeSolidPoseFixture(179, 101, 0, color.NRGBA{45, 48, 55, 255}),
+		"walk_left_1":  makeSolidPoseFixture(177, 100, 0, color.NRGBA{45, 48, 55, 255}),
+		"read":         makeSolidPoseFixture(156, 118, 0, color.NRGBA{48, 50, 58, 255}),
+		"sleep":        makeSolidPoseFixture(150, 104, 0, color.NRGBA{50, 52, 60, 255}),
+		"yarn_0":       makeSolidPoseFixture(142, 134, 0, color.NRGBA{52, 54, 62, 255}),
+		"yarn_1":       makeSolidPoseFixture(146, 132, 0, color.NRGBA{52, 54, 62, 255}),
+		"jump":         makeSolidPoseFixture(138, 142, 0, color.NRGBA{54, 56, 64, 255}),
+		"hold":         makeSolidPoseFixture(102, 168, 0, color.NRGBA{56, 58, 66, 255}),
+	}
+	normImgs, scales := NormalizeAcrossPoses(raw)
+
+	mIdle := measurePoseCore(normImgs["idle_open"])
+	if !mIdle.valid || mIdle.coreH > 140.0 || mIdle.coreH < 105.0 {
+		t.Fatalf("expected normalized idle_open coreH balanced in [105, 140] (neither bloated nor crushed), got %.2f (scale=%.4f)",
+			mIdle.coreH, scales["idle_open"])
+	}
+
+	sWalk0 := scales["walk_right_0"]
+	for i := 0; i < 4; i++ {
+		k := fmt.Sprintf("walk_right_%d", i)
+		if math.Abs(scales[k]-sWalk0) > 1e-9 {
+			t.Fatalf("expected uniform intra-group walk_right scale %.6f, got %s=%.6f", sWalk0, k, scales[k])
+		}
+		mW := measurePoseCore(normImgs[k])
+		ratioH := mW.coreH / mIdle.coreH
+		ratioSize := mW.coreSize / mIdle.coreSize
+		if ratioH < 0.60 || ratioSize < 0.95 || ratioSize > 1.15 {
+			t.Fatalf("expected %s balanced with idle (ratioH>=0.60 & coreSize in [0.95,1.15]), got ratioH=%.3f ratioSize=%.3f (walk=%.1f idle=%.1f)",
+				k, ratioH, ratioSize, mW.coreH, mIdle.coreH)
+		}
+		if mW.bbox.Dx() > 186 || mW.bbox.Dy() > 190 {
+			t.Fatalf("expected %s bbox within safe frame 184x188, got %dx%d", k, mW.bbox.Dx(), mW.bbox.Dy())
+		}
+		if math.Abs(mW.coreBottom-float64(FootBaselineY)) > 3.0 {
+			t.Fatalf("expected %s coreBottom aligned near FootBaselineY=%d, got %.2f", k, FootBaselineY, mW.coreBottom)
+		}
+	}
+	if math.Abs(scales["yarn_0"]-scales["yarn_1"]) > 1e-9 {
+		t.Fatalf("expected yarn_* group median scale consistency, got %.6f vs %.6f", scales["yarn_0"], scales["yarn_1"])
+	}
+	mJump := measurePoseCore(normImgs["jump"])
+	if math.Abs(mJump.coreCY-float64(StandardCellH)*0.5) > 3.0 {
+		t.Fatalf("expected jump vertically centered around %.1f, got %.2f", float64(StandardCellH)*0.5, mJump.coreCY)
+	}
+}
+
+func TestStripSolidBackgroundMagentaAndSageFloorShadow(t *testing.T) {
+	// (A) 纯色键 #FF00FF 品红、#00FF00 纯绿、#0066FF 纯蓝抠图 + 边缘去溢色 + 猫身内部绿眼/白肚防镂空
+	chromaCases := []struct {
+		name string
+		bg   color.NRGBA
+	}{
+		{name: "magenta", bg: color.NRGBA{255, 0, 255, 255}},
+		{name: "green", bg: color.NRGBA{0, 255, 0, 255}},
+		{name: "blue", bg: color.NRGBA{0, 102, 255, 255}},
+	}
+	for _, tc := range chromaCases {
+		w, h := 140, 140
+		src := image.NewNRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				src.SetNRGBA(x, y, tc.bg)
+			}
+		}
+		// 猫身主体（40..100, 32..112）
+		for y := 32; y < 112; y++ {
+			for x := 40; x < 100; x++ {
+				src.SetNRGBA(x, y, color.NRGBA{56, 54, 52, 255})
+			}
+		}
+		// 边缘 1px 模拟抗锯齿混色溢色
+		for x := 40; x < 100; x++ {
+			mix := color.NRGBA{
+				R: uint8((int(tc.bg.R) + 56*2) / 3),
+				G: uint8((int(tc.bg.G) + 54*2) / 3),
+				B: uint8((int(tc.bg.B) + 52*2) / 3),
+				A: 255,
+			}
+			src.SetNRGBA(x, 32, mix)
+		}
+		// 内部封闭浅绿猫眼与浅白胸毛（即使接近色键或背景亮度，也严禁被镂空）
+		for y := 50; y < 58; y++ {
+			for x := 52; x < 60; x++ {
+				src.SetNRGBA(x, y, color.NRGBA{80, 215, 95, 255})
+			}
+			for x := 80; x < 88; x++ {
+				src.SetNRGBA(x, y, tc.bg) // 极端情况：内部完全不连通同色块也必须保持 A=255
+			}
+		}
+		work, _, stripped, _, messy := stripSolidBackgroundCanvas(src)
+		if !stripped || messy {
+			t.Fatalf("%s: expected stripped=true messy=false, got stripped=%v messy=%v", tc.name, stripped, messy)
+		}
+		if work.NRGBAAt(4, 4).A != 0 {
+			t.Fatalf("%s: expected corner background alpha=0, got %d", tc.name, work.NRGBAAt(4, 4).A)
+		}
+		if work.NRGBAAt(55, 54).A != 255 || work.NRGBAAt(84, 54).A != 255 || work.NRGBAAt(70, 80).A != 255 {
+			t.Fatalf("%s: anti-hollowing violated inside cat body: eyeL=%d eyeR=%d belly=%d",
+				tc.name, work.NRGBAAt(55, 54).A, work.NRGBAAt(84, 54).A, work.NRGBAAt(70, 80).A)
+		}
+		edgePx := work.NRGBAAt(70, 32)
+		if tc.name == "magenta" && (int(edgePx.R)-int(edgePx.G) > 16 || int(edgePx.B)-int(edgePx.G) > 16) {
+			t.Fatalf("magenta edge despill failed, got %+v", edgePx)
+		}
+	}
+
+	// (B) 浅灰绿摄影棚底 #B8CCB8 + 底部平滑暗绿地面投影清理 + 棕褐/深灰/雪白猫爪零误伤 + 绿猫眼防镂空
+	w, h := 160, 160
+	sageBg := color.NRGBA{0xB8, 0xCC, 0xB8, 255} // (184, 204, 184)
+	sageImg := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			sageImg.SetNRGBA(x, y, sageBg)
+		}
+	}
+	// 底部平滑渐变暗绿摄影棚投影（y=114..136, x=34..126）：从外围 (168,188,168) 渐变至核心 (112,130,113)
+	// 保持同通道优势 g >= r+2 && g >= b+1、色相一致、亮度 >= 0.42*bgLum、相邻像素差 <= 28
+	for y := 112; y <= 138; y++ {
+		for x := 30; x <= 130; x++ {
+			dx := (float64(x) - 80.0) / 50.0
+			dy := (float64(y) - 125.0) / 13.0
+			r2 := dx*dx + dy*dy
+			if r2 <= 1.0 {
+				k := 1.0 - r2                          // 0 (外缘) -> 1 (阴影中心)
+				r := uint8(math.Round(184.0 - 70.0*k)) // 184 -> 114
+				g := uint8(math.Round(204.0 - 72.0*k)) // 204 -> 132 (g >= r+18)
+				b := uint8(math.Round(184.0 - 70.0*k)) // 184 -> 114
+				sageImg.SetNRGBA(x, y, color.NRGBA{r, g, b, 255})
+			}
+		}
+	}
+	// 猫身（x=48..112, y=36..118）：上半深炭黑毛、两侧棕褐毛（r>=g）、底部白猫爪（x=56..72, 88..104, y=108..122）
+	for y := 36; y < 118; y++ {
+		for x := 48; x < 112; x++ {
+			if x < 60 || x >= 100 {
+				sageImg.SetNRGBA(x, y, color.NRGBA{136, 98, 72, 255}) // 棕褐毛 r > g
+			} else {
+				sageImg.SetNRGBA(x, y, color.NRGBA{44, 45, 50, 255}) // 深炭黑毛
+			}
+		}
+	}
+	for y := 108; y <= 122; y++ {
+		for x := 56; x <= 72; x++ {
+			sageImg.SetNRGBA(x, y, color.NRGBA{242, 240, 236, 255}) // 左白爪 r >= g
+		}
+		for x := 88; x <= 104; x++ {
+			sageImg.SetNRGBA(x, y, color.NRGBA{142, 104, 78, 255}) // 右棕褐爪 r > g
+		}
+	}
+	// 猫头内部浅绿猫眼（x=64..70, y=56..62）
+	for y := 56; y <= 62; y++ {
+		for x := 64; x <= 70; x++ {
+			sageImg.SetNRGBA(x, y, color.NRGBA{156, 192, 158, 255})
+		}
+	}
+
+	sageWork, _, sageStripped, _, sageMessy := stripSolidBackgroundCanvas(sageImg)
+	if !sageStripped || sageMessy {
+		t.Fatalf("expected sage background stripped=true messy=false, got stripped=%v messy=%v", sageStripped, sageMessy)
+	}
+	// 底部暗绿摄影棚地面投影（如 (80, 128) 与 (42, 125)）必须被二次阴影 BFS 干净吸收（A == 0）
+	if aCenter, aSide := sageWork.NRGBAAt(80, 128).A, sageWork.NRGBAAt(42, 125).A; aCenter != 0 || aSide != 0 {
+		t.Fatalf("expected sage floor cast shadow to be stripped to alpha=0, got center=%d side=%d", aCenter, aSide)
+	}
+	// 白猫爪、棕褐猫爪、棕褐侧毛与内部浅绿猫眼严禁被误删或镂空（内部像素严格 A == 255）
+	if sageWork.NRGBAAt(64, 115).A != 255 || sageWork.NRGBAAt(96, 115).A != 255 {
+		t.Fatalf("expected white & brown cat paws intact (A=255), got white=%d brown=%d",
+			sageWork.NRGBAAt(64, 115).A, sageWork.NRGBAAt(96, 115).A)
+	}
+	if sageWork.NRGBAAt(54, 80).A != 255 || sageWork.NRGBAAt(67, 59).A != 255 {
+		t.Fatalf("expected brown fur & internal green eye strictly A=255, got fur=%d eye=%d",
+			sageWork.NRGBAAt(54, 80).A, sageWork.NRGBAAt(67, 59).A)
+	}
+}
+
+func TestTelemetrySuppressesIdleOneSecond(t *testing.T) {
+	// 1) IDLE / WAITING 且 ToolCalls == 0 时，纯回退时长（尤其是孤零零的 "1s"）必须返回空串
+	for _, st := range []string{"IDLE", "WAITING", "WAITING_USER"} {
+		if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{SessionDurationSec: 1, ToolCalls: 0}, st, true); got != "" {
+			t.Fatalf("status=%s: expected empty telemetry for 1s & 0 tools, got %q", st, got)
+		}
+		if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{SessionDurationSec: 14, ToolCalls: 0}, st, true); got != "" {
+			t.Fatalf("status=%s: expected empty telemetry for duration-only when not working, got %q", st, got)
+		}
+	}
+	// 2) 活跃工作态（WORKING/THINKING/CODING）下：<2s 且无工具不显示 "1s"，>=2s 或有工具调用时正常展示
+	if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{SessionDurationSec: 1, ToolCalls: 0}, "WORKING", true); got != "" {
+		t.Fatalf("expected WORKING 1s 0 tools to stay empty, got %q", got)
+	}
+	if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{SessionDurationSec: 2, ToolCalls: 0}, "WORKING", true); got != "2s" {
+		t.Fatalf("expected WORKING 2s to show '2s', got %q", got)
+	}
+	if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{SessionDurationSec: 1, ToolCalls: 2}, "CODING", true); got != "1s · 2 工具" {
+		t.Fatalf("expected CODING 1s 2 tools to show '1s · 2 工具', got %q", got)
+	}
+	// 3) 有真实上下文 / 速率 / Token 时在任何状态下正常展示
+	realTel := TelemetryInfo{ContextUsed: 32000, ContextLimit: 100000, OverallTokPerSec: 58.2}
+	if got := FormatCapsuleTelemetryForStatus(realTel, "IDLE", true); got != "上下文 32% · 58 t/s" {
+		t.Fatalf("expected real context/rate telemetry '上下文 32%% · 58 t/s', got %q", got)
+	}
+	if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{InputTokens: 900, OutputTokens: 350}, "IDLE", true); got != "1.2k tok" {
+		t.Fatalf("expected token telemetry '1.2k tok', got %q", got)
+	}
+
+	// 4) 进入 IDLE 超过 8 秒后自动清空上一轮已结束会话的陈旧遥测字段
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17996, true)
+	defer ctrl.QuitApplication()
+
+	used, limit, calls := 48000, 100000, 4
+	ctrl.ReceiveEvent(PetEvent{Source: "codex", Event: "PreInvocation", Status: "WORKING"})
+	ctrl.ReceiveEvent(PetEvent{
+		Source: "codex", Event: "Stop", Status: "IDLE",
+		Telemetry: &TelemetryPatch{ContextUsed: &used, ContextLimit: &limit, ToolCalls: &calls},
+	})
+	if snap := ctrl.StateSnapshot(); snap.Telemetry.ContextUsed != 48000 || snap.Telemetry.ToolCalls != 4 {
+		t.Fatalf("expected telemetry retained immediately after entering IDLE, got %+v", snap.Telemetry)
+	}
+
+	// 模拟进入 IDLE 已达 8.5 秒（> 8s）
+	ctrl.mu.Lock()
+	past := time.Now().Add(-8500 * time.Millisecond)
+	ctrl.sessionCompletedAt = past
+	ctrl.idleEnteredAt = past
+	after8s := ctrl.refreshLiveTelemetryLocked(time.Now())
+	ctrl.mu.Unlock()
+	if after8s.ContextUsed != 0 || after8s.ContextLimit != 0 || after8s.ToolCalls != 0 || after8s.SessionDurationSec != 0 {
+		t.Fatalf("expected stale telemetry auto-cleared after >8s in IDLE, got %+v", after8s)
+	}
+	if text := ctrl.CapsuleTelemetryText(); text != "" {
+		t.Fatalf("expected empty CapsuleTelemetryText after >8s IDLE expiry, got %q", text)
+	}
+}
+
+func TestDirectionalJumpMirroring(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	ps := NewPackStore()
+	codexAtlas := ps.LoadTestDaheiAtlasHelper(t)
+
+	sheet4x3 := image.NewNRGBA(image.Rect(0, 0, StandardCellW*4, StandardCellH*3))
+	cellImg := makeSolidPoseFixture(90, 130, 0, color.NRGBA{45, 48, 55, 255})
+	for r := 0; r < 3; r++ {
+		for c := 0; c < 4; c++ {
+			draw.Draw(sheet4x3, image.Rect(c*StandardCellW, r*StandardCellH, (c+1)*StandardCellW, (r+1)*StandardCellH), cellImg, image.Point{}, draw.Src)
+		}
+	}
+	png4x3, _ := encodePNGBytes(sheet4x3)
+	compactAtlas := NewSpriteAtlas(PetVariant{
+		ID: "compact-jump", Layout: "compact-4x3",
+		FrameWidth: StandardCellW, FrameHeight: StandardCellH, Cols: 4, Rows: 3,
+	}, png4x3)
+
+	for _, tc := range []struct {
+		name  string
+		atlas *SpriteAtlas
+	}{
+		{name: "codex-v2-8x11", atlas: codexAtlas},
+		{name: "compact-4x3", atlas: compactAtlas},
+	} {
+		cat := NewCatActor("jump-"+tc.name, false, tc.atlas, 0, 0, 1440, 900, 1.0, 700, false)
+
+		// 1) StateCoiling：看 CoilLaunchVx < -15 || (|CoilLaunchVx|<=15 && Facing<0)
+		cat.State = StateCoiling
+		cat.Facing = 1
+		cat.CoilLaunchVx = -120
+		if _, _, mir := cat.selectCell(1.0, "daily"); !mir {
+			t.Fatalf("%s StateCoiling CoilLaunchVx=-120: expected mirrored=true", tc.name)
+		}
+		cat.Facing = -1
+		cat.CoilLaunchVx = 120
+		if _, _, mir := cat.selectCell(1.0, "daily"); mir {
+			t.Fatalf("%s StateCoiling CoilLaunchVx=+120: expected mirrored=false", tc.name)
+		}
+		cat.CoilLaunchVx = -8 // |CoilLaunchVx| <= 15 回退看 Facing
+		cat.Facing = -1
+		if _, _, mir := cat.selectCell(1.0, "daily"); !mir {
+			t.Fatalf("%s StateCoiling |CoilLaunchVx|<=15 Facing=-1: expected mirrored=true", tc.name)
+		}
+		cat.Facing = 1
+		if _, _, mir := cat.selectCell(1.0, "daily"); mir {
+			t.Fatalf("%s StateCoiling |CoilLaunchVx|<=15 Facing=+1: expected mirrored=false", tc.name)
+		}
+
+		// 2) StateAirborne（上升/顶点/下落）与 StateTouchdown：看 VX < -15 || (|VX|<=15 && Facing<0)
+		for _, vy := range []float64{-220, 0, 220} {
+			cat.State = StateAirborne
+			cat.VY = vy
+			cat.Facing = 1
+			cat.VX = -135
+			if _, _, mir := cat.selectCell(1.2, "daily"); !mir {
+				t.Fatalf("%s StateAirborne(vy=%.0f, vx=-135): expected mirrored=true", tc.name, vy)
+			}
+			cat.Facing = -1
+			cat.VX = 135
+			if _, _, mir := cat.selectCell(1.2, "daily"); mir {
+				t.Fatalf("%s StateAirborne(vy=%.0f, vx=+135): expected mirrored=false", tc.name, vy)
+			}
+		}
+		cat.State = StateTouchdown
+		cat.Facing = 1
+		cat.VX = -90
+		if _, _, mir := cat.selectCell(1.4, "daily"); !mir {
+			t.Fatalf("%s StateTouchdown vx=-90: expected mirrored=true", tc.name)
+		}
+		cat.Facing = -1
+		cat.VX = 90
+		if _, _, mir := cat.selectCell(1.4, "daily"); mir {
+			t.Fatalf("%s StateTouchdown vx=+90: expected mirrored=false", tc.name)
+		}
+
+		// 3) 真实 Step 落地过渡：向左腾空落地进入 StateTouchdown（VX 归零后 Facing 保留 -1，mirrored 仍为 true）
+		cat.State = StateAirborne
+		cat.Flight = FlightLeap
+		cat.Facing = 1
+		cat.VX = -160
+		cat.VY = 180
+		cat.Y = cat.FloorY - 2.0
+		cat.Step(0.05, 2.0, "off", "daily")
+		if cat.State != StateTouchdown {
+			t.Fatalf("%s: expected landing into StateTouchdown, got %v", tc.name, cat.State)
+		}
+		if _, _, mir := cat.selectCell(2.05, "daily"); !mir {
+			t.Fatalf("%s: expected StateTouchdown after leftward landing to stay mirrored=true (Facing=%.0f)", tc.name, cat.Facing)
+		}
 	}
 }

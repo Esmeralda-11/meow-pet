@@ -814,7 +814,7 @@ func (o *OverlayHost) renderFrame() {
 	if st.ShowStatusPill {
 		badge = firstNonEmpty(rs.Badge, defaultBadgeForStatus(rs.Status))
 	}
-	tele = FormatCapsuleTelemetry(rs.Telemetry, st.ShowTelemetryBar)
+	tele = FormatCapsuleTelemetryForStatus(rs.Telemetry, rs.Status, st.ShowTelemetryBar)
 
 	// 计算紧凑内容包围盒（用于 NSPanel 窗口滞回稳定）
 	cMinX := math.Min(mp.DrawLeft-18, mp.ShadowX-mp.ShadowRX-10)

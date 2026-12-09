@@ -549,44 +549,58 @@ static CGImageRef meowLookupCellImage(uint64_t atlasID, int row, int col) {
 
     const CGFloat pillH = 24.0;
     const CGFloat padX = 10.0;
-    CGFloat curX = padX;
+    CGFloat pw = 54.0;
 
-    if (hasBadge) {
-        _dotLayer.hidden = NO;
-        _dotLayer.backgroundColor = [[NSColor colorWithSRGBRed:(dr / 255.0) green:(dg / 255.0) blue:(db / 255.0) alpha:1.0] CGColor];
-        _dotLayer.frame = CGRectMake(curX, round((pillH - 6.5) * 0.5), 6.5, 6.5);
-        curX += 6.5 + 4.5;
-
-        CGFloat sw = fmin(_cachedStatusW, 136.0);
-        CGFloat sh = ceil(_cachedStatusH);
-        _statusField.hidden = NO;
-        _statusField.frame = NSMakeRect(curX, round((pillH - _cachedStatusH) * 0.5), sw, sh);
-        curX += sw;
-    } else {
+    if (!hasBadge && hasTele) {
         _dotLayer.hidden = YES;
         _statusField.hidden = YES;
-    }
-
-    if (hasBadge && hasTele) {
-        curX += 5.0;
-        _dividerLayer.hidden = NO;
-        _dividerLayer.frame = CGRectMake(round(curX), round((pillH - 10.0) * 0.5), 1.0, 10.0);
-        curX = round(curX) + 1.0 + 5.0;
-    } else {
         _dividerLayer.hidden = YES;
-    }
 
-    if (hasTele) {
-        CGFloat tw = fmin(_cachedTeleW, 152.0);
+        CGFloat tw = fmin(_cachedTeleW, 176.0);
         CGFloat th = ceil(_cachedTeleH);
+        pw = fmin(284.0, fmax(pillH, ceil(tw + (padX - 2.0) * 2.0)));
+        _telemetryField.alignment = NSTextAlignmentCenter;
         _telemetryField.hidden = NO;
-        _telemetryField.frame = NSMakeRect(curX, round((pillH - _cachedTeleH) * 0.5), tw, th);
-        curX += tw;
+        _telemetryField.frame = NSMakeRect(round((pw - tw) * 0.5), round((pillH - _cachedTeleH) * 0.5), tw, th);
     } else {
-        _telemetryField.hidden = YES;
-    }
+        CGFloat curX = padX;
+        if (hasBadge) {
+            _dotLayer.hidden = NO;
+            _dotLayer.backgroundColor = [[NSColor colorWithSRGBRed:(dr / 255.0) green:(dg / 255.0) blue:(db / 255.0) alpha:1.0] CGColor];
+            _dotLayer.frame = CGRectMake(curX, round((pillH - 6.5) * 0.5), 6.5, 6.5);
+            curX += 6.5 + 4.5;
 
-    CGFloat pw = fmin(284.0, fmax(54.0, ceil(curX + padX - 2.0)));
+            CGFloat sw = fmin(_cachedStatusW, 136.0);
+            CGFloat sh = ceil(_cachedStatusH);
+            _statusField.hidden = NO;
+            _statusField.frame = NSMakeRect(curX, round((pillH - _cachedStatusH) * 0.5), sw, sh);
+            curX += sw;
+        } else {
+            _dotLayer.hidden = YES;
+            _statusField.hidden = YES;
+        }
+
+        if (hasBadge && hasTele) {
+            curX += 5.0;
+            _dividerLayer.hidden = NO;
+            _dividerLayer.frame = CGRectMake(round(curX), round((pillH - 10.0) * 0.5), 1.0, 10.0);
+            curX = round(curX) + 1.0 + 5.0;
+        } else {
+            _dividerLayer.hidden = YES;
+        }
+
+        if (hasTele) {
+            CGFloat tw = fmin(_cachedTeleW, 152.0);
+            CGFloat th = ceil(_cachedTeleH);
+            _telemetryField.alignment = NSTextAlignmentLeft;
+            _telemetryField.hidden = NO;
+            _telemetryField.frame = NSMakeRect(curX, round((pillH - _cachedTeleH) * 0.5), tw, th);
+            curX += tw;
+        } else {
+            _telemetryField.hidden = YES;
+        }
+        pw = fmin(284.0, fmax(54.0, ceil(curX + padX - 2.0)));
+    }
     CGFloat px = fmin(fmax(8.0, round(hx - pw * 0.5)), fmax(8.0, csz.width - pw - 8.0));
     CGFloat py = fmax(6.0, round(curBottom - pillH));
     self.frame = NSMakeRect(px, py, pw, pillH);
@@ -1058,9 +1072,11 @@ static MeowAppControllerObjC *gMeowHost = nil;
         [_sceneHost.layer addSublayer:_subLayerGroup];
 
         _mainShadowLayer = [self buildShadowLayer];
+        _mainShadowLayer.zPosition = -10.0;
         [_sceneHost.layer addSublayer:_mainShadowLayer];
 
         _mainSpriteLayer = [self buildSpriteLayer];
+        _mainSpriteLayer.zPosition = 0.0;
         [_sceneHost.layer addSublayer:_mainSpriteLayer];
 
         _particleLayerGroup = [CALayer layer];
@@ -1125,8 +1141,11 @@ static MeowAppControllerObjC *gMeowHost = nil;
 - (void)ensureSubagentPool:(int)count {
     MeowGlassPalette pal = _activePalette;
     while ((int)_subSpriteLayers.count < count) {
+        int idx = (int)_subSpriteLayers.count;
         CALayer *sh = [self buildShadowLayer];
         CALayer *sp = [self buildSpriteLayer];
+        sh.zPosition = -10.0 + (CGFloat)idx * 0.1;
+        sp.zPosition = 0.0 + (CGFloat)idx * 0.1;
         [_subLayerGroup addSublayer:sh];
         [_subLayerGroup addSublayer:sp];
         [_subShadowLayers addObject:sh];

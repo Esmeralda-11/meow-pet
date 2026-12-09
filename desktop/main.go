@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+const idleTelemetryExpireAfter = 8 * time.Second
+
 type approvalSlot struct {
 	req ApprovalRequest
 	ch  chan approvalOutcome
@@ -38,6 +40,7 @@ type AppController struct {
 	telemetry           TelemetryInfo
 	sessionStartAt      time.Time
 	sessionCompletedAt  time.Time
+	idleEnteredAt       time.Time
 	testTelemetryActive bool
 	subagents           []SubagentItem
 	nextHydrationAt     time.Time
@@ -59,28 +62,37 @@ func NewAppController(port int, headless bool) *AppController {
 		for _, p := range packs {
 			if p.ID == st.PackID {
 				for _, v := range p.Variants {
-					if v.ID == st.VariantID { found = true; break }
+					if v.ID == st.VariantID {
+						found = true
+						break
+					}
 				}
 			}
 		}
 		if !found {
 			st.PackID, st.VariantID = packs[0].ID, packs[0].DefaultVariant
-			if st.VariantID == "" && len(packs[0].Variants) > 0 { st.VariantID = packs[0].Variants[0].ID }
+			if st.VariantID == "" && len(packs[0].Variants) > 0 {
+				st.VariantID = packs[0].Variants[0].ID
+			}
 		}
 	}
 	if !headless && st.PetHidden {
 		st.PetHidden = false
 		_ = store.SaveSettings(st)
 	}
+	now := time.Now()
 	ctrl := &AppController{
-		store: store, port: port, headless: headless, startTime: time.Now(),
+		store: store, port: port, headless: headless, startTime: now,
 		settings: st, status: "IDLE", badge: "待命", clientSource: "standalone",
-		approvals: make(map[string]*approvalSlot),
-		atlasCache: make(map[string]*SpriteAtlas), quitCh: make(chan struct{}),
+		idleEnteredAt: now,
+		approvals:     make(map[string]*approvalSlot),
+		atlasCache:    make(map[string]*SpriteAtlas), quitCh: make(chan struct{}),
 	}
-	ctrl.resetHydrationTimerLocked(time.Now())
+	ctrl.resetHydrationTimerLocked(now)
 	ctrl.bridge = NewBridgeServer(port, ctrl)
-	if !headless { ctrl.overlay = NewOverlayHost(ctrl) }
+	if !headless {
+		ctrl.overlay = NewOverlayHost(ctrl)
+	}
 	go ctrl.runCareReminderLoop()
 	return ctrl
 }
@@ -97,8 +109,20 @@ func (c *AppController) refreshLiveTelemetryLocked(now time.Time) TelemetryInfo 
 	if c.testTelemetryActive {
 		return c.telemetry
 	}
+	if c.status == "IDLE" {
+		ref := c.sessionCompletedAt
+		if ref.IsZero() {
+			ref = c.idleEnteredAt
+		}
+		if !ref.IsZero() && now.Sub(ref) > idleTelemetryExpireAfter {
+			c.sessionStartAt = time.Time{}
+			c.sessionCompletedAt = time.Time{}
+			c.telemetry = TelemetryInfo{}
+		}
+		return c.telemetry
+	}
 	if !c.sessionCompletedAt.IsZero() {
-		if !isActiveWork(c.status) && now.Sub(c.sessionCompletedAt) >= 12*time.Second {
+		if !isActiveWork(c.status) && now.Sub(c.sessionCompletedAt) > idleTelemetryExpireAfter {
 			c.sessionStartAt = time.Time{}
 			c.sessionCompletedAt = time.Time{}
 			c.telemetry = TelemetryInfo{}
@@ -114,13 +138,22 @@ func (c *AppController) refreshLiveTelemetryLocked(now time.Time) TelemetryInfo 
 	return c.telemetry
 }
 
+func (c *AppController) CapsuleTelemetryText() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tel := c.refreshLiveTelemetryLocked(time.Now())
+	return FormatCapsuleTelemetryForStatus(tel, c.status, c.settings.ShowTelemetryBar)
+}
+
 func (c *AppController) runCareReminderLoop() {
 	tk := time.NewTicker(30 * time.Second)
 	defer tk.Stop()
 	for {
 		select {
-		case <-c.quitCh: return
-		case now := <-tk.C: c.CheckCareReminders(now)
+		case <-c.quitCh:
+			return
+		case now := <-tk.C:
+			c.CheckCareReminders(now)
 		}
 	}
 }
@@ -136,11 +169,15 @@ func (c *AppController) CheckCareReminders(now time.Time) string {
 			c.lastBedtimeDate, msg = today, "夜深啦喵～早点保存进度去休息吧，明天我再陪你继续！"
 		}
 	}
-	if msg != "" { c.speechText = msg }
+	if msg != "" {
+		c.speechText = msg
+	}
 	c.mu.Unlock()
 	if msg != "" {
 		c.syncOverlay()
-		if c.bridge != nil { c.bridge.BroadcastSSE("state", c.StateSnapshot()) }
+		if c.bridge != nil {
+			c.bridge.BroadcastSSE("state", c.StateSnapshot())
+		}
 	}
 	return msg
 }
@@ -166,14 +203,23 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 	tel := c.refreshLiveTelemetryLocked(time.Now())
 	var active *PetPack
 	for i := range packs {
-		if packs[i].ID == c.settings.PackID { cp := packs[i]; active = &cp; break }
+		if packs[i].ID == c.settings.PackID {
+			cp := packs[i]
+			active = &cp
+			break
+		}
 	}
-	if active == nil && len(packs) > 0 { cp := packs[0]; active = &cp }
+	if active == nil && len(packs) > 0 {
+		cp := packs[0]
+		active = &cp
+	}
 	subs := make([]SubagentItem, len(c.subagents))
 	copy(subs, c.subagents)
 	pend := make([]ApprovalRequest, 0, len(c.approvalOrd))
 	for _, id := range c.approvalOrd {
-		if slot, ok := c.approvals[id]; ok { pend = append(pend, slot.req) }
+		if slot, ok := c.approvals[id]; ok {
+			pend = append(pend, slot.req)
+		}
 	}
 	return AppStateSnapshot{
 		OK: true, Settings: c.settings, Packs: packs, ActivePack: active,
@@ -224,9 +270,13 @@ func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings,
 	prevHyd, next := c.settings.HydrationMinutes, c.settings
 	patch.Apply(&next)
 	c.settings = next
-	if next.HydrationMinutes != prevHyd { c.resetHydrationTimerLocked(time.Now()) }
+	if next.HydrationMinutes != prevHyd {
+		c.resetHydrationTimerLocked(time.Now())
+	}
 	c.mu.Unlock()
-	if err := c.store.SaveSettings(next); err != nil { return next, err }
+	if err := c.store.SaveSettings(next); err != nil {
+		return next, err
+	}
 	c.syncOverlay()
 	return next, nil
 }
@@ -238,13 +288,26 @@ func (c *AppController) HandleEvent(ev PetEvent) {
 func (c *AppController) ReceiveEvent(ev PetEvent) {
 	now := time.Now()
 	c.mu.Lock()
-	if s := strings.TrimSpace(ev.Source); s != "" { c.clientSource = s }
+	prevStatus := c.status
+	if s := strings.TrimSpace(ev.Source); s != "" {
+		c.clientSource = s
+	}
 	if s := strings.TrimSpace(ev.Status); s != "" {
 		c.status = normalizeStatus(s)
-		if b := strings.TrimSpace(ev.Badge); b != "" { c.badge = b } else { c.badge = defaultBadgeForStatus(c.status) }
-	} else if b := strings.TrimSpace(ev.Badge); b != "" { c.badge = b }
-	if ev.ThinkingText != "" { c.thinkingText = strings.TrimSpace(ev.ThinkingText) }
-	if s := strings.TrimSpace(ev.Text); s != "" { c.speechText = s }
+		if b := strings.TrimSpace(ev.Badge); b != "" {
+			c.badge = b
+		} else {
+			c.badge = defaultBadgeForStatus(c.status)
+		}
+	} else if b := strings.TrimSpace(ev.Badge); b != "" {
+		c.badge = b
+	}
+	if ev.ThinkingText != "" {
+		c.thinkingText = strings.TrimSpace(ev.ThinkingText)
+	}
+	if s := strings.TrimSpace(ev.Text); s != "" {
+		c.speechText = s
+	}
 
 	evLow := strings.ToLower(strings.TrimSpace(ev.Event))
 	isSubOnly := evLow == "subagentstart" || evLow == "subagentupdate" || evLow == "subagentstop" || evLow == "subagentend"
@@ -254,6 +317,7 @@ func (c *AppController) ReceiveEvent(ev PetEvent) {
 		(strings.TrimSpace(ev.Status) != "" && c.status == "IDLE" && !enteringWork))
 
 	if enteringWork {
+		c.idleEnteredAt = time.Time{}
 		if c.testTelemetryActive {
 			c.telemetry = TelemetryInfo{}
 			c.testTelemetryActive = false
@@ -261,8 +325,7 @@ func (c *AppController) ReceiveEvent(ev PetEvent) {
 		if !c.sessionCompletedAt.IsZero() {
 			c.sessionStartAt = now
 			c.sessionCompletedAt = time.Time{}
-			c.telemetry.ToolCalls = 0
-			c.telemetry.SessionDurationSec = 0
+			c.telemetry = TelemetryInfo{}
 		} else if c.sessionStartAt.IsZero() {
 			c.sessionStartAt = now
 		}
@@ -277,32 +340,56 @@ func (c *AppController) ReceiveEvent(ev PetEvent) {
 	} else if enteringStop {
 		if !c.sessionStartAt.IsZero() {
 			c.telemetry.SessionDurationSec = maxInt(1, int(now.Sub(c.sessionStartAt).Seconds()))
-			c.sessionCompletedAt = now
 		}
+		c.sessionCompletedAt = now
+		if c.status == "IDLE" {
+			c.idleEnteredAt = now
+		}
+	}
+
+	if c.status == "IDLE" {
+		if prevStatus != "IDLE" || c.idleEnteredAt.IsZero() {
+			c.idleEnteredAt = now
+		}
+	} else {
+		c.idleEnteredAt = time.Time{}
 	}
 
 	if ev.Telemetry != nil {
 		c.testTelemetryActive = false
 		ev.Telemetry.Apply(&c.telemetry)
+		if c.status == "IDLE" {
+			c.sessionCompletedAt = now
+			c.idleEnteredAt = now
+		}
 	}
 	if ev.Subagent != nil && strings.TrimSpace(ev.Subagent.ID) != "" {
 		item := *ev.Subagent
 		item.Status = normalizeStatus(item.Status)
 		nowUnix := float64(now.Unix())
-		if item.UpdatedAt == 0 { item.UpdatedAt = nowUnix }
+		if item.UpdatedAt == 0 {
+			item.UpdatedAt = nowUnix
+		}
 		if evLow == "subagentstop" || evLow == "subagentend" || item.Status == "DONE" || item.Status == "STOPPED" {
 			kept := make([]SubagentItem, 0, len(c.subagents))
 			for _, s := range c.subagents {
-				if s.ID != item.ID { kept = append(kept, s) }
+				if s.ID != item.ID {
+					kept = append(kept, s)
+				}
 			}
 			c.subagents = kept
 		} else {
 			replaced := false
 			for i := range c.subagents {
-				if c.subagents[i].ID == item.ID { c.subagents[i], replaced = item, true; break }
+				if c.subagents[i].ID == item.ID {
+					c.subagents[i], replaced = item, true
+					break
+				}
 			}
 			if !replaced {
-				if item.StartedAt == 0 { item.StartedAt = nowUnix }
+				if item.StartedAt == 0 {
+					item.StartedAt = nowUnix
+				}
 				c.subagents = append(c.subagents, item)
 			}
 		}
@@ -313,13 +400,24 @@ func (c *AppController) ReceiveEvent(ev PetEvent) {
 
 func (c *AppController) RequestApproval(in ApprovalRequestInput) (string, bool) {
 	c.mu.Lock()
-	if !c.settings.SafetyGateEnabled { c.mu.Unlock(); return "allow", true }
+	if !c.settings.SafetyGateEnabled {
+		c.mu.Unlock()
+		return "allow", true
+	}
 	id := strings.TrimSpace(in.ID)
-	if id == "" { id = fmt.Sprintf("apr-%d-%03d", time.Now().UnixMilli(), rand.Intn(900)+100) }
+	if id == "" {
+		id = fmt.Sprintf("apr-%d-%03d", time.Now().UnixMilli(), rand.Intn(900)+100)
+	}
 	timeoutSec := 30.0
-	if in.TimeoutMs > 0 { timeoutSec = clampFloat(in.TimeoutMs/1000.0, 0.5, 120.0) } else if in.TimeoutSec > 0 { timeoutSec = clampFloat(in.TimeoutSec, 0.5, 120.0) }
+	if in.TimeoutMs > 0 {
+		timeoutSec = clampFloat(in.TimeoutMs/1000.0, 0.5, 120.0)
+	} else if in.TimeoutSec > 0 {
+		timeoutSec = clampFloat(in.TimeoutSec, 0.5, 120.0)
+	}
 	src := strings.TrimSpace(in.Source)
-	if src == "" { src = c.clientSource }
+	if src == "" {
+		src = c.clientSource
+	}
 	req := ApprovalRequest{
 		ID: id, Command: in.Command, Title: in.Title, Summary: in.Summary, ToolName: in.ToolName,
 		Source: src, RiskReason: in.RiskReason, CreatedAt: float64(time.Now().Unix()), TimeoutSec: timeoutSec,
@@ -327,10 +425,13 @@ func (c *AppController) RequestApproval(in ApprovalRequestInput) (string, bool) 
 	slot := &approvalSlot{req: req, ch: make(chan approvalOutcome, 1)}
 	c.approvals[id], c.approvalOrd = slot, append(c.approvalOrd, id)
 	c.status, c.badge = "WAITING_USER", "待确认"
+	c.idleEnteredAt = time.Time{}
 	c.mu.Unlock()
 
 	c.syncOverlay()
-	if !c.headless && c.overlay != nil { c.overlay.PresentApprovalDialog(req) }
+	if !c.headless && c.overlay != nil {
+		c.overlay.PresentApprovalDialog(req)
+	}
 
 	timer := time.NewTimer(time.Duration(timeoutSec * float64(time.Second)))
 	defer timer.Stop()
@@ -345,7 +446,10 @@ func (c *AppController) RequestApproval(in ApprovalRequestInput) (string, bool) 
 		out = approvalOutcome{decision: "deny", auto: true}
 	}
 	c.mu.Lock()
-	if len(c.approvals) == 0 && c.status == "WAITING_USER" { c.status, c.badge = "IDLE", "待命" }
+	if len(c.approvals) == 0 && c.status == "WAITING_USER" {
+		c.status, c.badge = "IDLE", "待命"
+		c.idleEnteredAt = time.Now()
+	}
 	c.mu.Unlock()
 	c.syncOverlay()
 	return out.decision, out.auto
@@ -353,9 +457,13 @@ func (c *AppController) RequestApproval(in ApprovalRequestInput) (string, bool) 
 
 func (c *AppController) RespondApproval(id, decision string) bool {
 	norm := "deny"
-	if low := strings.ToLower(strings.TrimSpace(decision)); low == "allow" || low == "approved" { norm = "allow" }
+	if low := strings.ToLower(strings.TrimSpace(decision)); low == "allow" || low == "approved" {
+		norm = "allow"
+	}
 	slot := c.removeApprovalSlot(id)
-	if slot == nil { return false }
+	if slot == nil {
+		return false
+	}
 	select {
 	case slot.ch <- approvalOutcome{decision: norm, auto: false}:
 	default:
@@ -367,11 +475,15 @@ func (c *AppController) removeApprovalSlot(id string) *approvalSlot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	slot, ok := c.approvals[id]
-	if !ok { return nil }
+	if !ok {
+		return nil
+	}
 	delete(c.approvals, id)
 	nextOrd := c.approvalOrd[:0]
 	for _, x := range c.approvalOrd {
-		if x != id { nextOrd = append(nextOrd, x) }
+		if x != id {
+			nextOrd = append(nextOrd, x)
+		}
 	}
 	c.approvalOrd = nextOrd
 	return slot
@@ -389,6 +501,7 @@ func (c *AppController) SpawnTestSubagents() []SubagentItem {
 	c.subagents, c.speechText = sample, "已生成 3 只测试子代理猫！"
 	if c.status == "IDLE" {
 		c.status, c.badge = "WORKING", "执行任务"
+		c.idleEnteredAt = time.Time{}
 	}
 	c.telemetry = TelemetryInfo{
 		ContextUsed:        54000,
@@ -416,6 +529,7 @@ func (c *AppController) ClearSubagents() []SubagentItem {
 		}
 		if c.sessionStartAt.IsZero() && c.status == "WORKING" && c.badge == "执行任务" {
 			c.status, c.badge = "IDLE", "待命"
+			c.idleEnteredAt = time.Now()
 		}
 	}
 	c.mu.Unlock()
@@ -423,8 +537,12 @@ func (c *AppController) ClearSubagents() []SubagentItem {
 	return []SubagentItem{}
 }
 
-func (c *AppController) ResetCornerPosition() { if c.overlay != nil { c.overlay.RequestResetPosition() } }
-func (c *AppController) OpenPacksDirectory()  { openSystemTarget(c.store.PacksDir) }
+func (c *AppController) ResetCornerPosition() {
+	if c.overlay != nil {
+		c.overlay.RequestResetPosition()
+	}
+}
+func (c *AppController) OpenPacksDirectory() { openSystemTarget(c.store.PacksDir) }
 
 func (c *AppController) NotifyPackMoved(m MoveResult) {
 	c.mu.Lock()
@@ -435,7 +553,9 @@ func (c *AppController) NotifyPackMoved(m MoveResult) {
 	}
 	st := c.settings
 	c.mu.Unlock()
-	if changed { _ = c.store.SaveSettings(st) }
+	if changed {
+		_ = c.store.SaveSettings(st)
+	}
 	c.syncOverlay()
 }
 
@@ -449,7 +569,10 @@ func (c *AppController) NotifyPackMutated(deletedPackID, deletedVariantID string
 		for _, p := range packs {
 			if p.ID == c.settings.PackID {
 				for _, v := range p.Variants {
-					if v.ID == c.settings.VariantID { found = true; break }
+					if v.ID == c.settings.VariantID {
+						found = true
+						break
+					}
 				}
 			}
 		}
@@ -461,19 +584,26 @@ func (c *AppController) NotifyPackMutated(deletedPackID, deletedVariantID string
 	}
 	st := c.settings
 	c.mu.Unlock()
-	if needFallback { _ = c.store.SaveSettings(st) }
+	if needFallback {
+		_ = c.store.SaveSettings(st)
+	}
 	c.syncOverlay()
 }
 
 func (c *AppController) LoadAtlas(packID, variantID string) *SpriteAtlas {
 	key := packID + "/" + variantID
 	c.mu.Lock()
-	if cached, ok := c.atlasCache[key]; ok { c.mu.Unlock(); return cached }
+	if cached, ok := c.atlasCache[key]; ok {
+		c.mu.Unlock()
+		return cached
+	}
 	c.mu.Unlock()
 	_, v, raw := c.store.ResolveVariant(packID, variantID)
 	atlas := NewSpriteAtlas(v, raw)
 	c.mu.Lock()
-	if len(c.atlasCache) > 12 { c.atlasCache = make(map[string]*SpriteAtlas) }
+	if len(c.atlasCache) > 12 {
+		c.atlasCache = make(map[string]*SpriteAtlas)
+	}
 	c.atlasCache[key] = atlas
 	c.mu.Unlock()
 	return atlas
@@ -481,31 +611,48 @@ func (c *AppController) LoadAtlas(packID, variantID string) *SpriteAtlas {
 
 func (c *AppController) PickSubagentAtlas(index int) *SpriteAtlas {
 	packs := c.store.Packs()
-	c.mu.Lock(); curP, curV := c.settings.PackID, c.settings.VariantID; c.mu.Unlock()
+	c.mu.Lock()
+	curP, curV := c.settings.PackID, c.settings.VariantID
+	c.mu.Unlock()
 	type pv struct{ p, v string }
 	var others []pv
 	for _, p := range packs {
 		for _, v := range p.Variants {
-			if p.ID != curP || v.ID != curV { others = append(others, pv{p.ID, v.ID}) }
+			if p.ID != curP || v.ID != curV {
+				others = append(others, pv{p.ID, v.ID})
+			}
 		}
 	}
-	if len(others) > 0 { pick := others[index%len(others)]; return c.LoadAtlas(pick.p, pick.v) }
+	if len(others) > 0 {
+		pick := others[index%len(others)]
+		return c.LoadAtlas(pick.p, pick.v)
+	}
 	return c.LoadAtlas(curP, curV)
 }
 
-func (c *AppController) syncOverlay() { if c.overlay != nil { c.overlay.RequestSync() } }
+func (c *AppController) syncOverlay() {
+	if c.overlay != nil {
+		c.overlay.RequestSync()
+	}
+}
 
 func (c *AppController) QuitApplication() {
 	c.once.Do(func() {
 		close(c.quitCh)
-		if c.bridge != nil { c.bridge.Stop() }
-		if c.overlay != nil { c.overlay.Stop() }
+		if c.bridge != nil {
+			c.bridge.Stop()
+		}
+		if c.overlay != nil {
+			c.overlay.Stop()
+		}
 	})
 }
 
 func resolveListenPort() int {
 	if raw := strings.TrimSpace(os.Getenv("MEOW_PET_PORT")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 1024 && n < 65536 { return n }
+		if n, err := strconv.Atoi(raw); err == nil && n > 1024 && n < 65536 {
+			return n
+		}
 	}
 	return DefaultPort
 }
@@ -532,17 +679,24 @@ func main() {
 		}
 	}
 	headless := strings.TrimSpace(os.Getenv("MEOW_HEADLESS")) == "1"
-	if !headless && WakeExistingInstanceIfRunning(port) { return }
+	if !headless && WakeExistingInstanceIfRunning(port) {
+		return
+	}
 	ctrl := NewAppController(port, headless)
 	if err := ctrl.bridge.Start(); err != nil {
-		if !headless && WakeExistingInstanceIfRunning(port) { return }
+		if !headless && WakeExistingInstanceIfRunning(port) {
+			return
+		}
 		fmt.Fprintf(os.Stderr, "MeowPet 启动本地服务失败 (127.0.0.1:%d): %v\n", port, err)
 		os.Exit(1)
 	}
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() { <-sigCh; ctrl.QuitApplication() }()
-	if headless { <-ctrl.quitCh; return }
+	if headless {
+		<-ctrl.quitCh
+		return
+	}
 	if err := ctrl.overlay.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "MeowPet 桌面悬浮窗运行失败: %v\n", err)
 		os.Exit(1)

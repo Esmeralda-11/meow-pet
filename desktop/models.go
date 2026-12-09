@@ -355,6 +355,10 @@ func (p TelemetryPatch) Apply(t *TelemetryInfo) {
 }
 
 func FormatCapsuleTelemetry(t TelemetryInfo, show bool) string {
+	return FormatCapsuleTelemetryForStatus(t, "WORKING", show)
+}
+
+func FormatCapsuleTelemetryForStatus(t TelemetryInfo, status string, show bool) string {
 	if !show {
 		return ""
 	}
@@ -383,11 +387,16 @@ func FormatCapsuleTelemetry(t TelemetryInfo, show bool) string {
 		}
 		return fmt.Sprintf("%d tok", tokTotal)
 	}
-	if t.SessionDurationSec > 0 || t.ToolCalls > 0 {
+	normStatus := normalizeStatus(status)
+	active := isActiveWork(normStatus)
+	if !active && t.ToolCalls <= 0 {
+		return ""
+	}
+	if (active && t.SessionDurationSec >= 2) || t.ToolCalls > 0 {
 		var dur string
 		if t.SessionDurationSec >= 60 {
 			dur = fmt.Sprintf("%dm%02ds", t.SessionDurationSec/60, t.SessionDurationSec%60)
-		} else if t.SessionDurationSec > 0 {
+		} else if t.SessionDurationSec >= 2 || (active && t.SessionDurationSec > 0 && t.ToolCalls > 0) {
 			dur = fmt.Sprintf("%ds", t.SessionDurationSec)
 		}
 		if dur != "" && t.ToolCalls > 0 {

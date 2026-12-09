@@ -1,4 +1,4 @@
-// MeowPet 2.0 猫咪工坊主程序：陈列馆分组管理、核心 3 批 + 可选鲜活进阶包、一键统一大小、洋葱皮精修与活体试播
+// MeowPet 2.0 猫咪工坊主程序：陈列馆分组管理、核心 3 批 + 极简扩展动作切换栏、去尾爪底接触阴影压合、洋葱皮精修与活体试播
 
 import {
   STYLE_PRESETS, BATCH_META, POSE_SLOTS, POSE_INDEX_BY_KEY, LEGACY_12_POSE_ORDER, LEGACY_POSE_FALLBACKS,
@@ -14,15 +14,15 @@ const KBD_PASTE = IS_WIN ? 'Ctrl+V' : '⌘V';
 const PALETTES = ['sage', 'clay', 'slate', 'pebble'];
 const LEGACY_PALETTES = { forest: 'sage', amber: 'clay', ocean: 'slate', graphite: 'pebble' };
 const CORE_BATCHES = BATCH_META.filter((b) => b.isCore);
-const ADV_BATCHES = BATCH_META.filter((b) => !b.isCore);
+const EXT_BATCHES = BATCH_META.filter((b) => !b.isCore);
 const makeEmptyCell = () => ({ baseUrl: '', dataUrl: '', img: null, bounds: null, dx: 0, dy: 0, scale: 1, flipX: false });
 
-const state = {
+export const state = {
   packs: [], settings: {}, pendingApprovals: [], syncSeq: 0, menuEl: null,
   agentsLoaded: false, agentsLoading: false,
   createMode: 'batches', editingCat: null, styleId: 'dahei', colorTouched: false,
   refPhotoUrl: '', refPhotoImg: null, demoThumbImg: null,
-  activeBatch: 0, activeAdvBatch: 3,
+  activeBatch: 0, activeExtBatch: 3,
   batchPromptEdited: Array(BATCH_META.length).fill(false),
   batchPromptDrafts: Array(BATCH_META.length).fill(''),
   singlePromptEdited: false,
@@ -57,6 +57,7 @@ function showToast(text) {
   el.textContent = text; el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  toastTimer?.unref?.();
 }
 
 function setStatus(id, text, kind = '') {
@@ -70,6 +71,7 @@ function flashButtonLabel(el, tempText, restoreText, ms = 2000) {
   el.textContent = tempText;
   clearTimeout(el._flashTimer);
   el._flashTimer = setTimeout(() => { el.textContent = restoreText; }, ms);
+  el._flashTimer?.unref?.();
 }
 
 function openDialog({ title, message = '', defaultValue = null, okText = '确认', danger = false }) {
@@ -290,15 +292,15 @@ function renderGallery() {
   }
 }
 
-// ── 2. 制作猫咪工作台（核心 3 批 + 可选鲜活进阶包） ─────────────────────────
+// ── 2. 制作猫咪工作台（核心 3 批 + 极简无框扩展动作切换栏） ─────────────────────
 
 const getCellByKey = (key) => { const idx = POSE_INDEX_BY_KEY[key]; return idx !== undefined ? state.cells[idx] : null; };
 const getBatchSlots = (bIdx) => POSE_SLOTS.filter((s) => s.batch === bIdx);
 const countBatchFilled = (bIdx) => getBatchSlots(bIdx).reduce((n, s) => n + (state.cells[s.index]?.img ? 1 : 0), 0);
 const countCoreFilled = () => POSE_SLOTS.reduce((n, s) => n + (s.isCore && state.cells[s.index]?.img ? 1 : 0), 0);
-const countAdvFilled = () => POSE_SLOTS.reduce((n, s) => n + (!s.isCore && state.cells[s.index]?.img ? 1 : 0), 0);
+const countExtFilled = () => POSE_SLOTS.reduce((n, s) => n + (!s.isCore && state.cells[s.index]?.img ? 1 : 0), 0);
 const countTotalFilled = () => state.cells.reduce((n, c) => n + (c.img ? 1 : 0), 0);
-const hasLockedCatRef = () => countCoreFilled() > 0 || countAdvFilled() > 0;
+const hasLockedCatRef = () => countCoreFilled() > 0 || countExtFilled() > 0;
 
 function extractKeyedPoseMap(res = {}) {
   const map = {};
@@ -351,11 +353,9 @@ function setActiveBatch(bIdx, { focusFirstCell = false } = {}) {
   const clamped = Math.max(0, Math.min(BATCH_META.length - 1, Number(bIdx) || 0));
   state.activeBatch = clamped;
   state.singleCellPasteArmedUntil = 0;
-  if (clamped >= 3) {
-    state.activeAdvBatch = clamped;
-    $('fold-adv-packs').open = true;
-    $('fold-adv-grid').open = true;
-    buildAdvPoseGridDom();
+  if (clamped >= 3 && state.activeExtBatch !== clamped) {
+    state.activeExtBatch = clamped;
+    buildExtPoseGridDom();
   }
   $('batch-messy-card').hidden = true;
   $('batch-status-msg').hidden = true;
@@ -372,7 +372,7 @@ async function openCatInRefiner(pack, variant) {
   $('inp-cat-name').value = variant.name || '';
   if (variant.color && /^#[0-9a-fA-F]{6}$/.test(variant.color)) { $('inp-cat-color').value = variant.color; state.colorTouched = true; }
   $('editing-banner').hidden = false; $('editing-label').textContent = `正在精修：${variant.name}`;
-  setStatus('batch-status-msg', '正在载入该猫咪已就位的核心与进阶动作…');
+  setStatus('batch-status-msg', '正在载入该猫咪已就位的核心与扩展动作…');
   try {
     const res = await api(`/api/workshop/cat-poses?packId=${encodeURIComponent(pack.id)}&variantId=${encodeURIComponent(variant.id)}`);
     const keyMap = extractKeyedPoseMap(res);
@@ -380,16 +380,14 @@ async function openCatInRefiner(pack, variant) {
     await Promise.all(POSE_SLOTS.map((slot) => setCellDataUrl(slot.index, keyMap[slot.key] || '', { resetTransform: true })));
     const nextCore = [0, 1, 2].find((b) => countBatchFilled(b) < 4) ?? 0;
     state.activeBatch = nextCore;
-    const firstAdv = [3, 4, 5, 6].find((b) => countBatchFilled(b) > 0);
-    state.activeAdvBatch = firstAdv ?? 3;
-    $('fold-adv-packs').open = false;
-    $('fold-adv-grid').open = Boolean(firstAdv !== undefined);
-    buildAdvPoseGridDom();
+    const firstExt = [3, 4, 5, 6].find((b) => countBatchFilled(b) > 0);
+    state.activeExtBatch = firstExt ?? 3;
+    buildExtPoseGridDom();
     const firstFilled = state.cells.findIndex((c) => Boolean(c.img));
     selectPoseCell(firstFilled >= 0 ? firstFilled : 0, false);
     state.previewMode = 'idle'; syncAllPrompts(true); renderStudioState(); triggerStageBounce();
-    const [coreN, advN] = [countCoreFilled(), countAdvFilled()];
-    setStatus('batch-status-msg', `已载入「${variant.name}」（核心 ${coreN}/12${advN ? ` · 进阶 ${advN} 格` : ''}），可随时补画核心批或下方进阶包`, 'ok');
+    const [coreN, extN] = [countCoreFilled(), countExtFilled()];
+    setStatus('batch-status-msg', `已载入「${variant.name}」（核心 ${coreN}/12${extN ? ` · 扩展 ${extN} 格` : ''}），可随时补画核心批次或扩展动作`, 'ok');
   } catch (err) { setStatus('batch-status-msg', err.message, 'err'); }
 }
 
@@ -398,13 +396,12 @@ function resetStudioToNewCat() {
   $('inp-cat-name').value = ''; $('inp-cat-traits').value = ''; $('inp-cat-color').value = '#5A6B5C';
   state.colorTouched = false;
   state.cells = Array.from({ length: POSE_SLOTS.length }, makeEmptyCell);
-  state.selectedCell = -1; state.activeBatch = 0; state.activeAdvBatch = 3;
+  state.selectedCell = -1; state.activeBatch = 0; state.activeExtBatch = 3;
   state.showOnionRef = false; state.pinSelectedOnStage = false;
   state.batchPromptEdited = Array(BATCH_META.length).fill(false);
   state.singlePromptEdited = false;
-  $('fold-adv-packs').open = false; $('fold-adv-grid').open = false;
   $('cell-refiner').hidden = true; $('batch-status-msg').hidden = true; $('batch-messy-card').hidden = true;
-  buildCorePoseGridDom(); buildAdvPoseGridDom(); syncAllPrompts(true); renderStudioState();
+  buildCorePoseGridDom(); buildExtPoseGridDom(); syncAllPrompts(true); renderStudioState();
 }
 
 function setCreateMode(mode) {
@@ -461,29 +458,36 @@ function renderBatchTabsAndRelay() {
     ));
   }
 
-  const advWrap = $('adv-pack-tabs'), rightPills = $('adv-right-pills');
-  advWrap.innerHTML = ''; rightPills.innerHTML = '';
-  for (const meta of ADV_BATCHES) {
-    const filled = countBatchFilled(meta.index), [done, activeLeft, activeRight] = [filled === 4, meta.index === state.activeBatch, meta.index === state.activeAdvBatch];
-    advWrap.appendChild(h('button', { type: 'button', className: `adv-pack-btn${activeLeft ? ' is-active' : ''}`, role: 'tab', 'aria-selected': String(activeLeft), onclick: () => setActiveBatch(meta.index) },
-      h('div', { className: 'batch-tab-top' }, h('span', { className: 'batch-tab-num' }, meta.shortTitle), h('span', { className: `batch-tab-count${done ? ' is-done' : ''}` }, done && h('span', { className: 'batch-done-dot' }), `${filled}/4`)),
-      h('span', { className: 'batch-tab-sub' }, meta.subtitle)
+  const extWrap = $('ext-batch-pills'), rightPills = $('ext-right-pills');
+  extWrap.innerHTML = ''; rightPills.innerHTML = '';
+  for (const meta of EXT_BATCHES) {
+    const filled = countBatchFilled(meta.index), [done, activeLeft, activeRight] = [filled === 4, meta.index === state.activeBatch, meta.index === state.activeExtBatch];
+    extWrap.appendChild(h('button', {
+      type: 'button',
+      className: `ext-pill${activeLeft ? ' is-active' : ''}${filled > 0 ? ' has-frames' : ''}`,
+      role: 'tab',
+      'aria-selected': String(activeLeft),
+      title: `${meta.shortTitle}（${meta.subtitle}）`,
+      onclick: () => setActiveBatch(meta.index),
+    },
+      h('span', {}, meta.shortPill || meta.shortTitle),
+      filled > 0 && h('span', { className: `ext-pill-meta${done ? ' is-done' : ''}` }, done && h('span', { className: 'batch-done-dot' }), `${filled}/4`)
     ));
     rightPills.appendChild(h('button', {
       type: 'button',
-      className: `adv-mini-pill${activeRight ? ' is-active' : ''}${filled > 0 ? ' has-frames' : ''}`,
+      className: `ext-mini-pill${activeRight ? ' is-active' : ''}${filled > 0 ? ' has-frames' : ''}`,
       role: 'tab', 'aria-selected': String(activeRight),
+      title: `查看「${meta.shortTitle}」四格槽位`,
       onclick: () => {
-        state.activeAdvBatch = meta.index;
-        buildAdvPoseGridDom();
+        state.activeExtBatch = meta.index;
+        buildExtPoseGridDom();
         setActiveBatch(meta.index);
       },
-    }, `${meta.shortPill} ${filled}/4`));
+    },
+      h('span', {}, meta.shortPill || meta.shortTitle),
+      filled > 0 && h('span', { className: `ext-pill-meta${done ? ' is-done' : ''}` }, done && h('span', { className: 'batch-done-dot' }), `${filled}/4`)
+    ));
   }
-
-  const advTotal = countAdvFilled();
-  $('adv-summary-meta').textContent = advTotal > 0 ? `已选配 ${advTotal}/16 格 · 随时可加` : '玩毛线 · 鼠标转头 · 不对称左走';
-  $('adv-grid-count').textContent = `已就位 ${advTotal}/16`;
 
   const [curMeta, locked] = [BATCH_META[state.activeBatch], hasLockedCatRef()];
   $('batch-guide-text').textContent = state.activeBatch === 0
@@ -539,7 +543,7 @@ function renderMotionPills() {
 }
 
 function createPoseCellButton(slot) {
-  const cellEl = h('button', { type: 'button', id: `pose-cell-${slot.index}`, className: 'pose-cell', onclick: () => selectPoseCell(slot.index, true) },
+  const cellEl = h('button', { type: 'button', id: `pose-cell-${slot.index}`, className: 'pose-cell', title: `${slot.full}（${BATCH_META[slot.batch]?.shortTitle || ''} · ${slot.corner}）`, onclick: () => selectPoseCell(slot.index, true) },
     h('div', { className: 'pose-thumb-box', id: `pose-box-${slot.index}` }),
     h('span', { className: 'pose-cell-lbl' }, slot.short)
   );
@@ -562,10 +566,10 @@ function buildCorePoseGridDom() {
   }
 }
 
-function buildAdvPoseGridDom() {
-  const grid = $('adv-pose-cells-grid');
+function buildExtPoseGridDom() {
+  const grid = $('ext-pose-cells-grid');
   grid.innerHTML = '';
-  for (const slot of getBatchSlots(state.activeAdvBatch)) {
+  for (const slot of getBatchSlots(state.activeExtBatch)) {
     grid.appendChild(createPoseCellButton(slot));
     updatePoseCellDom(slot.index);
   }
@@ -593,8 +597,11 @@ function updatePoseCellDom(idx) {
 function selectPoseCell(idx, syncMode = true) {
   if (idx >= 12 && idx < POSE_SLOTS.length) {
     const slotBatch = POSE_SLOTS[idx].batch;
-    if (state.activeAdvBatch !== slotBatch) { state.activeAdvBatch = slotBatch; buildAdvPoseGridDom(); }
-    $('fold-adv-grid').open = true;
+    if (state.activeExtBatch !== slotBatch) {
+      state.activeExtBatch = slotBatch;
+      buildExtPoseGridDom();
+      renderBatchTabsAndRelay();
+    }
   }
   state.selectedCell = idx;
   POSE_SLOTS.forEach((s) => $(`pose-cell-${s.index}`)?.classList.toggle('is-selected', s.index === idx));
@@ -633,16 +640,16 @@ function updateCommitBarAndStageHint() {
     btn.textContent = ready ? '送上桌面陪伴我' : '贴入 1 张猫咪全身图即可送上桌面';
     return;
   }
-  const [coreN, advN, totalN] = [countCoreFilled(), countAdvFilled(), countTotalFilled()];
-  $('poses-count-label').textContent = advN > 0 ? `核心 ${coreN}/12 · 进阶 +${advN}` : `核心 ${coreN}/12 · 点任意格精修`;
+  const [coreN, extN, totalN] = [countCoreFilled(), countExtFilled(), countTotalFilled()];
+  $('poses-count-label').textContent = extN > 0 ? `核心 ${coreN}/12 · 扩展 +${extN}` : `核心 ${coreN}/12 · 点任意格精修`;
   $('btn-normalize-poses').disabled = totalN < 2 || state.normalizingPoses;
   $('stage-empty-hint').hidden = totalN > 0; btn.disabled = totalN < 1;
   if (totalN < 1) {
     btn.textContent = '贴入至少 1 批动作图即可送上桌面';
   } else {
     const detail = coreN >= 12
-      ? (advN > 0 ? `12 核心 + ${advN} 进阶动作` : '12/12 核心完整动作')
-      : `核心 ${coreN}/12${advN > 0 ? ` + 进阶 ${advN} 格` : ''}`;
+      ? (extN > 0 ? `12 核心 + ${extN} 扩展动作` : '12/12 核心完整动作')
+      : `核心 ${coreN}/12${extN > 0 ? ` + 扩展 ${extN} 格` : ''}`;
     btn.textContent = state.editingCat ? `保存修改并更新桌面（${detail}）` : `送上桌面（${detail}）`;
   }
 }
@@ -724,14 +731,14 @@ async function sliceIncomingBatchDataUrl(rawDataUrl, targetBatch = state.activeB
     });
     const autoColor = res.dominantColor || res.suggestedColor || '';
     if (!state.colorTouched && autoColor && /^#[0-9a-fA-F]{6}$/.test(autoColor)) $('inp-cat-color').value = autoColor;
-    if (!meta.isCore && state.activeAdvBatch !== targetBatch) { state.activeAdvBatch = targetBatch; buildAdvPoseGridDom(); }
+    if (!meta.isCore && state.activeExtBatch !== targetBatch) { state.activeExtBatch = targetBatch; buildExtPoseGridDom(); }
     await Promise.all(slots.map((slot, k) => setCellDataUrl(slot.index, cellUrls[k] || '', { resetTransform: true })));
     selectPoseCell(slots[0].index, true); syncAllPrompts(false); renderStudioState(); triggerStageBounce();
     const nextEmptyCore = [0, 1, 2].find((b) => countBatchFilled(b) < 4);
     if (meta.isCore && nextEmptyCore !== undefined && nextEmptyCore !== targetBatch) {
       setStatus('batch-status-msg', `${meta.shortTitle} 4 格已就位，可继续切到「第 ${nextEmptyCore + 1} 批」或直接送上桌面`, 'ok');
     } else if (meta.isCore && nextEmptyCore === undefined) {
-      setStatus('batch-status-msg', '核心 12 格已齐备，可直接送上桌面，或展开「鲜活进阶包」按需补画', 'ok');
+      setStatus('batch-status-msg', '核心 12 格已齐备，可直接送上桌面，或点上方扩展动作按需补画', 'ok');
     } else {
       setStatus('batch-status-msg', `${meta.title} 已切分就位，点右侧槽位可逐格微调`, 'ok');
     }
@@ -903,7 +910,183 @@ async function commitMainAction() {
   } finally { btn.disabled = false; updateCommitBarAndStageHint(); }
 }
 
-// ── 右栏：活体动态试播舞台（3x Retina 高清 · 10 模式 · 洋葱皮 · 实时鼠标转头） ──
+// ── 右栏：活体动态试播舞台（去尾爪底基线探测 + 柔化径向渐变接触阴影压合 + 10 模式） ──
+
+const footContactCache = new WeakMap();
+
+export function probeFootContact(img, sx = 0, sy = 0, sw = 0, sh = 0, isStdCell = false) {
+  const nw = img?.naturalWidth || img?.width || 1;
+  const nh = img?.naturalHeight || img?.height || 1;
+  const cropW = sw > 0 ? sw : nw;
+  const cropH = sh > 0 ? sh : nh;
+  const fallback = { footYCore: isStdCell ? (200 / 208) : 0.98, footL: 0.24, footR: 0.76 };
+  if (typeof document === 'undefined') return fallback;
+  try {
+    const sc = Math.min(1, 96 / Math.max(1, cropW, cropH));
+    const cw = Math.max(8, Math.round(cropW * sc));
+    const ch = Math.max(8, Math.round(cropH * sc));
+    const cv = document.createElement('canvas');
+    cv.width = cw; cv.height = ch;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return fallback;
+    ctx.drawImage(img, sx, sy, cropW, cropH, 0, 0, cw, ch);
+    const { data } = ctx.getImageData(0, 0, cw, ch);
+    if (!data || data.length < cw * ch * 4) return fallback;
+
+    const ALPHA_MIN = 24;
+    let minX = cw, maxX = -1, minY = ch, maxY = -1;
+    for (let y = 0; y < ch; y++) {
+      const rowOff = y * cw * 4;
+      for (let x = 0; x < cw; x++) {
+        if (data[rowOff + x * 4 + 3] > ALPHA_MIN) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) return fallback;
+
+    const bodyW = Math.max(1, maxX - minX + 1);
+    const bodyH = Math.max(1, maxY - minY + 1);
+
+    // 统计头部与躯干主干水平走廊（15%..68% 高度区间，避开低垂尾尖）
+    const torsoY0 = minY + Math.floor(bodyH * 0.15);
+    const torsoY1 = Math.max(torsoY0, minY + Math.floor(bodyH * 0.68));
+    const colHist = new Int32Array(cw);
+    let torsoMass = 0, torsoXSum = 0;
+    for (let y = torsoY0; y <= torsoY1; y++) {
+      const rowOff = y * cw * 4;
+      for (let x = minX; x <= maxX; x++) {
+        if (data[rowOff + x * 4 + 3] > ALPHA_MIN) {
+          colHist[x]++;
+          torsoMass++;
+          torsoXSum += x;
+        }
+      }
+    }
+    const torsoCenterX = torsoMass > 0 ? (torsoXSum / torsoMass) : ((minX + maxX) / 2);
+    let qLowX = minX, qHighX = maxX;
+    if (torsoMass >= 10) {
+      let acc = 0;
+      for (let x = minX; x <= maxX; x++) {
+        acc += colHist[x];
+        if (acc >= torsoMass * 0.06) { qLowX = x; break; }
+      }
+      acc = 0;
+      for (let x = maxX; x >= minX; x--) {
+        acc += colHist[x];
+        if (acc >= torsoMass * 0.06) { qHighX = x; break; }
+      }
+    }
+
+    const rowCounts = new Int32Array(ch);
+    const rowSegs = Array.from({ length: ch }, () => []);
+    for (let y = minY; y <= maxY; y++) {
+      const rowOff = y * cw * 4;
+      const segs = [];
+      let cur = null, cnt = 0;
+      for (let x = minX; x <= maxX; x++) {
+        if (data[rowOff + x * 4 + 3] > ALPHA_MIN) {
+          cnt++;
+          if (!cur) cur = { x0: x, x1: x };
+          else if (x - cur.x1 <= 2) cur.x1 = x;
+          else { segs.push(cur); cur = { x0: x, x1: x }; }
+        }
+      }
+      if (cur) segs.push(cur);
+      rowCounts[y] = cnt;
+      rowSegs[y] = segs;
+    }
+
+    const maxTailSegW = Math.max(2, bodyW * 0.19);
+    const maxCenterCurlW = Math.max(2, bodyW * 0.15);
+    const flankPad = bodyW * 0.035;
+    const lookUpRows = Math.max(2, Math.round(bodyH * 0.13));
+
+    const isTailSegment = (y, seg, segsOnRow) => {
+      const segW = seg.x1 - seg.x0 + 1;
+      if (segW > maxTailSegW) return false;
+      // 同一行出现两段及以上且跨度较宽时，至少有一段为分立猫爪（如剪刀步前后爪）
+      if (segsOnRow.length >= 2) {
+        const rowSpan = segsOnRow[segsOnRow.length - 1].x1 - segsOnRow[0].x0 + 1;
+        if (rowSpan >= bodyW * 0.24 && seg.x0 >= qLowX - flankPad && seg.x1 <= qHighX + flankPad) return false;
+      }
+      const segCx = (seg.x0 + seg.x1) / 2;
+      const outsideCorridor = (segCx < qLowX - flankPad || segCx > qHighX + flankPad)
+        && Math.abs(segCx - torsoCenterX) > bodyW * 0.25;
+      if (outsideCorridor) return true;
+      if (segsOnRow.length === 1 && segW <= maxCenterCurlW) {
+        const checkTop = Math.max(minY, y - lookUpRows);
+        for (let uy = y - 1; uy >= checkTop; uy--) {
+          if (rowCounts[uy] >= Math.max(segW * 2.5, bodyW * 0.35)) return true;
+        }
+      }
+      return false;
+    };
+
+    const scanStopY = minY + Math.floor(bodyH * 0.56);
+    let footRow = maxY;
+    for (let y = maxY; y >= scanStopY; y--) {
+      const segs = rowSegs[y];
+      if (segs.length === 0) continue;
+      const coreSegs = segs.filter((sg) => !isTailSegment(y, sg, segs));
+      if (coreSegs.length > 0) {
+        footRow = y;
+        break;
+      }
+    }
+
+    const tailDropCols = new Uint8Array(cw);
+    const dropStart = footRow + Math.max(1, Math.round(bodyH * 0.025));
+    for (let y = dropStart; y <= maxY; y++) {
+      const segs = rowSegs[y];
+      for (const sg of segs) {
+        if (isTailSegment(y, sg, segs)) {
+          for (let x = sg.x0; x <= sg.x1; x++) tailDropCols[x] = 1;
+        }
+      }
+    }
+
+    const bandTop = Math.max(minY, footRow - Math.max(1, Math.round(bodyH * 0.045)));
+    let pawMinX = cw, pawMaxX = -1;
+    for (let y = bandTop; y <= footRow; y++) {
+      const segs = rowSegs[y];
+      for (const sg of segs) {
+        if (isTailSegment(y, sg, segs)) continue;
+        for (let x = sg.x0; x <= sg.x1; x++) {
+          if (!tailDropCols[x]) {
+            if (x < pawMinX) pawMinX = x;
+            if (x > pawMaxX) pawMaxX = x;
+          }
+        }
+      }
+    }
+    if (pawMaxX < pawMinX) {
+      pawMinX = qLowX;
+      pawMaxX = qHighX;
+    }
+
+    const footYCore = Math.max(0.55, Math.min(1.0, (footRow + 1) / ch));
+    const footL = Math.max(0.02, Math.min(0.92, pawMinX / cw));
+    const footR = Math.max(footL + 0.12, Math.min(0.98, (pawMaxX + 1) / cw));
+    return { footYCore, footL, footR };
+  } catch {
+    return fallback;
+  }
+}
+
+export function getCachedFootContact(img, sx = 0, sy = 0, sw = 0, sh = 0, isStdCell = false) {
+  const fallback = { footYCore: isStdCell ? (200 / 208) : 0.98, footL: 0.24, footR: 0.76 };
+  if (!img || (typeof img !== 'object' && typeof img !== 'function')) return fallback;
+  const cacheKey = `${sx},${sy},${sw},${sh},${isStdCell ? 1 : 0}`;
+  const hit = footContactCache.get(img);
+  if (hit && hit.key === cacheKey) return hit.metrics;
+  const metrics = probeFootContact(img, sx, sy, sw, sh, isStdCell);
+  footContactCache.set(img, { key: cacheKey, metrics });
+  return metrics;
+}
 
 function triggerStageBounce() {
   state.bounceAt = performance.now();
@@ -951,7 +1134,6 @@ function pickStageSprite(now, t, W = 260) {
   const base = hasK('idle_open') || state.cells.find((c) => Boolean(c.img));
   if (!base) return null;
 
-  // 开启「叠放端坐参考」且点选了具体精修格时，定格展示当前选中格以便肉眼 1 秒对齐头身比
   if (state.showOnionRef && state.pinSelectedOnStage && !$('cell-refiner').hidden && state.selectedCell >= 0) {
     const sel = state.cells[state.selectedCell];
     if (sel?.img) return { img: sel.img, bounds: sel.bounds, flip: false, isFallbackSingle: false, pinned: true };
@@ -995,7 +1177,6 @@ function pickStageSprite(now, t, W = 260) {
     case 'yarn': {
       const yarnFrames = ['yarn_0', 'yarn_1', 'yarn_2', 'yarn_3'].map(hasK);
       const hasAnyYarn = yarnFrames.some(Boolean);
-      // 非均匀节奏循环：抬爪瞄准(0.46s) → 拍击触球(0.18s) → 追扑滚球(0.34s) → 抱球回拉(0.42s)
       const durations = [0.46, 0.18, 0.34, 0.42], totalDur = 1.40;
       let rem = t % totalDur, phaseIdx = 0;
       for (let i = 0; i < 4; i++) {
@@ -1045,26 +1226,164 @@ function pickStageSprite(now, t, W = 260) {
   }
 }
 
-function computeSpriteBox(img, bounds) {
+export function computeSpriteBox(img, bounds) {
   const [nw, nh] = [img.naturalWidth || img.width || 1, img.naturalHeight || img.height || 1];
   if (nw === 192 && nh === 208) {
     const sc = 132 / 208;
-    return { isStdCell: true, sx: 0, sy: 0, sw: 192, sh: 208, dw: 192 * sc, dh: 208 * sc, footPad: 8 * sc };
+    const foot = getCachedFootContact(img, 0, 0, 192, 208, true);
+    return {
+      isStdCell: true, sx: 0, sy: 0, sw: 192, sh: 208,
+      dw: 192 * sc, dh: 208 * sc,
+      footYCore: foot.footYCore, footL: foot.footL, footR: foot.footR,
+    };
   }
   const b = bounds || { sx: 0, sy: 0, sw: nw, sh: nh };
-  const fit = Math.min(118 / Math.max(1, b.sw), 122 / Math.max(1, b.sh));
-  return { isStdCell: false, sx: b.sx, sy: b.sy, sw: b.sw, sh: b.sh, dw: b.sw * fit, dh: b.sh * fit, footPad: 0 };
+  const foot = getCachedFootContact(img, b.sx, b.sy, b.sw, b.sh, false);
+  const coreH = Math.max(1, b.sh * foot.footYCore);
+  const fit = Math.min(118 / Math.max(1, b.sw), 118 / coreH);
+  return {
+    isStdCell: false, sx: b.sx, sy: b.sy, sw: b.sw, sh: b.sh,
+    dw: b.sw * fit, dh: b.sh * fit,
+    footYCore: foot.footYCore, footL: foot.footL, footR: foot.footR,
+  };
 }
 
-function drawStageCat(ctx, box, img, { cx, groundY, liftY = 0, scaleX = 1, scaleY = 1, tilt = 0, flip = false, isHold = false, alpha = 1 }) {
+export function drawContactShadow(ctx, box, { cx, groundY, liftY = 0, scaleX = 1, flip = false, isDark = false }) {
+  const footL = box.footL ?? 0.24;
+  const footR = box.footR ?? 0.76;
+  const effL = flip ? (1 - footR) : footL;
+  const effR = flip ? (1 - footL) : footR;
+  const spanRatio = Math.max(0.18, Math.min(0.92, effR - effL));
+  const midOffset = (((effL + effR) / 2) - 0.5) * box.dw * scaleX * 0.82;
+  const shSc = Math.max(0.42, 1 - liftY / 95);
+  const footSpanPx = spanRatio * box.dw * Math.abs(scaleX);
+  const rx = Math.max(17, (footSpanPx * 0.62 + 8) * shSc);
+  const ry = Math.max(3.6, 6.8 * shSc);
+  const shadowCx = cx + midOffset;
+  const shadowCy = groundY - 4.5;
+  const alphaSc = Math.max(0.30, 1 - liftY / 110);
+
+  ctx.save();
+  ctx.translate(shadowCx, shadowCy);
+  ctx.scale(rx, ry);
+  const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  if (isDark) {
+    grad.addColorStop(0, `rgba(0, 0, 0, ${(0.44 * alphaSc).toFixed(3)})`);
+    grad.addColorStop(0.52, `rgba(0, 0, 0, ${(0.22 * alphaSc).toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  } else {
+    grad.addColorStop(0, `rgba(20, 22, 20, ${(0.22 * alphaSc).toFixed(3)})`);
+    grad.addColorStop(0.52, `rgba(20, 22, 20, ${(0.10 * alphaSc).toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(20, 22, 20, 0)');
+  }
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+export function drawStageCat(ctx, box, img, { cx, groundY, liftY = 0, scaleX = 1, scaleY = 1, tilt = 0, flip = false, isHold = false, alpha = 1 }) {
   ctx.save();
   ctx.globalAlpha = alpha;
   ctx.translate(cx, isHold ? groundY - liftY - box.dh * 0.86 : groundY - liftY);
   ctx.rotate(tilt);
   ctx.scale((flip ? -1 : 1) * scaleX, scaleY);
-  const topY = isHold ? -box.dh * 0.14 : (-box.dh + box.footPad);
+  const footYCore = box.footYCore ?? 0.96;
+  const topY = isHold ? -box.dh * 0.14 : (-box.dh * footYCore);
   ctx.drawImage(img, box.sx, box.sy, box.sw, box.sh, -box.dw / 2, topY, box.dw, box.dh);
   ctx.restore();
+}
+
+export function renderStageFrame(ctx, W, H, now, darkMq = null) {
+  ctx.clearRect(0, 0, W, H);
+  if (now >= state.blinkNextAt) { state.blinkUntil = now + 170; state.blinkNextAt = now + 2900 + Math.random() * 1700; }
+  const t = now / 1000, sp = pickStageSprite(now, t, W);
+  if (!sp) return false;
+  const rootTheme = document.documentElement.dataset.theme;
+  const isDark = rootTheme === 'dark' || (!rootTheme && Boolean(darkMq?.matches));
+  let [cx, groundY, liftY, scaleX, scaleY, tilt] = [W / 2, 156, 0, 1, 1, 0];
+  const mode = state.previewMode;
+  if (!sp.pinned) {
+    if (mode === 'walk' || mode === 'run') {
+      const isRun = mode === 'run';
+      const [freq, stepFreq, span, hop] = isRun ? [2.15, 11.2, 66, sp.multiStep ? 5.5 : 10] : [1.15, 6.2, 52, sp.multiStep ? 1.8 : 5];
+      cx = W / 2 + Math.sin(t * freq) * span;
+      liftY = Math.abs(Math.sin(t * stepFreq)) * hop;
+      tilt = Math.sin(t * stepFreq) * (isRun ? 0.05 : (sp.multiStep ? 0.015 : 0.035));
+    } else if (mode === 'jump') {
+      const p = sp.jumpPhase ?? ((t * 0.95) % 1);
+      if (p <= 0.18) { const k = Math.sin((p / 0.18) * Math.PI); scaleX = 1 + k * 0.13; scaleY = 1 - k * 0.14; }
+      else if (p < 0.76) { liftY = Math.sin(((p - 0.18) / 0.58) * Math.PI) * 40; scaleX = 0.94; scaleY = 1.07; }
+      else { const k = Math.sin(((p - 0.76) / 0.24) * Math.PI) * Math.exp(-(p - 0.76) * 8); scaleX = 1 + k * 0.12; scaleY = 1 - k * 0.11; }
+    } else if (mode === 'hold') {
+      liftY = 22; tilt = Math.sin(t * 3.1) * 0.13; scaleY = 1.03; scaleX = 0.97;
+    } else if (mode === 'wave') {
+      scaleY = 1 + Math.sin(t * 5.2) * 0.032; tilt = Math.sin(t * 6.4) * 0.05;
+    } else if (mode === 'read') {
+      const br = Math.sin(t * 1.8); scaleX = 1 + br * 0.012; scaleY = 1 - br * 0.012;
+    } else if (mode === 'sleep') {
+      const br = Math.sin(t * 1.6); scaleX = (sp.isFallbackSingle ? 1.05 : 1) + br * 0.022; scaleY = (sp.isFallbackSingle ? 0.92 : 1) - br * 0.02;
+    } else if (mode === 'yarn') {
+      if (sp.hasRealYarn) {
+        if (sp.yarnPhase === 2) { cx -= 4; liftY = 2.5; }
+        else if (sp.yarnPhase === 1) { scaleY = 0.985; scaleX = 1.015; }
+      } else {
+        tilt = Math.sin(t * 4.8) * 0.045; liftY = Math.abs(Math.sin(t * 4.8)) * 3;
+      }
+    } else if (mode === 'gaze') {
+      const br = Math.sin(t * 2.1); scaleY = 1 + br * 0.014; scaleX = 1 - br * 0.009;
+      if (sp.isFallbackSingle && sp.gazeTarget) tilt = Math.max(-0.08, Math.min(0.08, (sp.gazeTarget.x - cx) * 0.0009));
+    } else {
+      const br = Math.sin(t * 2.3); scaleY = 1 + br * 0.022; scaleX = 1 - br * 0.014;
+      if (now < state.blinkUntil && sp.isFallbackSingle) { scaleY *= 0.968; scaleX *= 1.02; }
+    }
+  }
+
+  const dt = (now - state.bounceAt) / 1000;
+  if (!sp.pinned && state.bounceAt > 0 && dt >= 0 && dt < 0.75) {
+    const env = Math.exp(-6.2 * dt), wv = Math.sin(dt * 21);
+    scaleY += wv * env * 0.15; scaleX -= wv * env * 0.11; liftY += Math.max(0, Math.sin(dt * 11)) * env * 13;
+  }
+
+  const box = computeSpriteBox(sp.img, sp.bounds);
+
+  // 严格在 ctx.drawImage 之前绘制柔化径向渐变接触阴影，中心上收至 groundY - 4.5，实现“主体压住阴影”
+  drawContactShadow(ctx, box, { cx, groundY, liftY, scaleX, flip: sp.flip, isDark });
+
+  // 25% 半透明叠放端坐参考洋葱皮
+  const idleAnchor = state.cells[0];
+  if (state.createMode === 'batches' && state.showOnionRef && !$('cell-refiner').hidden && idleAnchor?.img) {
+    const refBox = computeSpriteBox(idleAnchor.img, idleAnchor.bounds);
+    drawStageCat(ctx, refBox, idleAnchor.img, { cx, groundY, alpha: 0.25 });
+  }
+
+  drawStageCat(ctx, box, sp.img, { cx, groundY, liftY, scaleX, scaleY, tilt, flip: sp.flip, isHold: !sp.pinned && mode === 'hold' });
+
+  if (!sp.pinned && mode === 'yarn' && !sp.hasRealYarn) {
+    const [yx, yy] = [cx - 34 - Math.sin(t * 4.8) * 11, groundY - 7 - Math.abs(Math.cos(t * 4.8)) * 5];
+    ctx.fillStyle = isDark ? '#D9896E' : '#C27358'; ctx.beginPath(); ctx.arc(yx, yy, 7.5, 0, Math.PI * 2); ctx.fill();
+  }
+  if (!sp.pinned && mode === 'gaze' && sp.gazeTarget) {
+    ctx.save();
+    ctx.strokeStyle = isDark ? 'rgba(189, 210, 191, 0.65)' : 'rgba(90, 107, 92, 0.55)';
+    ctx.fillStyle = isDark ? 'rgba(189, 210, 191, 0.22)' : 'rgba(90, 107, 92, 0.18)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(sp.gazeTarget.x, sp.gazeTarget.y, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+  if (!sp.pinned && mode === 'sleep') {
+    const zp = (t * 0.7) % 1;
+    ctx.fillStyle = isDark ? 'rgba(210, 224, 212, 0.88)' : 'rgba(80, 96, 83, 0.82)'; ctx.font = '600 12px -apple-system, system-ui, sans-serif';
+    ctx.globalAlpha = Math.sin(zp * Math.PI); ctx.fillText('z Z', cx + 32 + zp * 10, groundY - 96 - zp * 18); ctx.globalAlpha = 1;
+  }
+  state.hearts = state.hearts.filter((p) => now - p.born < 850);
+  for (const p of state.hearts) {
+    const age = (now - p.born) / 850;
+    ctx.globalAlpha = 1 - age; ctx.fillStyle = isDark ? '#DF8B7C' : '#C46858'; ctx.font = '13px -apple-system, sans-serif';
+    ctx.fillText('♥', p.x, p.y - age * 22); ctx.globalAlpha = 1;
+  }
+  return true;
 }
 
 function startLiveStageLoop() {
@@ -1084,94 +1403,8 @@ function startLiveStageLoop() {
   const tick = (now) => {
     state.stageRaf = requestAnimationFrame(tick);
     if ($('panel-create').hidden) return;
-    syncCanvasDpr(); ctx.clearRect(0, 0, W, H);
-    if (now >= state.blinkNextAt) { state.blinkUntil = now + 170; state.blinkNextAt = now + 2900 + Math.random() * 1700; }
-    const t = now / 1000, sp = pickStageSprite(now, t, W);
-    if (!sp) return;
-    const rootTheme = document.documentElement.dataset.theme;
-    const isDark = rootTheme === 'dark' || (!rootTheme && Boolean(darkMq?.matches));
-    let [cx, groundY, liftY, scaleX, scaleY, tilt] = [W / 2, 156, 0, 1, 1, 0];
-    const mode = state.previewMode;
-    if (!sp.pinned) {
-      if (mode === 'walk' || mode === 'run') {
-        const isRun = mode === 'run';
-        const [freq, stepFreq, span, hop] = isRun ? [2.15, 11.2, 66, sp.multiStep ? 5.5 : 10] : [1.15, 6.2, 52, sp.multiStep ? 1.8 : 5];
-        cx = W / 2 + Math.sin(t * freq) * span;
-        liftY = Math.abs(Math.sin(t * stepFreq)) * hop;
-        tilt = Math.sin(t * stepFreq) * (isRun ? 0.05 : (sp.multiStep ? 0.015 : 0.035));
-      } else if (mode === 'jump') {
-        const p = sp.jumpPhase ?? ((t * 0.95) % 1);
-        if (p <= 0.18) { const k = Math.sin((p / 0.18) * Math.PI); scaleX = 1 + k * 0.13; scaleY = 1 - k * 0.14; }
-        else if (p < 0.76) { liftY = Math.sin(((p - 0.18) / 0.58) * Math.PI) * 40; scaleX = 0.94; scaleY = 1.07; }
-        else { const k = Math.sin(((p - 0.76) / 0.24) * Math.PI) * Math.exp(-(p - 0.76) * 8); scaleX = 1 + k * 0.12; scaleY = 1 - k * 0.11; }
-      } else if (mode === 'hold') {
-        liftY = 22; tilt = Math.sin(t * 3.1) * 0.13; scaleY = 1.03; scaleX = 0.97;
-      } else if (mode === 'wave') {
-        scaleY = 1 + Math.sin(t * 5.2) * 0.032; tilt = Math.sin(t * 6.4) * 0.05;
-      } else if (mode === 'read') {
-        const br = Math.sin(t * 1.8); scaleX = 1 + br * 0.012; scaleY = 1 - br * 0.012;
-      } else if (mode === 'sleep') {
-        const br = Math.sin(t * 1.6); scaleX = (sp.isFallbackSingle ? 1.05 : 1) + br * 0.022; scaleY = (sp.isFallbackSingle ? 0.92 : 1) - br * 0.02;
-      } else if (mode === 'yarn') {
-        if (sp.hasRealYarn) {
-          if (sp.yarnPhase === 2) { cx += 5; liftY = 3.5; }
-          else if (sp.yarnPhase === 1) { scaleY = 0.985; scaleX = 1.015; }
-        } else {
-          tilt = Math.sin(t * 4.8) * 0.045; liftY = Math.abs(Math.sin(t * 4.8)) * 3;
-        }
-      } else if (mode === 'gaze') {
-        const br = Math.sin(t * 2.1); scaleY = 1 + br * 0.014; scaleX = 1 - br * 0.009;
-        if (sp.isFallbackSingle && sp.gazeTarget) tilt = Math.max(-0.08, Math.min(0.08, (sp.gazeTarget.x - cx) * 0.0009));
-      } else {
-        const br = Math.sin(t * 2.3); scaleY = 1 + br * 0.022; scaleX = 1 - br * 0.014;
-        if (now < state.blinkUntil && sp.isFallbackSingle) { scaleY *= 0.968; scaleX *= 1.02; }
-      }
-    }
-
-    const dt = (now - state.bounceAt) / 1000;
-    if (!sp.pinned && state.bounceAt > 0 && dt >= 0 && dt < 0.75) {
-      const env = Math.exp(-6.2 * dt), wv = Math.sin(dt * 21);
-      scaleY += wv * env * 0.15; scaleX -= wv * env * 0.11; liftY += Math.max(0, Math.sin(dt * 11)) * env * 13;
-    }
-
-    const box = computeSpriteBox(sp.img, sp.bounds);
-    const shSc = Math.max(0.45, 1 - liftY / 95);
-    const shadowHalfW = Math.max(20, (box.isStdCell ? 36 : box.dw * 0.34) * shSc);
-    ctx.fillStyle = isDark ? 'rgba(0, 0, 0, 0.30)' : 'rgba(20, 22, 20, 0.14)';
-    ctx.beginPath(); ctx.ellipse(cx, groundY + 2, shadowHalfW, 5.5 * shSc, 0, 0, Math.PI * 2); ctx.fill();
-
-    // 25% 半透明叠放端坐参考洋葱皮
-    const idleAnchor = state.cells[0];
-    if (state.createMode === 'batches' && state.showOnionRef && !$('cell-refiner').hidden && idleAnchor?.img) {
-      const refBox = computeSpriteBox(idleAnchor.img, idleAnchor.bounds);
-      drawStageCat(ctx, refBox, idleAnchor.img, { cx, groundY, alpha: 0.25 });
-    }
-
-    drawStageCat(ctx, box, sp.img, { cx, groundY, liftY, scaleX, scaleY, tilt, flip: sp.flip, isHold: !sp.pinned && mode === 'hold' });
-
-    if (!sp.pinned && mode === 'yarn' && !sp.hasRealYarn) {
-      const [yx, yy] = [cx + 36 + Math.sin(t * 4.8) * 11, groundY - 7 - Math.abs(Math.cos(t * 4.8)) * 5];
-      ctx.fillStyle = isDark ? '#D9896E' : '#C27358'; ctx.beginPath(); ctx.arc(yx, yy, 7.5, 0, Math.PI * 2); ctx.fill();
-    }
-    if (!sp.pinned && mode === 'gaze' && sp.gazeTarget) {
-      ctx.save();
-      ctx.strokeStyle = isDark ? 'rgba(189, 210, 191, 0.65)' : 'rgba(90, 107, 92, 0.55)';
-      ctx.fillStyle = isDark ? 'rgba(189, 210, 191, 0.22)' : 'rgba(90, 107, 92, 0.18)';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath(); ctx.arc(sp.gazeTarget.x, sp.gazeTarget.y, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.restore();
-    }
-    if (!sp.pinned && mode === 'sleep') {
-      const zp = (t * 0.7) % 1;
-      ctx.fillStyle = isDark ? 'rgba(210, 224, 212, 0.88)' : 'rgba(80, 96, 83, 0.82)'; ctx.font = '600 12px -apple-system, system-ui, sans-serif';
-      ctx.globalAlpha = Math.sin(zp * Math.PI); ctx.fillText('z Z', cx + 32 + zp * 10, groundY - 96 - zp * 18); ctx.globalAlpha = 1;
-    }
-    state.hearts = state.hearts.filter((p) => now - p.born < 850);
-    for (const p of state.hearts) {
-      const age = (now - p.born) / 850;
-      ctx.globalAlpha = 1 - age; ctx.fillStyle = isDark ? '#DF8B7C' : '#C46858'; ctx.font = '13px -apple-system, sans-serif';
-      ctx.fillText('♥', p.x, p.y - age * 22); ctx.globalAlpha = 1;
-    }
+    syncCanvasDpr();
+    renderStageFrame(ctx, W, H, now, darkMq);
   };
   state.stageRaf = requestAnimationFrame(tick);
 }
@@ -1301,7 +1534,7 @@ function bindPromptRelay({ copyBtn, copyLbl, copyDefault, getToast, messyBtn, to
   $(resetBtn).onclick = () => { onReset(); syncAllPrompts(false); };
 }
 
-function initWorkshop() {
+export function initWorkshop() {
   initAppearance();
   $('lbl-single-drop-main').textContent = `把画好的 1 张全身立绘拖到这里，或直接按 ${KBD_PASTE} 粘贴`;
   $('lbl-click-lock').textContent = IS_WIN ? '鼠标穿透锁定（Alt+Shift+W）' : '鼠标穿透锁定（⌥⇧W）';
@@ -1310,7 +1543,7 @@ function initWorkshop() {
   $('sel-ai-provider').value = savedAi.provider; $('inp-ai-key').value = savedAi.apiKey;
   $('inp-ai-base').value = savedAi.baseUrl; $('inp-ai-model').value = savedAi.model;
 
-  renderStyleChips(); buildCorePoseGridDom(); buildAdvPoseGridDom(); syncAllPrompts(true); renderStudioState();
+  renderStyleChips(); buildCorePoseGridDom(); buildExtPoseGridDom(); syncAllPrompts(true); renderStudioState();
   startLiveStageLoop(); ensureDemoThumbLoaded();
 
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
@@ -1466,7 +1699,10 @@ function initWorkshop() {
   const initHash = location.hash.replace(/^#/, '');
   if (['gallery', 'create', 'settings'].includes(initHash)) switchTab(initHash);
   syncState();
-  setInterval(syncState, 5000);
+  const pollTimer = setInterval(syncState, 5000);
+  pollTimer?.unref?.();
 }
 
-initWorkshop();
+if (typeof document !== 'undefined' && document.getElementById('live-cat-canvas')) {
+  initWorkshop();
+}

@@ -98,6 +98,37 @@ func IsMessyRealPhoto(img *image.NRGBA) bool {
 	return p85 > 44.0 || (p85 > 26.0 && jr > 0.14) || jr > 0.25
 }
 
+func rgbHueDeg(r, g, b float64) float64 {
+	mx := math.Max(r, math.Max(g, b))
+	mn := math.Min(r, math.Min(g, b))
+	d := mx - mn
+	if d < 1e-6 {
+		return 0
+	}
+	var h float64
+	switch mx {
+	case r:
+		h = math.Mod((g-b)/d, 6.0)
+	case g:
+		h = (b-r)/d + 2.0
+	default:
+		h = (r-g)/d + 4.0
+	}
+	deg := h * 60.0
+	if deg < 0 {
+		deg += 360.0
+	}
+	return deg
+}
+
+func circularHueDiffDeg(h1, h2 float64) float64 {
+	diff := math.Mod(math.Abs(h1-h2), 360.0)
+	if diff > 180.0 {
+		diff = 360.0 - diff
+	}
+	return diff
+}
+
 func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha bool, stripped bool, dominantHex string, messy bool) {
 	if img == nil {
 		return image.NewNRGBA(image.Rect(0, 0, 1, 1)), false, false, "#3c6117", false
@@ -121,38 +152,178 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 		}
 	}
 	br, bg, bb = br/cnt, bg/cnt, bb/cnt
-	isGreen := bg >= 150 && (bg-math.Max(br, bb)) >= 65
-	tol := 46.0
-	if isGreen {
+
+	isMagenta := br >= 165 && bb >= 165 && (math.Min(br, bb)-bg) >= 75
+	isGreen := !isMagenta && bg >= 150 && (bg-math.Max(br, bb)) >= 65
+	isBlue := !isMagenta && !isGreen && bb >= 155 && (bb-math.Max(br, bg)) >= 65
+	isChromaKey := isMagenta || isGreen || isBlue
+
+	tol := 40.0
+	switch {
+	case isMagenta:
+		tol = 98.0
+	case isGreen:
 		tol = 92.0
+	case isBlue:
+		tol = 90.0
 	}
 	tolSq := tol * tol
+	const primaryPairBlockSq = 34.0 * 34.0
+	const shadowPairMaxSq = 32.0 * 32.0
+
+	bgMax := math.Max(br, math.Max(bg, bb))
+	bgMin := math.Min(br, math.Min(bg, bb))
+	bgChroma := bgMax - bgMin
+	bgGreenTinted := !isChromaKey && bg >= br+6.0 && bg >= bb+6.0
+	bgBlueTinted := !isChromaKey && !bgGreenTinted && bb >= br+6.0 && bb >= bg+6.0
+	bgRedTinted := !isChromaKey && !bgGreenTinted && !bgBlueTinted && br >= bg+6.0 && br >= bb+6.0
+
+	matchesPrimaryTint := func(p int) bool {
+		r, g, b := float64(src.Pix[p]), float64(src.Pix[p+1]), float64(src.Pix[p+2])
+		switch {
+		case bgGreenTinted:
+			return g >= r+1.0 && g >= b-2.0
+		case bgBlueTinted:
+			return b >= r+1.0 && b >= g-2.0
+		case bgRedTinted:
+			return r >= g+1.0 && r >= b-2.0
+		default:
+			return true
+		}
+	}
+
 	distSq := func(p int) float64 {
 		dr, dg, db := float64(src.Pix[p])-br, float64(src.Pix[p+1])-bg, float64(src.Pix[p+2])-bb
 		return dr*dr + dg*dg + db*db
 	}
+	pairDistSq := func(p1, p2 int) float64 {
+		dr := float64(src.Pix[p1]) - float64(src.Pix[p2])
+		dg := float64(src.Pix[p1+1]) - float64(src.Pix[p2+1])
+		db := float64(src.Pix[p1+2]) - float64(src.Pix[p2+2])
+		return dr*dr + dg*dg + db*db
+	}
+
 	bgMask, q := make([]bool, w*h), make([]int, 0, (w+h)*2)
-	tryPush := func(x, y int) {
-		if idx := y*w + x; !bgMask[idx] && distSq(y*src.Stride+x*4) <= tolSq {
+	tryPushSeed := func(x, y int) {
+		p := y*src.Stride + x*4
+		if idx := y*w + x; !bgMask[idx] && distSq(p) <= tolSq && matchesPrimaryTint(p) {
 			bgMask[idx], q = true, append(q, idx)
 		}
 	}
 	for x := 0; x < w; x++ {
-		tryPush(x, 0)
-		tryPush(x, h-1)
+		tryPushSeed(x, 0)
+		tryPushSeed(x, h-1)
 	}
 	for y := 1; y < h-1; y++ {
-		tryPush(0, y)
-		tryPush(w-1, y)
+		tryPushSeed(0, y)
+		tryPushSeed(w-1, y)
 	}
 	dirs := [4][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}
 	for hd := 0; hd < len(q); hd++ {
+		cx, cy := q[hd]%w, q[hd]/w
+		cp := cy*src.Stride + cx*4
 		for _, d := range dirs {
-			if nx, ny := q[hd]%w+d[0], q[hd]/w+d[1]; nx >= 0 && nx < w && ny >= 0 && ny < h {
-				tryPush(nx, ny)
+			nx, ny := cx+d[0], cy+d[1]
+			if nx < 0 || nx >= w || ny < 0 || ny >= h {
+				continue
+			}
+			nIdx := ny*w + nx
+			if bgMask[nIdx] {
+				continue
+			}
+			np := ny*src.Stride + nx*4
+			if distSq(np) > tolSq {
+				continue
+			}
+			if !matchesPrimaryTint(np) {
+				continue
+			}
+			if !isChromaKey && pairDistSq(cp, np) > primaryPairBlockSq {
+				continue
+			}
+			bgMask[nIdx], q = true, append(q, nIdx)
+		}
+	}
+
+	// 受控二次阴影 BFS：针对非纯色键柔色底（如浅灰绿摄影棚 #B8CCB8 或中性灰白底）底部连通地面投影
+	if !isChromaKey {
+		bgLum := 0.299*br + 0.587*bg + 0.114*bb
+		bgHue := rgbHueDeg(br, bg, bb)
+		lumMin, lumMax := bgLum*0.36, bgLum+10.0
+
+		matchesShadowHue := func(r, g, b float64) bool {
+			pMax := math.Max(r, math.Max(g, b))
+			pMin := math.Min(r, math.Min(g, b))
+			if bgChroma < 8.0 {
+				return (pMax - pMin) <= 14.0
+			}
+			if (pMax - pMin) < 2.0 {
+				return false
+			}
+			switch {
+			case bg >= br && bg >= bb:
+				// 绿底上的暖调橄榄色地面阴影依然保持 G>R 且显著高于 B，而棕/黑/米白猫毛 R>=G 自动豁免
+				if !(g >= r+1.0 && g >= b+5.0) {
+					return false
+				}
+				return circularHueDiffDeg(rgbHueDeg(r, g, b), bgHue) <= 48.0
+			case bb >= br && bb >= bg:
+				if !(b >= r+1.0 && b >= g+1.0) {
+					return false
+				}
+				return circularHueDiffDeg(rgbHueDeg(r, g, b), bgHue) <= 32.0
+			default:
+				if !(r >= g+2.0 && r >= b+1.0) {
+					return false
+				}
+				return circularHueDiffDeg(rgbHueDeg(r, g, b), bgHue) <= 22.0
+			}
+		}
+
+		sq := make([]int, 0, len(q)/2+16)
+		for i, isBg := range bgMask {
+			if !isBg {
+				continue
+			}
+			ix, iy := i%w, i/w
+			for _, d := range dirs {
+				nx, ny := ix+d[0], iy+d[1]
+				if nx >= 0 && nx < w && ny >= 0 && ny < h && !bgMask[ny*w+nx] {
+					sq = append(sq, i)
+					break
+				}
+			}
+		}
+		for hd := 0; hd < len(sq); hd++ {
+			cx, cy := sq[hd]%w, sq[hd]/w
+			cp := cy*src.Stride + cx*4
+			for _, d := range dirs {
+				nx, ny := cx+d[0], cy+d[1]
+				if nx < 0 || nx >= w || ny < 0 || ny >= h {
+					continue
+				}
+				nIdx := ny*w + nx
+				if bgMask[nIdx] {
+					continue
+				}
+				np := ny*src.Stride + nx*4
+				if pairDistSq(cp, np) > shadowPairMaxSq {
+					continue
+				}
+				r, g, b := float64(src.Pix[np]), float64(src.Pix[np+1]), float64(src.Pix[np+2])
+				lum := 0.299*r + 0.587*g + 0.114*b
+				if lum < lumMin || lum > lumMax {
+					continue
+				}
+				if !matchesShadowHue(r, g, b) {
+					continue
+				}
+				bgMask[nIdx] = true
+				sq = append(sq, nIdx)
 			}
 		}
 	}
+
 	work, ring, opaque := image.NewNRGBA(image.Rect(0, 0, w, h)), make([]uint8, w*h), 0
 	copy(work.Pix, src.Pix)
 	for pass := uint8(1); pass <= 2; pass++ {
@@ -183,25 +354,58 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 	if opaque < maxInt(1, (w*h)/50) {
 		return src, false, false, dominantColorHex(src), false
 	}
-	for i, rv := range ring {
-		if rv == 0 {
+
+	isSoftGreenish := !isChromaKey && bg > br+6.0 && bg > bb+6.0
+	for i, isBg := range bgMask {
+		if isBg {
 			continue
 		}
 		p := (i/w)*work.Stride + (i%w)*4
+		rv := ring[i]
+		// 防镂空硬底线：猫身内部非连通区域严禁被透明化，严格保持 A=255
+		if rv == 0 {
+			work.Pix[p+3] = 255
+			continue
+		}
 		r, g, b := float64(work.Pix[p]), float64(work.Pix[p+1]), float64(work.Pix[p+2])
 		alpha := clampFloat((math.Sqrt(distSq(p))-tol*0.32)/math.Max(14.0, tol*0.85), 0.18, 1.0)
 		if rv == 2 {
 			alpha = math.Max(0.72, alpha)
 		}
 		af := math.Max(0.30, alpha)
-		cr, cg, cb := clampFloat((r-(1-af)*br)/af, 0, 255), clampFloat((g-(1-af)*bg)/af, 0, 255), clampFloat((b-(1-af)*bb)/af, 0, 255)
-		if isGreen {
+		cr := clampFloat((r-(1-af)*br)/af, 0, 255)
+		cg := clampFloat((g-(1-af)*bg)/af, 0, 255)
+		cb := clampFloat((b-(1-af)*bb)/af, 0, 255)
+		switch {
+		case isMagenta:
+			if minRB := math.Min(cr, cb); minRB > cg+6.0 {
+				sp := minRB - (cg + 6.0)
+				cr = clampFloat(cr-sp, 0, 255)
+				cb = clampFloat(cb-sp, 0, 255)
+				cg = clampFloat(cg+sp*0.30, 0, 255)
+			}
+		case isGreen:
 			if capG := math.Max(cr, cb) + 6.0; cg > capG {
 				sp := cg - capG
 				cg, cr, cb = capG, clampFloat(cr+sp*0.35, 0, 255), clampFloat(cb+sp*0.35, 0, 255)
 			}
+		case isBlue:
+			if capB := math.Max(cr, cg) + 6.0; cb > capB {
+				sp := cb - capB
+				cb, cr, cg = capB, clampFloat(cr+sp*0.30, 0, 255), clampFloat(cg+sp*0.30, 0, 255)
+			}
+		case isSoftGreenish:
+			if capG := math.Max(cr, cb) + 8.0; cg > capG {
+				sp := (cg - capG) * 0.65
+				cg = cg - sp
+				cr = clampFloat(cr+sp*0.25, 0, 255)
+				cb = clampFloat(cb+sp*0.25, 0, 255)
+			}
 		}
-		work.Pix[p], work.Pix[p+1], work.Pix[p+2], work.Pix[p+3] = uint8(math.Round(cr)), uint8(math.Round(cg)), uint8(math.Round(cb)), uint8(math.Round(alpha*255))
+		work.Pix[p] = uint8(math.Round(cr))
+		work.Pix[p+1] = uint8(math.Round(cg))
+		work.Pix[p+2] = uint8(math.Round(cb))
+		work.Pix[p+3] = uint8(math.Round(alpha * 255))
 	}
 	return work, false, true, dominantColorHex(work), false
 }

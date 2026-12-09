@@ -297,12 +297,12 @@ type OverlayHost struct {
 	lastMainPose PetPose
 	lastSubPoses []PetPose
 
-	draggingBody  *CatActor
-	lastTick      time.Time
-	timerMs       uint32
-	isHidden      bool
-	isLocked      bool
-	stopped       bool
+	draggingBody   *CatActor
+	lastTick       time.Time
+	timerMs        uint32
+	isHidden       bool
+	isLocked       bool
+	stopped        bool
 	speechText     string
 	speechClearAt  float64
 	lastStateHash  string
@@ -427,26 +427,26 @@ func (o *OverlayHost) currentGlassPalette(nowSec float64) winGlassPalette {
 	}
 	if o.isDarkTheme {
 		return winGlassPalette{
-			isDark:       true,
-			fillR:        28, fillG: 29, fillB: 27, fillA: 224,
-			borderR:      255, borderG: 255, borderB: 255, borderA: 36,
-			divR:         255, divG: 255, divB: 255, divA: 41,
-			textR:        245, textG: 246, textB: 243,
-			subR:         245, subG: 246, subB: 243, subA: 173,
-			trackR:       255, trackG: 255, trackB: 255, trackA: 41,
+			isDark: true,
+			fillR:  28, fillG: 29, fillB: 27, fillA: 224,
+			borderR: 255, borderG: 255, borderB: 255, borderA: 36,
+			divR: 255, divG: 255, divB: 255, divA: 41,
+			textR: 245, textG: 246, textB: 243,
+			subR: 245, subG: 246, subB: 243, subA: 173,
+			trackR: 255, trackG: 255, trackB: 255, trackA: 41,
 			shadowOffY:   maxInt(2, int(math.Round(3.0*o.dpiScale))),
 			shadowSpread: maxInt(4, int(math.Round(5.0*o.dpiScale))),
 			shadowAlpha:  68,
 		}
 	}
 	return winGlassPalette{
-		isDark:       false,
-		fillR:        252, fillG: 251, fillB: 248, fillA: 230,
-		borderR:      28, borderG: 28, borderB: 30, borderA: 31,
-		divR:         28, divG: 28, divB: 30, divA: 36,
-		textR:        28, textG: 28, textB: 30,
-		subR:         28, subG: 28, subB: 30, subA: 158,
-		trackR:       28, trackG: 28, trackB: 30, trackA: 26,
+		isDark: false,
+		fillR:  252, fillG: 251, fillB: 248, fillA: 230,
+		borderR: 28, borderG: 28, borderB: 30, borderA: 31,
+		divR: 28, divG: 28, divB: 30, divA: 36,
+		textR: 28, textG: 28, textB: 30,
+		subR: 28, subG: 28, subB: 30, subA: 158,
+		trackR: 28, trackG: 28, trackB: 30, trackA: 26,
 		shadowOffY:   maxInt(2, int(math.Round(2.0*o.dpiScale))),
 		shadowSpread: maxInt(3, int(math.Round(4.0*o.dpiScale))),
 		shadowAlpha:  26,
@@ -1081,7 +1081,7 @@ func (o *OverlayHost) renderFrame(force bool) {
 		vr = getVirtualScreenRect()
 		o.virtualRect = vr
 	}
-	vl, vt, vrRight, vb := float64(vr.Left), float64(vr.Top), float64(vr.Right), float64(vr.Bottom)+8
+	vl, vt, vrRight, vb := float64(vr.Left), float64(vr.Top), float64(vr.Right), float64(vr.Bottom)+28*math.Max(1.0, o.dpiScale)
 	minX, minY = math.Max(vl, math.Floor(minX)), math.Max(vt, math.Floor(minY))
 	maxX, maxY = math.Min(vrRight, math.Ceil(maxX)), math.Min(vb, math.Ceil(maxY))
 	if maxX <= minX {
@@ -1102,7 +1102,7 @@ func (o *OverlayHost) renderFrame(force bool) {
 	}
 
 	pal := o.currentGlassPalette(nowSec)
-	teleText := FormatCapsuleTelemetry(snap.Telemetry, st.ShowTelemetryBar)
+	teleText := FormatCapsuleTelemetryForStatus(snap.Telemetry, snap.Status, st.ShowTelemetryBar)
 	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%s|%s|%s|%s|%v|%d|%d",
 		winX, winY, needW, needH,
 		mainPose.Row, mainPose.Col, mainPose.Mirrored, mainPose.TiltDeg,
@@ -1232,7 +1232,11 @@ func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnaps
 		}
 		teleW := 0
 		if tele != "" {
-			teleW = minInt(o.scPx(150), o.measureText(o.fontSm, tele))
+			maxTeleW := o.scPx(150)
+			if badge == "" {
+				maxTeleW = o.scPx(176)
+			}
+			teleW = minInt(maxTeleW, o.measureText(o.fontSm, tele))
 		}
 		totalW := padX * 2
 		if badge != "" {
@@ -1244,30 +1248,38 @@ func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnaps
 		if tele != "" {
 			totalW += teleW
 		}
-		pw := clampInt(totalW, o.scPx(54), o.scPx(284))
+		minPillW := o.scPx(54)
+		if badge == "" {
+			minPillW = pillH
+		}
+		pw := clampInt(totalW, minPillW, o.scPx(284))
 		px := clampInt(cx-pw/2, 6, o.canvas.w-pw-6)
 		py := curBottom - pillH
 		if py >= 4 {
 			o.drawGlassCapsule(px, py, pw, pillH, o.scPx(12), pal, 0, 0)
-			curX := px + padX
-			if badge != "" {
-				dr, dg, db := statusDotRGB(snap.Status)
-				o.fillCircle(curX+dotD/2, py+pillH/2, float64(dotD)*0.5, dr, dg, db, 255)
-				curX += dotD + gapDot
-				o.drawTextLeftAlpha(o.fontSm, badge, curX, py, badgeW+4, pillH, pal.textR, pal.textG, pal.textB, 255)
-				curX += badgeW
-			}
-			if badge != "" && tele != "" {
-				curX += gapDiv
-				divH := maxInt(8, o.scPx(10))
-				divY := py + (pillH-divH)/2
-				for yy := divY; yy < divY+divH; yy++ {
-					o.blendPixel(curX, yy, pal.divR, pal.divG, pal.divB, pal.divA)
+			if badge == "" && tele != "" {
+				o.renderTextBlitAlpha(o.fontSm, tele, px, py, pw, pillH, pal.subR, pal.subG, pal.subB, pal.subA, true, false)
+			} else {
+				curX := px + padX
+				if badge != "" {
+					dr, dg, db := statusDotRGB(snap.Status)
+					o.fillCircle(curX+dotD/2, py+pillH/2, float64(dotD)*0.5, dr, dg, db, 255)
+					curX += dotD + gapDot
+					o.drawTextLeftAlpha(o.fontSm, badge, curX, py, badgeW+4, pillH, pal.textR, pal.textG, pal.textB, 255)
+					curX += badgeW
 				}
-				curX += 1 + gapDiv
-			}
-			if tele != "" {
-				o.drawTextLeftAlpha(o.fontSm, tele, curX, py, maxInt(8, px+pw-padX-curX+2), pillH, pal.subR, pal.subG, pal.subB, pal.subA)
+				if badge != "" && tele != "" {
+					curX += gapDiv
+					divH := maxInt(8, o.scPx(10))
+					divY := py + (pillH-divH)/2
+					for yy := divY; yy < divY+divH; yy++ {
+						o.blendPixel(curX, yy, pal.divR, pal.divG, pal.divB, pal.divA)
+					}
+					curX += 1 + gapDiv
+				}
+				if tele != "" {
+					o.drawTextLeftAlpha(o.fontSm, tele, curX, py, maxInt(8, px+pw-padX-curX+2), pillH, pal.subR, pal.subG, pal.subB, pal.subA)
+				}
 			}
 			curBottom = py - o.scPx(6)
 		}

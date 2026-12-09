@@ -75,7 +75,7 @@
         <div class="mode-switch" role="tablist" aria-label="制作模式选择">
           <button type="button" id="btn-mode-batches" class="mode-card is-active" data-mode="batches" role="tab" aria-selected="true">
             <span class="mode-title">12 动作精绘<span class="mode-rec">推荐</span></span>
-            <span class="mode-desc">核心 3 批 × 4 格真步态行走与趴卧陪伴，另附可选鲜活进阶包</span>
+            <span class="mode-desc">核心 3 批 × 4 格走路步态与趴卧陪伴，支持按需补画扩展动作</span>
           </button>
           <button type="button" id="btn-mode-single" class="mode-card" data-mode="single" role="tab" aria-selected="false">
             <span class="mode-title">30 秒单图速成</span>
@@ -90,7 +90,7 @@
       </div>
 
       <div class="workbench">
-        <!-- 左栏：猫咪设定 + 核心 3 批 / 可选进阶包 + 拖放粘贴 -->
+        <!-- 左栏：猫咪设定 + 核心 3 批 / 极简扩展动作切换栏 + 拖放粘贴 -->
         <div class="workbench-left">
           <div class="panel-card identity-card">
             <div class="identity-main">
@@ -111,11 +111,11 @@
               </div>
               <div class="photo-slot-wrap">
                 <input id="inp-ref-photo" type="file" accept="image/png,image/webp,image/jpeg,image/gif" hidden />
-                <button type="button" id="ref-dropzone" class="photo-tile" title="可选：放入自家猫照，仅在本地提取毛色与拼合参考图">
+                <button type="button" id="ref-dropzone" class="photo-tile" title="放入自家猫照，仅在本地提取毛色与拼合参考图">
                   <img id="img-ref-preview" class="photo-tile-img" alt="自家猫照预览" hidden />
                   <span id="ref-empty-copy" class="photo-tile-empty">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15.5l-4.6-4.4a1.4 1.4 0 0 0-2 0L6 19.5"/></svg>
-                    <span>放入自家猫照</span><small>可选 · 仅本地</small>
+                    <span>放入自家猫照</span><small>仅本地合成</small>
                   </span>
                 </button>
                 <button type="button" id="btn-clear-ref" class="photo-clear-btn" title="移除自家猫照" aria-label="移除自家猫照" hidden>×</button>
@@ -123,19 +123,14 @@
             </div>
           </div>
 
-          <!-- 模式 A 左栏：核心 3 批 × 4 格 + 可选鲜活进阶包 -->
+          <!-- 模式 A 左栏：核心 3 批 × 4 格 + 单行无框扩展动作栏 -->
           <div id="pane-batches-left" class="left-flow">
             <div id="batch-tabs" class="batch-tabs" role="tablist" aria-label="核心三批动作进度切换"></div>
 
-            <details id="fold-adv-packs" class="quiet-fold adv-fold">
-              <summary class="quiet-summary adv-summary">
-                <span class="adv-summary-main">鲜活进阶包<span class="opt-pill">可选</span></span>
-                <span id="adv-summary-meta" class="quiet-note">玩毛线 · 鼠标转头 · 不对称左走</span>
-              </summary>
-              <div class="adv-fold-body">
-                <div id="adv-pack-tabs" class="adv-pack-tabs" role="tablist" aria-label="鲜活进阶包切换"></div>
-              </div>
-            </details>
+            <div id="ext-batch-bar" class="ext-batch-bar" role="group" aria-label="扩展动作切换">
+              <span class="ext-batch-label">扩展动作</span>
+              <div id="ext-batch-pills" class="ext-batch-pills" role="tablist" aria-label="扩展动作批次"></div>
+            </div>
 
             <div class="panel-card relay-card">
               <div class="relay-copy">
@@ -252,7 +247,7 @@
           </details>
         </div>
 
-        <!-- 右栏：吸顶活体试播舞台 + 核心 12 格 / 可选进阶精修面板 + 主提交栏 -->
+        <!-- 右栏：吸顶活体试播舞台 + 核心 12 格与扩展动作精修台 + 主提交栏 -->
         <aside class="workbench-right">
           <div class="sticky-studio">
             <div class="panel-card stage-panel">
@@ -274,16 +269,13 @@
               </div>
               <div id="pose-cells-grid" class="pose-grid" role="grid" aria-label="核心十二动作槽位网格"></div>
 
-              <details id="fold-adv-grid" class="adv-grid-fold">
-                <summary class="adv-grid-summary">
-                  <span>鲜活进阶包（可选）</span>
-                  <span id="adv-grid-count" class="quiet-note">已就位 0/16</span>
-                </summary>
-                <div class="adv-grid-body">
-                  <div id="adv-right-pills" class="adv-mini-pills" role="tablist" aria-label="进阶包网格切换"></div>
-                  <div id="adv-pose-cells-grid" class="pose-grid" role="grid" aria-label="当前进阶包四格槽位"></div>
+              <div class="ext-poses-strip">
+                <div class="ext-poses-bar">
+                  <span class="ext-batch-label">扩展动作</span>
+                  <div id="ext-right-pills" class="ext-mini-pills" role="tablist" aria-label="扩展动作槽位切换"></div>
                 </div>
-              </details>
+                <div id="ext-pose-cells-grid" class="pose-grid" role="grid" aria-label="当前扩展动作四格槽位"></div>
+              </div>
 
               <div id="cell-refiner" class="cell-refiner" hidden>
                 <div class="refiner-head">
