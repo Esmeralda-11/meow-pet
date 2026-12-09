@@ -72,7 +72,6 @@ var (
 	procGetWindowRect            = user32.NewProc("GetWindowRect")
 	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
 	procIsZoomed                 = user32.NewProc("IsZoomed")
-	procMessageBoxW              = user32.NewProc("MessageBoxW")
 	procGetDC                    = user32.NewProc("GetDC")
 	procReleaseDC                = user32.NewProc("ReleaseDC")
 	procDrawTextW                = user32.NewProc("DrawTextW")
@@ -150,12 +149,6 @@ const (
 	vkW         = 0x57
 	hotKeyID    = 1
 	timerTickID = 1
-
-	mbYesNo         = 0x00000004
-	mbIconWarning   = 0x00000030
-	mbSystemModal   = 0x00001000
-	mbSetForeground = 0x00010000
-	idYes           = 6
 )
 
 type wndClassExW struct {
@@ -214,12 +207,6 @@ type bitmapInfo struct {
 
 type blendFunction struct {
 	BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat byte
-}
-
-type subagentActor struct {
-	item          SubagentItem
-	body          *CatActor
-	localOverride *bool
 }
 
 type dibSurface struct {
@@ -288,14 +275,11 @@ type OverlayHost struct {
 	fontMain    uintptr
 	fontSm      uintptr
 
-	mainBody     *CatActor
-	subActors    []*subagentActor
-	activePack   string
-	activeVar    string
-	subOverrides map[string]bool
+	mainBody   *CatActor
+	activePack string
+	activeVar  string
 
 	lastMainPose PetPose
-	lastSubPoses []PetPose
 
 	draggingBody   *CatActor
 	lastTick       time.Time
@@ -319,18 +303,16 @@ type OverlayHost struct {
 
 func NewOverlayHost(ctrl *AppController) *OverlayHost {
 	o := &OverlayHost{
-		ctrl:         ctrl,
-		dpiScale:     1.0,
-		subOverrides: make(map[string]bool),
-		lastTick:     time.Now(),
-		stopCh:       make(chan struct{}),
+		ctrl:     ctrl,
+		dpiScale: 1.0,
+		lastTick: time.Now(),
+		stopCh:   make(chan struct{}),
 	}
 	o.perchAtomic.Store(true)
 	return o
 }
 
 func enableWindowsHiDPI() {
-	// Per-Monitor V2 = DPI_AWARENESS_CONTEXT(-4) = ^uintptr(3), Per-Monitor V1 = ^uintptr(2)
 	if procSetProcessDpiAwarenessContext.Find() == nil {
 		if r, _, _ := procSetProcessDpiAwarenessContext.Call(^uintptr(3)); r != 0 {
 			return
@@ -391,16 +373,14 @@ func (o *OverlayHost) rebuildDpiFonts() {
 }
 
 type winGlassPalette struct {
-	isDark                         bool
-	fillR, fillG, fillB, fillA     uint8
-	borderR, borderG, borderB      uint8
-	borderA                        uint8
-	divR, divG, divB, divA         uint8
-	textR, textG, textB            uint8
-	subR, subG, subB, subA         uint8
-	trackR, trackG, trackB, trackA uint8
-	shadowOffY, shadowSpread       int
-	shadowAlpha                    uint8
+	isDark                    bool
+	fillR, fillG, fillB       uint8
+	fillA                     uint8
+	borderR, borderG, borderB uint8
+	borderA                   uint8
+	textR, textG, textB       uint8
+	shadowOffY, shadowSpread  int
+	shadowAlpha               uint8
 }
 
 func (o *OverlayHost) currentGlassPalette(nowSec float64) winGlassPalette {
@@ -430,10 +410,7 @@ func (o *OverlayHost) currentGlassPalette(nowSec float64) winGlassPalette {
 			isDark: true,
 			fillR:  28, fillG: 29, fillB: 27, fillA: 224,
 			borderR: 255, borderG: 255, borderB: 255, borderA: 36,
-			divR: 255, divG: 255, divB: 255, divA: 41,
 			textR: 245, textG: 246, textB: 243,
-			subR: 245, subG: 246, subB: 243, subA: 173,
-			trackR: 255, trackG: 255, trackB: 255, trackA: 41,
 			shadowOffY:   maxInt(2, int(math.Round(3.0*o.dpiScale))),
 			shadowSpread: maxInt(4, int(math.Round(5.0*o.dpiScale))),
 			shadowAlpha:  68,
@@ -443,10 +420,7 @@ func (o *OverlayHost) currentGlassPalette(nowSec float64) winGlassPalette {
 		isDark: false,
 		fillR:  252, fillG: 251, fillB: 248, fillA: 230,
 		borderR: 28, borderG: 28, borderB: 30, borderA: 31,
-		divR: 28, divG: 28, divB: 30, divA: 36,
 		textR: 28, textG: 28, textB: 30,
-		subR: 28, subG: 28, subB: 30, subA: 158,
-		trackR: 28, trackG: 28, trackB: 30, trackA: 26,
 		shadowOffY:   maxInt(2, int(math.Round(2.0*o.dpiScale))),
 		shadowSpread: maxInt(3, int(math.Round(4.0*o.dpiScale))),
 		shadowAlpha:  26,
@@ -592,14 +566,6 @@ func (o *OverlayHost) RequestResetPosition() {
 	}
 }
 
-func (o *OverlayHost) ClearSubagentOverrides() {
-	o.subOverrides = make(map[string]bool)
-	for _, sa := range o.subActors {
-		sa.localOverride = nil
-	}
-	o.RequestSync()
-}
-
 func (o *OverlayHost) Stop() {
 	if o.stopped {
 		return
@@ -609,33 +575,6 @@ func (o *OverlayHost) Stop() {
 	if o.hwnd != 0 {
 		procPostMessageW.Call(o.hwnd, wmAppQuit, 0, 0)
 	}
-}
-
-func (o *OverlayHost) PresentApprovalDialog(req ApprovalRequest) {
-	go func() {
-		title := req.Title
-		if strings.TrimSpace(title) == "" {
-			title = "MeowPet 高危命令确认"
-		}
-		var sb strings.Builder
-		sb.WriteString("AI 正在请求执行以下操作，是否允许？\n\n")
-		if req.Command != "" {
-			sb.WriteString("命令：" + req.Command + "\n")
-		}
-		if req.RiskReason != "" {
-			sb.WriteString("风险提示：" + req.RiskReason + "\n")
-		}
-		sb.WriteString("\n点击「是(Y)」放行，点击「否(N)」拒绝。")
-
-		tPtr, _ := syscall.UTF16PtrFromString(title)
-		bPtr, _ := syscall.UTF16PtrFromString(sb.String())
-		res, _, _ := procMessageBoxW.Call(0, uintptr(unsafe.Pointer(bPtr)), uintptr(unsafe.Pointer(tPtr)), mbYesNo|mbIconWarning|mbSystemModal|mbSetForeground)
-		decision := "deny"
-		if res == idYes {
-			decision = "allow"
-		}
-		o.ctrl.RespondApproval(req.ID, decision)
-	}()
 }
 
 func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
@@ -665,9 +604,6 @@ func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			}
 			o.mainBody.SetWorkArea(float64(o.primaryWork.Left), float64(o.primaryWork.Top), float64(o.primaryWork.Right), float64(o.primaryWork.Bottom))
 			o.mainBody.ResetToBottomRight()
-			for _, sa := range o.subActors {
-				o.snapActorToNearestMonitor(sa.body)
-			}
 			o.renderFrame(true)
 		}
 		return 0
@@ -682,10 +618,6 @@ func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		if o.mainBody != nil {
 			o.mainBody.Scale = st.MainScale * o.dpiScale
 			o.snapActorToNearestMonitor(o.mainBody)
-		}
-		for _, sa := range o.subActors {
-			sa.body.Scale = st.SubagentScale * o.dpiScale
-			o.snapActorToNearestMonitor(sa.body)
 		}
 		o.renderFrame(true)
 		return 0
@@ -801,7 +733,7 @@ func (o *OverlayHost) syncFromController() {
 		o.activePack, o.activeVar = st.PackID, st.VariantID
 		if o.mainBody == nil {
 			startX := float64(o.primaryWork.Right) - 120.0*o.dpiScale
-			o.mainBody = NewCatActor("main", false, atlas,
+			o.mainBody = NewCatActor("main", atlas,
 				float64(o.primaryWork.Left), float64(o.primaryWork.Top),
 				float64(o.primaryWork.Right), float64(o.primaryWork.Bottom),
 				effMainScale, startX, true)
@@ -822,52 +754,9 @@ func (o *OverlayHost) syncFromController() {
 		o.mainBody.MarkDirty()
 	}
 
-	o.syncSubagents(snap.Subagents, st.SubagentScale*o.dpiScale)
 	if !o.isHidden {
 		o.renderFrame(true)
 	}
-}
-
-func (o *OverlayHost) syncSubagents(items []SubagentItem, subScale float64) {
-	existing := make(map[string]*subagentActor, len(o.subActors))
-	for _, sa := range o.subActors {
-		existing[sa.item.ID] = sa
-	}
-	next := make([]*subagentActor, 0, len(items))
-	hostWork := o.primaryWork
-	stepOff := 96.0 * o.dpiScale
-	baseX := float64(hostWork.Right) - 210.0*o.dpiScale
-	if o.mainBody != nil {
-		hostWork = winRect{
-			Left: int32(math.Round(o.mainBody.WorkLeft)), Top: int32(math.Round(o.mainBody.WorkTop)),
-			Right: int32(math.Round(o.mainBody.WorkRight)), Bottom: int32(math.Round(o.mainBody.WorkBottom)),
-		}
-		baseX = o.mainBody.X - 110.0*o.dpiScale
-	}
-	for i, it := range items {
-		if sa, ok := existing[it.ID]; ok {
-			sa.item = it
-			sa.body.Scale = subScale
-			sa.body.SetExternalStatus(it.Status)
-			next = append(next, sa)
-			continue
-		}
-		atlas := o.ctrl.PickSubagentAtlas(i)
-		pad := 70.0 * o.dpiScale
-		sx := clampFloat(baseX-float64(i)*stepOff, float64(hostWork.Left)+pad, float64(hostWork.Right)-pad)
-		body := NewCatActor(it.ID, true, atlas,
-			float64(hostWork.Left), float64(hostWork.Top),
-			float64(hostWork.Right), float64(hostWork.Bottom),
-			subScale, sx, true)
-		body.SetExternalStatus(it.Status)
-		var ov *bool
-		if v, ok := o.subOverrides[it.ID]; ok {
-			val := v
-			ov = &val
-		}
-		next = append(next, &subagentActor{item: it, body: body, localOverride: ov})
-	}
-	o.subActors = next
 }
 
 func (o *OverlayHost) ensureTimer(intervalMs uint32) {
@@ -910,29 +799,13 @@ func (o *OverlayHost) onTick() {
 		if o.draggingBody != nil {
 			o.syncDraggingMonitor(pt)
 		}
-		px, py := float64(pt.X), float64(pt.Y)
-		o.mainBody.UpdateCursor(px, py, nowSec)
-		for _, sa := range o.subActors {
-			sa.body.UpdateCursor(px, py, nowSec)
-		}
+		o.mainBody.UpdateCursor(float64(pt.X), float64(pt.Y), nowSec)
 	}
 
 	o.mainBody.Step(dt, nowSec, st.Roam, st.Temperament)
 	interactive := o.draggingBody != nil || o.mainBody.IsInteractiveMotion()
 	highFreq := o.mainBody.IsHighFreqActive(nowSec) || o.speechText != ""
 	anyDirty := o.mainBody.IsVisuallyDirty()
-	for _, sa := range o.subActors {
-		sa.body.Step(dt, nowSec, "off", st.Temperament)
-		if sa.body.IsInteractiveMotion() {
-			interactive = true
-		}
-		if sa.body.IsHighFreqActive(nowSec) {
-			highFreq = true
-		}
-		if sa.body.IsVisuallyDirty() {
-			anyDirty = true
-		}
-	}
 
 	o.ensureTimer(uint32(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, highFreq)))
 	if anyDirty || interactive || o.speechText != "" {
@@ -940,24 +813,14 @@ func (o *OverlayHost) onTick() {
 	}
 }
 
-func (o *OverlayHost) hitTestActor(px, py float64) (*CatActor, *subagentActor) {
-	for i := len(o.subActors) - 1; i >= 0; i-- {
-		if i < len(o.lastSubPoses) && o.subActors[i].body.Atlas != nil && o.subActors[i].body.Atlas.HitTestPoseOpaque(o.lastSubPoses[i], px, py) {
-			return o.subActors[i].body, o.subActors[i]
-		}
-	}
+func (o *OverlayHost) hitTestActor(px, py float64) *CatActor {
 	if o.mainBody != nil && o.mainBody.Atlas != nil && o.mainBody.Atlas.HitTestPoseOpaque(o.lastMainPose, px, py) {
-		return o.mainBody, nil
-	}
-	for i := len(o.subActors) - 1; i >= 0; i-- {
-		if o.subActors[i].body.HitTest(px, py) {
-			return o.subActors[i].body, o.subActors[i]
-		}
+		return o.mainBody
 	}
 	if o.mainBody != nil && o.mainBody.HitTest(px, py) {
-		return o.mainBody, nil
+		return o.mainBody
 	}
-	return nil, nil
+	return nil
 }
 
 func (o *OverlayHost) snapActorToNearestMonitor(body *CatActor) {
@@ -990,7 +853,7 @@ func (o *OverlayHost) onPointerDown() {
 		return
 	}
 	px, py := float64(pt.X), float64(pt.Y)
-	body, _ := o.hitTestActor(px, py)
+	body := o.hitTestActor(px, py)
 	if body == nil {
 		return
 	}
@@ -1035,8 +898,7 @@ func (o *OverlayHost) onRightClick() {
 	if !ok {
 		return
 	}
-	_, sub := o.hitTestActor(float64(pt.X), float64(pt.Y))
-	o.showContextMenu(pt.X, pt.Y, sub)
+	o.showContextMenu(pt.X, pt.Y)
 }
 
 func (o *OverlayHost) renderFrame(force bool) {
@@ -1048,32 +910,16 @@ func (o *OverlayHost) renderFrame(force bool) {
 	st := snap.Settings
 
 	mainPose := o.mainBody.CurrentPose(nowSec, st.Temperament)
-	subPoses := make([]PetPose, len(o.subActors))
-	for i, sa := range o.subActors {
-		subPoses[i] = sa.body.CurrentPose(nowSec, st.Temperament)
-	}
 	o.lastMainPose = mainPose
-	o.lastSubPoses = subPoses
 
 	padX := 140.0 * o.dpiScale
 	padY := 108.0 * o.dpiScale
-	subPadX := 115.0 * o.dpiScale
-	subPadY := 84.0 * o.dpiScale
 	minX, maxX := mainPose.DrawLeft-padX, mainPose.DrawLeft+float64(mainPose.DrawW)+padX
 	minY := math.Min(mainPose.HeadTopY-padY, mainPose.ShadowY-mainPose.ShadowRY-8)
 	maxY := math.Max(mainPose.DrawTop+float64(mainPose.DrawH), mainPose.ShadowY+mainPose.ShadowRY) + 18*o.dpiScale
 	for _, p := range o.mainBody.Particles {
 		minX, maxX = math.Min(minX, p.X-18), math.Max(maxX, p.X+18)
 		minY, maxY = math.Min(minY, p.Y-18), math.Max(maxY, p.Y+18)
-	}
-	for i, sp := range subPoses {
-		minX, maxX = math.Min(minX, sp.DrawLeft-subPadX), math.Max(maxX, sp.DrawLeft+float64(sp.DrawW)+subPadX)
-		minY = math.Min(minY, math.Min(sp.HeadTopY-subPadY, sp.ShadowY-sp.ShadowRY-8))
-		maxY = math.Max(maxY, math.Max(sp.DrawTop+float64(sp.DrawH), sp.ShadowY+sp.ShadowRY)+16*o.dpiScale)
-		for _, p := range o.subActors[i].body.Particles {
-			minX, maxX = math.Min(minX, p.X-18), math.Max(maxX, p.X+18)
-			minY, maxY = math.Min(minY, p.Y-18), math.Max(maxY, p.Y+18)
-		}
 	}
 
 	vr := o.virtualRect
@@ -1102,14 +948,13 @@ func (o *OverlayHost) renderFrame(force bool) {
 	}
 
 	pal := o.currentGlassPalette(nowSec)
-	teleText := FormatCapsuleTelemetryForStatus(snap.Telemetry, snap.Status, st.ShowTelemetryBar)
-	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%s|%s|%s|%s|%v|%d|%d",
+	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%s|%s|%s|%v|%d",
 		winX, winY, needW, needH,
 		mainPose.Row, mainPose.Col, mainPose.Mirrored, mainPose.TiltDeg,
 		mainPose.DrawW, mainPose.DrawH, int(math.Round(mainPose.DrawLeft)), int(math.Round(mainPose.DrawTop)),
-		snap.Status, snap.Badge, teleText, o.speechText, pal.isDark, len(o.mainBody.Particles), len(o.subActors),
+		snap.Status, snap.Badge, o.speechText, pal.isDark, len(o.mainBody.Particles),
 	)
-	if !force && len(o.subActors) == 0 && len(o.mainBody.Particles) == 0 && stateHash == o.lastStateHash {
+	if !force && len(o.mainBody.Particles) == 0 && stateHash == o.lastStateHash {
 		return
 	}
 	o.lastStateHash = stateHash
@@ -1122,18 +967,10 @@ func (o *OverlayHost) renderFrame(force bool) {
 	}
 	clear(o.canvas.pixels)
 
-	for i, sa := range o.subActors {
-		sp := subPoses[i]
-		o.drawShadow(winX, winY, sp)
-		o.blitNRGBA(sp.Frame, int(math.Round(sp.DrawLeft))-winX, int(math.Round(sp.DrawTop))-winY)
-		o.drawParticles(winX, winY, sa.body.Particles)
-		o.drawSubagentHUD(winX, winY, sa, sp, st, pal)
-	}
-
 	o.drawShadow(winX, winY, mainPose)
 	o.blitNRGBA(mainPose.Frame, int(math.Round(mainPose.DrawLeft))-winX, int(math.Round(mainPose.DrawTop))-winY)
 	o.drawParticles(winX, winY, o.mainBody.Particles)
-	o.drawMainHUD(winX, winY, mainPose, snap, teleText, pal)
+	o.drawMainHUD(winX, winY, mainPose, snap, pal)
 
 	screenDC, _, _ := procGetDC.Call(0)
 	ptDst := winPoint{X: int32(winX), Y: int32(winY)}
@@ -1156,7 +993,6 @@ func (o *OverlayHost) drawGlassCapsule(x, y, w, h, radius int, pal winGlassPalet
 		return
 	}
 	rad := float64(minInt(radius, minInt(w/2, h/2)))
-	// 柔和外投影
 	sp := pal.shadowSpread
 	if sp > 0 && pal.shadowAlpha > 0 {
 		sx0, sy0 := maxInt(0, x-sp), maxInt(0, y+pal.shadowOffY-sp)
@@ -1176,7 +1012,6 @@ func (o *OverlayHost) drawGlassCapsule(x, y, w, h, radius int, pal winGlassPalet
 		}
 	}
 
-	// 暖磨砂轻玻璃底色 + 1px 抗锯齿细描边（含底部可选 5pt 小指向尾尖）
 	halfBase := float64(maxInt(4, o.scPx(5.0)))
 	x0, y0 := maxInt(0, x), maxInt(0, y)
 	x1, y1 := minInt(o.canvas.w, x+w), minInt(o.canvas.h, y+h+tailH)
@@ -1204,7 +1039,7 @@ func (o *OverlayHost) drawGlassCapsule(x, y, w, h, radius int, pal winGlassPalet
 	}
 }
 
-func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnapshot, teleText string, pal winGlassPalette) {
+func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnapshot, pal winGlassPalette) {
 	st := snap.Settings
 	cx := int(math.Round(pose.HeadX)) - winX
 	curBottom := int(math.Round(pose.HeadTopY)) - winY - o.scPx(6)
@@ -1217,70 +1052,25 @@ func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnaps
 		}
 		badge = truncateRunes(badge, 18)
 	}
-	tele := strings.TrimSpace(teleText)
 
-	// 主猫状态 + 遥测合二为一轻玻璃胶囊（24pt 高、12pt 圆角、左右 10pt 内边距）
-	if badge != "" || tele != "" {
+	// 主猫极简状态轻玻璃胶囊（24pt 高、12pt 圆角、左右 10pt 内边距）
+	if badge != "" {
 		pillH := maxInt(22, o.scPx(24))
 		padX := o.scPx(10)
 		dotD := maxInt(6, o.scPx(6.5))
 		gapDot := o.scPx(5.5)
-		gapDiv := o.scPx(6)
-		badgeW := 0
-		if badge != "" {
-			badgeW = minInt(o.scPx(136), o.measureText(o.fontSm, badge))
-		}
-		teleW := 0
-		if tele != "" {
-			maxTeleW := o.scPx(150)
-			if badge == "" {
-				maxTeleW = o.scPx(176)
-			}
-			teleW = minInt(maxTeleW, o.measureText(o.fontSm, tele))
-		}
-		totalW := padX * 2
-		if badge != "" {
-			totalW += dotD + gapDot + badgeW
-		}
-		if badge != "" && tele != "" {
-			totalW += gapDiv*2 + 1
-		}
-		if tele != "" {
-			totalW += teleW
-		}
-		minPillW := o.scPx(54)
-		if badge == "" {
-			minPillW = pillH
-		}
-		pw := clampInt(totalW, minPillW, o.scPx(284))
+		badgeW := minInt(o.scPx(136), o.measureText(o.fontSm, badge))
+		totalW := padX*2 + dotD + gapDot + badgeW
+		pw := clampInt(totalW, o.scPx(54), o.scPx(220))
 		px := clampInt(cx-pw/2, 6, o.canvas.w-pw-6)
 		py := curBottom - pillH
 		if py >= 4 {
 			o.drawGlassCapsule(px, py, pw, pillH, o.scPx(12), pal, 0, 0)
-			if badge == "" && tele != "" {
-				o.renderTextBlitAlpha(o.fontSm, tele, px, py, pw, pillH, pal.subR, pal.subG, pal.subB, pal.subA, true, false)
-			} else {
-				curX := px + padX
-				if badge != "" {
-					dr, dg, db := statusDotRGB(snap.Status)
-					o.fillCircle(curX+dotD/2, py+pillH/2, float64(dotD)*0.5, dr, dg, db, 255)
-					curX += dotD + gapDot
-					o.drawTextLeftAlpha(o.fontSm, badge, curX, py, badgeW+4, pillH, pal.textR, pal.textG, pal.textB, 255)
-					curX += badgeW
-				}
-				if badge != "" && tele != "" {
-					curX += gapDiv
-					divH := maxInt(8, o.scPx(10))
-					divY := py + (pillH-divH)/2
-					for yy := divY; yy < divY+divH; yy++ {
-						o.blendPixel(curX, yy, pal.divR, pal.divG, pal.divB, pal.divA)
-					}
-					curX += 1 + gapDiv
-				}
-				if tele != "" {
-					o.drawTextLeftAlpha(o.fontSm, tele, curX, py, maxInt(8, px+pw-padX-curX+2), pillH, pal.subR, pal.subG, pal.subB, pal.subA)
-				}
-			}
+			curX := px + padX
+			dr, dg, db := statusDotRGB(snap.Status)
+			o.fillCircle(curX+dotD/2, py+pillH/2, float64(dotD)*0.5, dr, dg, db, 255)
+			curX += dotD + gapDot
+			o.drawTextLeftAlpha(o.fontSm, badge, curX, py, badgeW+4, pillH, pal.textR, pal.textG, pal.textB, 255)
 			curBottom = py - o.scPx(6)
 		}
 	}
@@ -1306,94 +1096,6 @@ func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnaps
 				o.renderMultilineCenteredText(o.fontMain, msg, px+(bw-tw)/2, py+(bh-th)/2, tw+2, th+2, pal.textR, pal.textG, pal.textB, 255)
 			}
 		}
-	}
-}
-
-func (o *OverlayHost) drawSubagentHUD(winX, winY int, sa *subagentActor, pose PetPose, st PetSettings, pal winGlassPalette) {
-	visible := st.ShowSubagentHud
-	if sa.localOverride != nil {
-		visible = *sa.localOverride
-	}
-	if !visible {
-		return
-	}
-	showName := st.ShowSubagentName
-	prog := truncateRunes(strings.TrimSpace(sa.item.ProgressText), 18)
-	showProg := st.ShowSubagentProgress && prog != ""
-	showBar := st.ShowSubagentBar && sa.item.ProgressPercent != nil
-	if !showName && !showProg && !showBar {
-		return
-	}
-	cx := int(math.Round(pose.HeadX)) - winX
-	name := truncateRunes(firstNonEmpty(sa.item.Name, sa.item.Role, sa.item.ID), 16)
-	padX := o.scPx(9)
-	dotD := maxInt(5, o.scPx(6))
-
-	contentW := o.scPx(60)
-	if showName {
-		contentW = maxInt(contentW, padX*2+dotD+o.scPx(5)+o.measureText(o.fontSm, name))
-	}
-	if showProg {
-		contentW = maxInt(contentW, padX*2+o.measureText(o.fontSm, prog))
-	}
-	if showBar {
-		contentW = maxInt(contentW, o.scPx(88))
-	}
-	pw := clampInt(contentW, o.scPx(68), o.scPx(196))
-	singleRow := (showName && !showProg && !showBar) || (!showName && showProg && !showBar)
-	rowH := o.scPx(15)
-	ph := o.scPx(22)
-	if !singleRow {
-		ph = o.scPx(10)
-		if showName {
-			ph += rowH
-		}
-		if showName && showProg {
-			ph += o.scPx(2)
-		}
-		if showProg {
-			ph += rowH
-		}
-		if showBar {
-			ph += o.scPx(8)
-		}
-	}
-
-	px := clampInt(cx-pw/2, 4, o.canvas.w-pw-4)
-	py := maxInt(4, int(math.Round(pose.HeadTopY))-winY-ph-o.scPx(6))
-	o.drawGlassCapsule(px, py, pw, ph, o.scPx(11), pal, 0, 0)
-
-	if singleRow {
-		if showName {
-			dr, dg, db := statusDotRGB(sa.item.Status)
-			o.fillCircle(px+padX+dotD/2, py+ph/2, float64(dotD)*0.5, dr, dg, db, 255)
-			nx := px + padX + dotD + o.scPx(5)
-			o.drawTextLeftAlpha(o.fontSm, name, nx, py, pw-(nx-px)-padX+2, ph, pal.textR, pal.textG, pal.textB, 255)
-		} else {
-			o.drawTextLeftAlpha(o.fontSm, prog, px+padX, py, pw-padX*2+2, ph, pal.subR, pal.subG, pal.subB, pal.subA)
-		}
-		return
-	}
-
-	cy := py + o.scPx(5)
-	if showName {
-		dr, dg, db := statusDotRGB(sa.item.Status)
-		o.fillCircle(px+padX+dotD/2, cy+rowH/2, float64(dotD)*0.5, dr, dg, db, 255)
-		nx := px + padX + dotD + o.scPx(5)
-		o.drawTextLeftAlpha(o.fontSm, name, nx, cy, pw-(nx-px)-padX+2, rowH, pal.textR, pal.textG, pal.textB, 255)
-		cy += rowH + o.scPx(2)
-	}
-	if showProg {
-		o.drawTextLeftAlpha(o.fontSm, prog, px+padX, cy, pw-padX*2+2, rowH, pal.subR, pal.subG, pal.subB, pal.subA)
-		cy += rowH
-	}
-	if showBar && sa.item.ProgressPercent != nil {
-		pct := clampFloat(float64(*sa.item.ProgressPercent), 0, 100) / 100.0
-		barW := pw - padX*2
-		barH := maxInt(3, o.scPx(3.5))
-		by := cy + o.scPx(3)
-		o.fillRoundedRect(px+padX, by, barW, barH, 2, pal.trackR, pal.trackG, pal.trackB, pal.trackA)
-		o.fillRoundedRect(px+padX, by, maxInt(4, int(math.Round(float64(barW)*pct))), barH, 2, 16, 185, 129, 240)
 	}
 }
 
@@ -1482,25 +1184,6 @@ func (o *OverlayHost) fillCircle(cx, cy int, radius float64, r, g, b, a uint8) {
 		for x := x0; x <= x1; x++ {
 			if cov := clampFloat(radius+0.5-math.Hypot(float64(x-cx), float64(y-cy)), 0, 1); cov > 0 {
 				o.blendPixel(x, y, r, g, b, uint8(math.Round(cov*float64(a))))
-			}
-		}
-	}
-}
-
-func (o *OverlayHost) fillRoundedRect(x, y, w, h, radius int, r, g, b, a uint8) {
-	if w <= 0 || h <= 0 {
-		return
-	}
-	rad := float64(minInt(radius, minInt(w/2, h/2)))
-	x0, y0, x1, y1 := maxInt(0, x), maxInt(0, y), minInt(o.canvas.w, x+w), minInt(o.canvas.h, y+h)
-	for py := y0; py < y1; py++ {
-		ly := float64(py-y) + 0.5
-		for px := x0; px < x1; px++ {
-			lx := float64(px-x) + 0.5
-			dx := math.Max(0, math.Max(rad-lx, lx-(float64(w)-rad)))
-			dy := math.Max(0, math.Max(rad-ly, ly-(float64(h)-rad)))
-			if cov := clampFloat(rad+0.5-math.Hypot(dx, dy), 0, 1); cov > 0 {
-				o.blendPixel(px, py, r, g, b, uint8(math.Round(cov*float64(a))))
 			}
 		}
 	}

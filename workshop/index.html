@@ -46,16 +46,6 @@
     </div>
   </header>
 
-  <section id="approval-bar" class="approval-bar" hidden>
-    <div class="approval-inner">
-      <div class="approval-copy"><span class="approval-badge">高危操作待确认</span><code id="approval-cmd" class="approval-cmd"></code></div>
-      <div class="row-inline">
-        <button type="button" id="btn-approve-deny" class="btn btn-danger btn-sm">拦截</button>
-        <button type="button" id="btn-approve-allow" class="btn btn-primary btn-sm">允许</button>
-      </div>
-    </div>
-  </section>
-
   <main class="container">
     <!-- 1. 我的猫咪 -->
     <section id="panel-gallery" class="tab-panel" role="tabpanel">
@@ -334,28 +324,11 @@
             <div id="agents-list" class="agents-list"></div>
           </div>
 
-          <div class="lab-subhead">伴读状态与安全设置</div>
+          <div class="lab-subhead">伴读状态设置</div>
           <div class="set-row"><div class="set-copy"><span class="set-label">开启伴读联动</span><span class="set-note">根据助手工作事件自动切换思考与专注动作</span></div><input id="chk-geek-enabled" class="switch" type="checkbox" aria-label="开启伴读联动" /></div>
           <div class="set-row"><span class="set-label">头顶气泡</span><input id="chk-speech" class="switch" type="checkbox" aria-label="头顶气泡" /></div>
           <div class="set-row"><span class="set-label">状态标签</span><input id="chk-status-pill" class="switch" type="checkbox" aria-label="状态标签" /></div>
-          <div class="set-row"><div class="set-copy"><span class="set-label">会话遥测</span><span class="set-note">有令牌数据时显示上下文占比与速率，其他助手自动显示当前耗时与工具次数</span></div><input id="chk-telemetry" class="switch" type="checkbox" aria-label="会话遥测" /></div>
-          <div class="set-row"><span class="set-label">子代理体型比例</span><div class="range-wrap"><input id="rng-sub-scale" type="range" min="0.30" max="1.35" step="0.05" aria-label="子代理体型比例" /><span id="val-sub-scale" class="range-val">75%</span></div></div>
-          <div class="set-row"><span class="set-label">子代理头顶信息</span><input id="chk-sub-hud" class="switch" type="checkbox" aria-label="子代理头顶信息" /></div>
-          <div id="sub-hud-children" class="set-children">
-            <div class="set-row set-row-sub"><span class="set-label">角色名称</span><input id="chk-sub-name" class="switch" type="checkbox" aria-label="角色名称" /></div>
-            <div class="set-row set-row-sub"><span class="set-label">任务进度文字</span><input id="chk-sub-progress" class="switch" type="checkbox" aria-label="任务进度文字" /></div>
-            <div class="set-row set-row-sub"><span class="set-label">微型进度条</span><input id="chk-sub-bar" class="switch" type="checkbox" aria-label="微型进度条" /></div>
-          </div>
-          <div class="set-row">
-            <span class="set-label">高危命令拦截</span>
-            <div class="seg" id="seg-safety-gate" role="radiogroup" aria-label="高危命令拦截">
-              <button type="button" class="seg-btn" data-gate="all">全部</button>
-              <button type="button" class="seg-btn" data-gate="risky">仅高危</button>
-              <button type="button" class="seg-btn" data-gate="off">关闭</button>
-            </div>
-          </div>
           <div class="set-row"><span id="lbl-click-lock" class="set-label">鼠标穿透锁定（⌥⇧W）</span><input id="chk-click-lock" class="switch" type="checkbox" aria-label="鼠标穿透锁定" /></div>
-          <div class="set-row"><span class="set-label">测试子代理</span><div class="row-inline"><button type="button" id="btn-test-subs" class="btn btn-sm">放出测试子代理</button><button type="button" id="btn-clear-subs" class="btn btn-sm">清空</button></div></div>
         </div>
       </details>
     </section>

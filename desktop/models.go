@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"math"
 )
 
 const (
@@ -20,27 +18,18 @@ const (
 )
 
 type PetSettings struct {
-	PackID               string  `json:"packId"`
-	VariantID            string  `json:"variantId"`
-	PetHidden            bool    `json:"petHidden"`
-	TrayHidden           bool    `json:"trayHidden"`
-	Roam                 string  `json:"roam"`
-	Temperament          string  `json:"temperament"`
-	MainScale            float64 `json:"mainScale"`
-	SubagentScale        float64 `json:"subagentScale"`
-	ShowTelemetryBar     bool    `json:"showTelemetryBar"`
-	ShowSpeechBubble     bool    `json:"showSpeechBubble"`
-	ShowStatusPill       bool    `json:"showStatusPill"`
-	ShowSubagentHud      bool    `json:"showSubagentHud"`
-	ShowSubagentName     bool    `json:"showSubagentName"`
-	ShowSubagentProgress bool    `json:"showSubagentProgress"`
-	ShowSubagentBar      bool    `json:"showSubagentBar"`
-	SoundOn              bool    `json:"soundOn"`
-	SafetyGateEnabled    bool    `json:"safetyGateEnabled"`
-	InterceptRiskyOnly   bool    `json:"interceptRiskyOnly"`
-	InterceptAllCommands bool    `json:"interceptAllCommands"`
-	ClickThroughLocked   bool    `json:"clickThroughLocked"`
-	ClientFilter         string  `json:"clientFilter"`
+	PackID             string  `json:"packId"`
+	VariantID          string  `json:"variantId"`
+	PetHidden          bool    `json:"petHidden"`
+	TrayHidden         bool    `json:"trayHidden"`
+	Roam               string  `json:"roam"`
+	Temperament        string  `json:"temperament"`
+	MainScale          float64 `json:"mainScale"`
+	ShowSpeechBubble   bool    `json:"showSpeechBubble"`
+	ShowStatusPill     bool    `json:"showStatusPill"`
+	SoundOn            bool    `json:"soundOn"`
+	ClickThroughLocked bool    `json:"clickThroughLocked"`
+	ClientFilter       string  `json:"clientFilter"`
 
 	SettingsVersion      int  `json:"settingsVersion,omitempty"`
 	PerchOnWindows       bool `json:"perchOnWindows"`
@@ -53,11 +42,9 @@ type PetSettings struct {
 func DefaultPetSettings() PetSettings {
 	return PetSettings{
 		PackID: "dahei", VariantID: "dahei", PetHidden: false, TrayHidden: false,
-		Roam: "free", Temperament: "daily", MainScale: 1.0, SubagentScale: 0.75,
-		ShowTelemetryBar: true, ShowSpeechBubble: true, ShowStatusPill: true,
-		ShowSubagentHud: true, ShowSubagentName: true, ShowSubagentProgress: true, ShowSubagentBar: true,
-		SoundOn: false, SafetyGateEnabled: true, InterceptRiskyOnly: true, InterceptAllCommands: false,
-		ClickThroughLocked: false, ClientFilter: "auto",
+		Roam: "free", Temperament: "daily", MainScale: 1.0,
+		ShowSpeechBubble: true, ShowStatusPill: true,
+		SoundOn: false, ClickThroughLocked: false, ClientFilter: "auto",
 		SettingsVersion: 2, PerchOnWindows: true, PowerSaverFps: 60, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: false,
 	}
 }
@@ -69,7 +56,6 @@ func (s *PetSettings) Sanitize() {
 		s.SettingsVersion = 2
 	}
 	s.MainScale = clampFloat(s.MainScale, 0.35, 1.40)
-	s.SubagentScale = clampFloat(s.SubagentScale, 0.30, 1.35)
 	if s.Roam != "free" && s.Roam != "off" {
 		s.Roam = "free"
 	}
@@ -105,27 +91,18 @@ func (s *PetSettings) Sanitize() {
 }
 
 type PetSettingsPatch struct {
-	PackID               *string  `json:"packId"`
-	VariantID            *string  `json:"variantId"`
-	PetHidden            *bool    `json:"petHidden"`
-	TrayHidden           *bool    `json:"trayHidden"`
-	Roam                 *string  `json:"roam"`
-	Temperament          *string  `json:"temperament"`
-	MainScale            *float64 `json:"mainScale"`
-	SubagentScale        *float64 `json:"subagentScale"`
-	ShowTelemetryBar     *bool    `json:"showTelemetryBar"`
-	ShowSpeechBubble     *bool    `json:"showSpeechBubble"`
-	ShowStatusPill       *bool    `json:"showStatusPill"`
-	ShowSubagentHud      *bool    `json:"showSubagentHud"`
-	ShowSubagentName     *bool    `json:"showSubagentName"`
-	ShowSubagentProgress *bool    `json:"showSubagentProgress"`
-	ShowSubagentBar      *bool    `json:"showSubagentBar"`
-	SoundOn              *bool    `json:"soundOn"`
-	SafetyGateEnabled    *bool    `json:"safetyGateEnabled"`
-	InterceptRiskyOnly   *bool    `json:"interceptRiskyOnly"`
-	InterceptAllCommands *bool    `json:"interceptAllCommands"`
-	ClickThroughLocked   *bool    `json:"clickThroughLocked"`
-	ClientFilter         *string  `json:"clientFilter"`
+	PackID             *string  `json:"packId"`
+	VariantID          *string  `json:"variantId"`
+	PetHidden          *bool    `json:"petHidden"`
+	TrayHidden         *bool    `json:"trayHidden"`
+	Roam               *string  `json:"roam"`
+	Temperament        *string  `json:"temperament"`
+	MainScale          *float64 `json:"mainScale"`
+	ShowSpeechBubble   *bool    `json:"showSpeechBubble"`
+	ShowStatusPill     *bool    `json:"showStatusPill"`
+	SoundOn            *bool    `json:"soundOn"`
+	ClickThroughLocked *bool    `json:"clickThroughLocked"`
+	ClientFilter       *string  `json:"clientFilter"`
 
 	PerchOnWindows       *bool `json:"perchOnWindows"`
 	PowerSaverFps        *int  `json:"powerSaverFps"`
@@ -156,41 +133,14 @@ func (p PetSettingsPatch) Apply(t *PetSettings) {
 	if p.MainScale != nil {
 		t.MainScale = *p.MainScale
 	}
-	if p.SubagentScale != nil {
-		t.SubagentScale = *p.SubagentScale
-	}
-	if p.ShowTelemetryBar != nil {
-		t.ShowTelemetryBar = *p.ShowTelemetryBar
-	}
 	if p.ShowSpeechBubble != nil {
 		t.ShowSpeechBubble = *p.ShowSpeechBubble
 	}
 	if p.ShowStatusPill != nil {
 		t.ShowStatusPill = *p.ShowStatusPill
 	}
-	if p.ShowSubagentHud != nil {
-		t.ShowSubagentHud = *p.ShowSubagentHud
-	}
-	if p.ShowSubagentName != nil {
-		t.ShowSubagentName = *p.ShowSubagentName
-	}
-	if p.ShowSubagentProgress != nil {
-		t.ShowSubagentProgress = *p.ShowSubagentProgress
-	}
-	if p.ShowSubagentBar != nil {
-		t.ShowSubagentBar = *p.ShowSubagentBar
-	}
 	if p.SoundOn != nil {
 		t.SoundOn = *p.SoundOn
-	}
-	if p.SafetyGateEnabled != nil {
-		t.SafetyGateEnabled = *p.SafetyGateEnabled
-	}
-	if p.InterceptRiskyOnly != nil {
-		t.InterceptRiskyOnly = *p.InterceptRiskyOnly
-	}
-	if p.InterceptAllCommands != nil {
-		t.InterceptAllCommands = *p.InterceptAllCommands
 	}
 	if p.ClickThroughLocked != nil {
 		t.ClickThroughLocked = *p.ClickThroughLocked
@@ -279,151 +229,6 @@ func (p PetPack) StrippedForDisk() PetPack {
 	return out
 }
 
-type TelemetryInfo struct {
-	ContextUsed        int     `json:"contextUsed"`
-	ContextLimit       int     `json:"contextLimit"`
-	ContextPercent     float64 `json:"contextPercent"`
-	Compacted          bool    `json:"compacted"`
-	StreamTokPerSec    float64 `json:"streamTokPerSec"`
-	OverallTokPerSec   float64 `json:"overallTokPerSec"`
-	OutputTokens       int     `json:"outputTokens"`
-	InputTokens        int     `json:"inputTokens"`
-	CacheReadTokens    int     `json:"cacheReadTokens"`
-	TtftSec            float64 `json:"ttftSec"`
-	SessionDurationSec int     `json:"sessionDurationSec"`
-	ToolCalls          int     `json:"toolCalls"`
-	SourceLabel        string  `json:"sourceLabel,omitempty"`
-}
-
-type TelemetryPatch struct {
-	ContextUsed        *int     `json:"contextUsed"`
-	ContextLimit       *int     `json:"contextLimit"`
-	ContextPercent     *float64 `json:"contextPercent"`
-	Compacted          *bool    `json:"compacted"`
-	StreamTokPerSec    *float64 `json:"streamTokPerSec"`
-	OverallTokPerSec   *float64 `json:"overallTokPerSec"`
-	OutputTokens       *int     `json:"outputTokens"`
-	InputTokens        *int     `json:"inputTokens"`
-	CacheReadTokens    *int     `json:"cacheReadTokens"`
-	TtftSec            *float64 `json:"ttftSec"`
-	SessionDurationSec *int     `json:"sessionDurationSec"`
-	ToolCalls          *int     `json:"toolCalls"`
-	SourceLabel        *string  `json:"sourceLabel"`
-}
-
-func (p TelemetryPatch) Apply(t *TelemetryInfo) {
-	if p.ContextUsed != nil {
-		t.ContextUsed = *p.ContextUsed
-	}
-	if p.ContextLimit != nil {
-		t.ContextLimit = *p.ContextLimit
-	}
-	if p.ContextPercent != nil {
-		t.ContextPercent = *p.ContextPercent
-	} else if t.ContextLimit > 0 {
-		t.ContextPercent = float64(t.ContextUsed) / float64(t.ContextLimit) * 100.0
-	}
-	if p.Compacted != nil {
-		t.Compacted = *p.Compacted
-	}
-	if p.StreamTokPerSec != nil {
-		t.StreamTokPerSec = *p.StreamTokPerSec
-	}
-	if p.OverallTokPerSec != nil {
-		t.OverallTokPerSec = *p.OverallTokPerSec
-	}
-	if p.OutputTokens != nil {
-		t.OutputTokens = *p.OutputTokens
-	}
-	if p.InputTokens != nil {
-		t.InputTokens = *p.InputTokens
-	}
-	if p.CacheReadTokens != nil {
-		t.CacheReadTokens = *p.CacheReadTokens
-	}
-	if p.TtftSec != nil {
-		t.TtftSec = *p.TtftSec
-	}
-	if p.SessionDurationSec != nil {
-		t.SessionDurationSec = *p.SessionDurationSec
-	}
-	if p.ToolCalls != nil {
-		t.ToolCalls = *p.ToolCalls
-	}
-	if p.SourceLabel != nil {
-		t.SourceLabel = trimStr(*p.SourceLabel)
-	}
-}
-
-func FormatCapsuleTelemetry(t TelemetryInfo, show bool) string {
-	return FormatCapsuleTelemetryForStatus(t, "WORKING", show)
-}
-
-func FormatCapsuleTelemetryForStatus(t TelemetryInfo, status string, show bool) string {
-	if !show {
-		return ""
-	}
-	hasCtx := t.ContextLimit > 0 && (t.ContextUsed > 0 || t.ContextPercent > 0 || t.Compacted)
-	pct := t.ContextPercent
-	if pct <= 0 && t.ContextLimit > 0 && t.ContextUsed > 0 {
-		pct = float64(t.ContextUsed) / float64(t.ContextLimit) * 100.0
-	}
-	spd := t.OverallTokPerSec
-	if spd <= 0 {
-		spd = t.StreamTokPerSec
-	}
-	tokTotal := t.InputTokens + t.OutputTokens
-	if hasCtx || spd > 0 || tokTotal > 0 {
-		if hasCtx && spd > 0 {
-			return fmt.Sprintf("上下文 %.0f%% · %.0f t/s", clampFloat(pct, 0, 100), math.Round(spd))
-		}
-		if hasCtx {
-			return fmt.Sprintf("上下文 %.0f%%", clampFloat(pct, 0, 100))
-		}
-		if spd > 0 {
-			return fmt.Sprintf("%.0f t/s", math.Round(spd))
-		}
-		if tokTotal >= 1000 {
-			return fmt.Sprintf("%.1fk tok", float64(tokTotal)/1000.0)
-		}
-		return fmt.Sprintf("%d tok", tokTotal)
-	}
-	normStatus := normalizeStatus(status)
-	active := isActiveWork(normStatus)
-	if !active && t.ToolCalls <= 0 {
-		return ""
-	}
-	if (active && t.SessionDurationSec >= 2) || t.ToolCalls > 0 {
-		var dur string
-		if t.SessionDurationSec >= 60 {
-			dur = fmt.Sprintf("%dm%02ds", t.SessionDurationSec/60, t.SessionDurationSec%60)
-		} else if t.SessionDurationSec >= 2 || (active && t.SessionDurationSec > 0 && t.ToolCalls > 0) {
-			dur = fmt.Sprintf("%ds", t.SessionDurationSec)
-		}
-		if dur != "" && t.ToolCalls > 0 {
-			return fmt.Sprintf("%s · %d 工具", dur, t.ToolCalls)
-		}
-		if t.ToolCalls > 0 {
-			return fmt.Sprintf("%d 工具", t.ToolCalls)
-		}
-		return dur
-	}
-	return ""
-}
-
-type SubagentItem struct {
-	ID              string  `json:"id"`
-	Name            string  `json:"name,omitempty"`
-	Role            string  `json:"role"`
-	Status          string  `json:"status"`
-	Source          string  `json:"source,omitempty"`
-	SlotIndex       *int    `json:"slotIndex,omitempty"`
-	ProgressText    string  `json:"progressText,omitempty"`
-	ProgressPercent *int    `json:"progressPercent,omitempty"`
-	StartedAt       float64 `json:"startedAt,omitempty"`
-	UpdatedAt       float64 `json:"updatedAt,omitempty"`
-}
-
 type PetEvent struct {
 	Source       string          `json:"source"`
 	Event        string          `json:"event"`
@@ -436,32 +241,6 @@ type PetEvent struct {
 	WorkHint     string          `json:"workHint"`
 	ToolName     string          `json:"toolName"`
 	ToolArgs     json.RawMessage `json:"toolArgs,omitempty"`
-	Subagent     *SubagentItem   `json:"subagent,omitempty"`
-	Telemetry    *TelemetryPatch `json:"telemetry,omitempty"`
-}
-
-type ApprovalRequest struct {
-	ID         string  `json:"id"`
-	Command    string  `json:"command"`
-	Title      string  `json:"title,omitempty"`
-	Summary    string  `json:"summary,omitempty"`
-	ToolName   string  `json:"toolName,omitempty"`
-	Source     string  `json:"source,omitempty"`
-	RiskReason string  `json:"riskReason,omitempty"`
-	CreatedAt  float64 `json:"createdAt"`
-	TimeoutSec float64 `json:"timeoutSec"`
-}
-
-type ApprovalRequestInput struct {
-	ID         string  `json:"id"`
-	Command    string  `json:"command"`
-	Title      string  `json:"title"`
-	Summary    string  `json:"summary"`
-	ToolName   string  `json:"toolName"`
-	Source     string  `json:"source"`
-	RiskReason string  `json:"riskReason"`
-	TimeoutSec float64 `json:"timeoutSec"`
-	TimeoutMs  float64 `json:"timeoutMs"`
 }
 
 type ActiveWindowTopBar struct {
@@ -483,18 +262,15 @@ type HealthResponse struct {
 }
 
 type AppStateSnapshot struct {
-	OK               bool              `json:"ok"`
-	Settings         PetSettings       `json:"settings"`
-	Packs            []PetPack         `json:"packs"`
-	ActivePack       *PetPack          `json:"activePack,omitempty"`
-	Status           string            `json:"status"`
-	Badge            string            `json:"badge,omitempty"`
-	ThinkingText     string            `json:"thinkingText,omitempty"`
-	SpeechText       string            `json:"speechText,omitempty"`
-	ClientSource     string            `json:"clientSource"`
-	Telemetry        TelemetryInfo     `json:"telemetry"`
-	Subagents        []SubagentItem    `json:"subagents"`
-	PendingApprovals []ApprovalRequest `json:"pendingApprovals"`
+	OK           bool        `json:"ok"`
+	Settings     PetSettings `json:"settings"`
+	Packs        []PetPack   `json:"packs"`
+	ActivePack   *PetPack    `json:"activePack,omitempty"`
+	Status       string      `json:"status"`
+	Badge        string      `json:"badge,omitempty"`
+	ThinkingText string      `json:"thinkingText,omitempty"`
+	SpeechText   string      `json:"speechText,omitempty"`
+	ClientSource string      `json:"clientSource"`
 }
 
 type RenderSnapshot struct {
@@ -503,8 +279,6 @@ type RenderSnapshot struct {
 	Badge        string
 	ThinkingText string
 	SpeechText   string
-	Telemetry    TelemetryInfo
-	Subagents    []SubagentItem
 }
 
 type PackManageRequest struct {

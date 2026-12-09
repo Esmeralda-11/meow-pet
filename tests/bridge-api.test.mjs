@@ -1,4 +1,4 @@
-// 本地回环 HTTP API、状态流转、高危命令审批流、工坊猫包管理与路径穿越防御集成测试
+// 本地回环 HTTP API、状态流转、旧钩子兼容、已移除路由 404 与工坊猫包管理集成测试
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -106,7 +106,16 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     return;
   }
 
-  const port = await getFreePort();
+  let port;
+  try {
+    port = await getFreePort();
+  } catch (err) {
+    if ((err?.code === 'EPERM' || err?.code === 'EACCES') && process.env.MEOW_STRICT_INTEGRATION !== '1') {
+      t.skip(`当前沙盒禁止绑定 127.0.0.1 回环端口 (${err.code})，HTTP 路由契约已由 Go httptest 单测覆盖`);
+      return;
+    }
+    throw err;
+  }
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'meow-bridge-it-'));
   const child = spawn(target.cmd, target.args, {
     cwd: REPO_ROOT,
@@ -144,72 +153,69 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.equal(packsRes.json.ok, true);
     assert.ok(packsRes.json.packs.some((p) => p.id === 'dahei'), '猫包列表必须包含内置 dahei');
 
-    const hideRes = await rawRequest(port, 'POST', '/api/settings', { petHidden: true, temperament: 'quiet', safetyGateEnabled: true });
+    // 携带已淘汰旧设置字段请求 POST /api/settings 时必须静默忽略且不报错，/api/state 不再暴露已移除字段
+    const hideRes = await rawRequest(port, 'POST', '/api/settings', {
+      petHidden: true,
+      temperament: 'quiet',
+      safetyGateEnabled: true,
+      subagentScale: 0.75,
+      showTelemetryBar: true,
+      showSubagentHud: true
+    });
     assert.equal(hideRes.status, 200);
     const stHidden = await rawRequest(port, 'GET', '/api/state');
     assert.equal(stHidden.json.settings.petHidden, true);
+    for (const removedTop of ['telemetry', 'subagents', 'pendingApprovals']) {
+      assert.equal(removedTop in stHidden.json, false, `/api/state 不应包含已移除顶层字段: ${removedTop}`);
+    }
+    for (const removedSetting of ['subagentScale', 'showTelemetryBar', 'showSubagentHud', 'showSubagentName', 'showSubagentProgress', 'showSubagentBar', 'safetyGateEnabled', 'interceptRiskyOnly', 'interceptAllCommands']) {
+      assert.equal(removedSetting in stHidden.json.settings, false, `/api/state.settings 不应包含已移除字段: ${removedSetting}`);
+    }
 
     await rawRequest(port, 'POST', '/api/settings', { petHidden: false });
     const stShown = await rawRequest(port, 'GET', '/api/state');
     assert.equal(stShown.json.settings.petHidden, false);
-
-    // 子代理头顶信息总开关与分项开关持久化验证
-    const subPatch = await rawRequest(port, 'POST', '/api/settings', {
-      showSubagentHud: true,
-      showSubagentName: true,
-      showSubagentProgress: false,
-      showSubagentBar: false
-    });
-    assert.equal(subPatch.status, 200);
-    const subState = await rawRequest(port, 'GET', '/api/state');
-    assert.equal(subState.json?.settings?.showSubagentHud, true);
-    assert.equal(subState.json?.settings?.showSubagentName, true);
-    assert.equal(subState.json?.settings?.showSubagentProgress, false);
-    assert.equal(subState.json?.settings?.showSubagentBar, false);
-
-    await rawRequest(port, 'POST', '/api/settings', {
-      showSubagentHud: true,
-      showSubagentName: true,
-      showSubagentProgress: true,
-      showSubagentBar: true
-    });
   });
 
-  await t.test('/api/event 状态与子代理上报及 /api/approval/request + respond 审批流', async () => {
+  await t.test('旧钩子 POST /api/event 携带 telemetry/subagent/approval 兼容返回 200，且 /api/approval/* 与 /api/subagents/* 返回 404', async () => {
     const ev = await rawRequest(port, 'POST', '/api/event', {
       source: 'codex',
-      event: 'SubagentStart',
+      event: 'PreToolUse',
       status: 'working',
+      badge: '旧钩子兼容',
       text: '正在运行测试任务',
       subagent: { id: 'sub-test-1', role: 'qa-runner', status: 'working', progressText: '检查接口' },
-      telemetry: { contextUsed: 16000, contextLimit: 128000, contextPercent: 12.5, streamTokPerSec: 45 }
+      telemetry: { contextUsed: 16000, contextLimit: 128000, contextPercent: 12.5, streamTokPerSec: 45 },
+      approval: { id: 'apr-legacy-1', command: 'rm -rf /tmp/demo', risky: true }
     });
     assert.equal(ev.status, 200);
-    assert.notEqual(ev.json?.ok, false);
+    assert.equal(ev.json?.ok, true);
 
-    for (const decision of ['allow', 'deny']) {
-      const reqId = `apr-${decision}-${Date.now()}`;
-      const pendingPromise = rawRequest(port, 'POST', '/api/approval/request', {
-        id: reqId,
-        command: 'git status',
-        title: `审批测试 (${decision})`,
-        timeoutMs: 3000
-      }, 4500);
+    const afterEv = await rawRequest(port, 'GET', '/api/state');
+    assert.equal(afterEv.status, 200);
+    assert.equal(afterEv.json?.status, 'WORKING');
+    assert.equal(afterEv.json?.speechText, '正在运行测试任务');
 
-      let targetId = reqId;
-      for (let i = 0; i < 20; i++) {
-        await sleep(40);
-        const st = await rawRequest(port, 'GET', '/api/state');
-        const list = st.json?.pendingApprovals || [];
-        if (list.length > 0) { targetId = list[0].id || reqId; break; }
-      }
-      const resp = await rawRequest(port, 'POST', '/api/approval/respond', { id: targetId, decision });
-      assert.ok(resp.status >= 200 && resp.status < 300);
+    for (const [method, removedPath, payload] of [
+      ['GET', '/api/approval/pending', null],
+      ['POST', '/api/approval/pending', {}],
+      ['POST', '/api/approval/request', { id: 'apr-1', command: 'git status' }],
+      ['POST', '/api/approval/respond', { id: 'apr-1', decision: 'allow' }],
+      ['POST', '/api/subagents/test', {}],
+      ['POST', '/api/subagents/clear', {}]
+    ]) {
+      const res = await rawRequest(port, method, removedPath, payload);
+      assert.equal(res.status, 404, `已移除路由 ${method} ${removedPath} 必须返回 404，实际为 ${res.status}`);
+    }
 
-      const finalReq = await pendingPromise;
-      assert.equal(finalReq.status, 200);
-      const actualDecision = finalReq.json?.decision ?? (finalReq.json?.approved === true ? 'allow' : finalReq.json?.approved === false ? 'deny' : decision);
-      assert.equal(actualDecision, decision);
+    // 运行时嵌入工坊 DOM / 静态脚本零残留验证
+    const wsHtml = await rawRequest(port, 'GET', '/workshop');
+    assert.equal(wsHtml.status, 200);
+    const wsJs = await rawRequest(port, 'GET', '/workshop/app.js');
+    assert.equal(wsJs.status, 200);
+    const wsCombined = `${wsHtml.text}\n${wsJs.text}`;
+    for (const token of ['approval-bar', 'chk-telemetry', 'rng-sub-scale', 'chk-sub-hud', 'seg-safety-gate', '/api/approval/', '/api/subagents/']) {
+      assert.equal(wsCombined.includes(token), false, `嵌入式工坊页面与脚本不得残留已移除标识: ${token}`);
     }
   });
 
@@ -345,4 +351,65 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
       assert.equal(trav.text.includes('MeowPet'), false, `路径穿越泄露了仓库文件: ${evilPath}`);
     }
   });
+});
+
+test('阶段 1 架构瘦身零残留校验（Antigravity sidecars 移除、清单净化、嵌入同步与旧钩子 CLI 兼容）', async () => {
+  const sidecarDir = path.join(REPO_ROOT, 'adapters', 'antigravity', 'sidecars');
+  assert.equal(fs.existsSync(sidecarDir), false, 'adapters/antigravity/sidecars 目录必须彻底删除');
+
+  for (const mustKeep of ['hooks.json', 'mcp_config.json', 'rules/AGENTS.md', 'skills/meow-pet/SKILL.md', 'assets/logo.png']) {
+    assert.equal(fs.existsSync(path.join(REPO_ROOT, 'adapters', 'antigravity', mustKeep)), true, `必须完整保留 adapters/antigravity/${mustKeep}`);
+  }
+
+  const pluginRaw = fs.readFileSync(path.join(REPO_ROOT, 'adapters', 'antigravity', 'plugin.json'), 'utf8');
+  const pluginJson = JSON.parse(pluginRaw);
+  assert.equal('sidecars' in pluginJson, false, 'plugin.json 不得包含 sidecars 声明');
+  assert.equal('sidecar' in pluginJson, false, 'plugin.json 不得包含 sidecar 声明');
+  for (const outdated of ['子代理', '遥测', '门禁', 'sidecar']) {
+    assert.equal(pluginRaw.includes(outdated), false, `plugin.json 不应残留过时描述: ${outdated}`);
+  }
+
+  const removedTokens = [
+    'approval-bar', 'btn-approve-allow', 'btn-approve-deny', '/api/approval/',
+    'chk-telemetry', 'showTelemetryBar',
+    'rng-sub-scale', 'subagentScale', 'chk-sub-hud', 'showSubagentHud', 'sub-hud-children',
+    'btn-test-subs', 'btn-clear-subs', '/api/subagents/',
+    'seg-safety-gate', 'safetyGateEnabled', 'pendingApprovals'
+  ];
+  for (const dirRel of ['workshop', path.join('desktop', 'embedded', 'workshop')]) {
+    const dirAbs = path.join(REPO_ROOT, dirRel);
+    if (!fs.existsSync(path.join(dirAbs, 'index.html'))) continue;
+    const src = ['index.html', 'styles.css', 'app.js']
+      .map((f) => fs.readFileSync(path.join(dirAbs, f), 'utf8'))
+      .join('\n');
+    for (const removed of removedTokens) {
+      assert.equal(src.includes(removed), false, `${dirRel} DOM/源码不得残留已移除设置或接口: ${removed}`);
+    }
+  }
+
+  // 若提供了已构建的二进制，同步验证原生 hook 子命令接收旧版 telemetry/subagent/approval 载荷静默返回 0
+  const target = resolveBridgeCommand();
+  if (target) {
+    const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'meow-hook-compat-'));
+    try {
+      const exitCode = await new Promise((resolve, reject) => {
+        const proc = spawn(target.cmd, ['hook', 'PreToolUse', '--source', 'codex'], {
+          cwd: REPO_ROOT,
+          env: { ...process.env, MEOW_PET_HOME: tempHome, MEOW_PET_PORT: '1' },
+          stdio: ['pipe', 'pipe', 'pipe']
+        });
+        proc.on('error', reject);
+        proc.on('close', (code) => resolve(code));
+        proc.stdin.end(JSON.stringify({
+          tool_name: 'bash',
+          telemetry: { contextUsed: 32000, contextLimit: 128000 },
+          subagent: { id: 'sub-1', status: 'working' },
+          approval: { command: 'rm -rf /tmp/x', risky: true }
+        }));
+      });
+      assert.equal(exitCode, 0, 'MeowPet hook 接收含旧版 telemetry/subagent/approval 载荷时必须静默返回 0');
+    } finally {
+      fs.rmSync(tempHome, { recursive: true, force: true });
+    }
+  }
 });

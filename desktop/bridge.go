@@ -26,10 +26,6 @@ type BridgeController interface {
 	ReloadPacksFromDisk() []PetPack
 	ApplySettingsPatch(patch PetSettingsPatch) (PetSettings, error)
 	ReceiveEvent(ev PetEvent)
-	RequestApproval(in ApprovalRequestInput) (decision string, auto bool)
-	RespondApproval(id, decision string) bool
-	SpawnTestSubagents() []SubagentItem
-	ClearSubagents() []SubagentItem
 	ResetCornerPosition()
 	OpenPacksDirectory()
 	QuitApplication()
@@ -234,54 +230,6 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.controller.ReceiveEvent(ev)
 		b.BroadcastSSE("event", map[string]any{"text": ev.Text, "status": ev.Status, "state": b.controller.StateSnapshot()})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return
-	case r.Method == http.MethodPost && p == "/api/approval/request":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return
-		}
-		var in ApprovalRequestInput
-		if err := json.Unmarshal(raw, &in); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "审批请求格式无效")
-			return
-		}
-		b.BroadcastSSE("approval", map[string]any{"pending": true})
-		decision, auto := b.controller.RequestApproval(in)
-		b.BroadcastSSE("approval", map[string]any{"pending": false})
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":       true,
-			"decision": decision,
-			"approved": decision == "allow",
-			"auto":     auto,
-		})
-		return
-	case r.Method == http.MethodPost && p == "/api/approval/respond":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "读取请求失败")
-			return
-		}
-		var in struct {
-			ID       string `json:"id"`
-			Decision string `json:"decision"`
-		}
-		if err := json.Unmarshal(raw, &in); err != nil || in.ID == "" {
-			writeJSONError(w, http.StatusBadRequest, "缺少审批响应参数")
-			return
-		}
-		found := b.controller.RespondApproval(in.ID, in.Decision)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": found, "decision": in.Decision})
-		return
-	case r.Method == http.MethodPost && p == "/api/subagents/test":
-		subs := b.controller.SpawnTestSubagents()
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subagents": subs})
-		return
-	case r.Method == http.MethodPost && p == "/api/subagents/clear":
-		subs := b.controller.ClearSubagents()
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subagents": subs})
 		return
 	case r.Method == http.MethodPost && p == "/api/reset-position":
 		b.controller.ResetCornerPosition()

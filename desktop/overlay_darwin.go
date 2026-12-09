@@ -27,20 +27,6 @@ typedef struct {
 } MeowActorLayerDesc;
 
 typedef struct {
-    MeowActorLayerDesc actor;
-    float headX;
-    float headTopY;
-    int hudVisible;
-    int showName;
-    int showProg;
-    int showBar;
-    float barPct;
-    int dotR, dotG, dotB;
-    char name[64];
-    char progress[96];
-} MeowSubagentDesc;
-
-typedef struct {
     int kind;
     float cx;
     float cy;
@@ -59,9 +45,6 @@ typedef struct {
     int mainDotR, mainDotG, mainDotB;
     const char *speech;
     const char *badge;
-    const char *telemetry;
-    int subCount;
-    const MeowSubagentDesc *subs;
     int particleCount;
     const MeowParticleDesc *particles;
 } MeowSceneFrame;
@@ -72,7 +55,7 @@ void meowDarwinRequestSync(void);
 void meowDarwinRequestResetPos(void);
 void meowDarwinUploadAtlas(uint64_t atlasID, const void *premulRGBA, int imgW, int imgH, int cols, int rows, int cellW, int cellH);
 void meowDarwinReleaseAtlas(uint64_t atlasID);
-void meowDarwinPresentScene(const MeowSceneFrame *scene, const MeowSubagentDesc *subs, const MeowParticleDesc *particles);
+void meowDarwinPresentScene(const MeowSceneFrame *scene, const MeowParticleDesc *particles);
 void meowDarwinSetTrayIcon(const void *rgbaPixels, int width, int height, const char *tooltip, int trayHidden);
 void meowDarwinSetTimerMs(int intervalMs);
 void meowDarwinGetPrimaryWorkArea(double *l, double *t, double *r, double *b);
@@ -82,7 +65,6 @@ int  meowDarwinGetCursorPos(double *px, double *py);
 int  meowDarwinGetActiveWindowTopBar(double *l, double *r, double *topY);
 void meowDarwinShowContextMenu(const char *menuJSON, int fromStatusItem);
 void meowDarwinOpenURL(const char *urlStr);
-void meowDarwinPresentApproval(const char *reqID, const char *title, const char *body);
 */
 import "C"
 
@@ -99,12 +81,6 @@ import (
 
 	xdraw "golang.org/x/image/draw"
 )
-
-type subagentActor struct {
-	item          SubagentItem
-	body          *CatActor
-	localOverride *bool
-}
 
 type darwinRect struct{ Left, Top, Right, Bottom float64 }
 
@@ -126,8 +102,6 @@ type OverlayHost struct {
 	hasWinFrame              bool
 
 	mainBody        *CatActor
-	subActors       []*subagentActor
-	subOverrides    map[string]bool
 	uploadedAtlases map[uint64]bool
 	activePack      string
 	activeVar       string
@@ -147,7 +121,6 @@ type OverlayHost struct {
 
 	hitMu       sync.RWMutex
 	lastMainHit actorHitEntry
-	lastSubHits []actorHitEntry
 
 	topBarMu     sync.RWMutex
 	cachedTopBar ActiveWindowTopBar
@@ -158,14 +131,12 @@ type OverlayHost struct {
 	stopOnce sync.Once
 	pollOnce sync.Once
 
-	cSubBuf  []C.MeowSubagentDesc
 	cPartBuf []C.MeowParticleDesc
 }
 
 func NewOverlayHost(ctrl *AppController) *OverlayHost {
 	o := &OverlayHost{
 		ctrl:            ctrl,
-		subOverrides:    make(map[string]bool),
 		uploadedAtlases: make(map[uint64]bool),
 		cPartBuf:        make([]C.MeowParticleDesc, 32),
 		lastTick:        time.Now(),
@@ -183,13 +154,6 @@ func currentDarwinHost() *OverlayHost {
 
 func (o *OverlayHost) RequestSync()          { C.meowDarwinRequestSync() }
 func (o *OverlayHost) RequestResetPosition() { C.meowDarwinRequestResetPos() }
-func (o *OverlayHost) ClearSubagentOverrides() {
-	o.subOverrides = make(map[string]bool)
-	for _, sa := range o.subActors {
-		sa.localOverride = nil
-	}
-	o.RequestSync()
-}
 
 func (o *OverlayHost) Stop() {
 	o.stopOnce.Do(func() {
@@ -330,33 +294,12 @@ func (o *OverlayHost) pruneStaleAtlases() {
 	if o.mainBody != nil && o.mainBody.Atlas != nil {
 		keep[o.mainBody.Atlas.AtlasID] = true
 	}
-	for _, sa := range o.subActors {
-		if sa.body != nil && sa.body.Atlas != nil {
-			keep[sa.body.Atlas.AtlasID] = true
-		}
-	}
 	for id := range o.uploadedAtlases {
 		if !keep[id] {
 			C.meowDarwinReleaseAtlas(C.uint64_t(id))
 			delete(o.uploadedAtlases, id)
 		}
 	}
-}
-
-func (o *OverlayHost) PresentApprovalDialog(req ApprovalRequest) {
-	title := firstNonEmpty(req.Title, "MeowPet 高危命令确认")
-	body := "AI 正在请求执行以下操作，是否允许？"
-	if req.Command != "" {
-		body += "\n\n命令：" + req.Command
-	}
-	if req.RiskReason != "" {
-		body += "\n风险提示：" + req.RiskReason
-	}
-	cid, ct, cb := C.CString(req.ID), C.CString(title), C.CString(body)
-	C.meowDarwinPresentApproval(cid, ct, cb)
-	C.free(unsafe.Pointer(cid))
-	C.free(unsafe.Pointer(ct))
-	C.free(unsafe.Pointer(cb))
 }
 
 //export goDarwinOnReady
@@ -394,10 +337,6 @@ func goDarwinOnResetPos() {
 	o.hasWinFrame = false
 	o.mainBody.SetWorkArea(o.primaryWork.Left, o.primaryWork.Top, o.primaryWork.Right, o.primaryWork.Bottom)
 	o.mainBody.ResetToBottomRight()
-	for _, sa := range o.subActors {
-		rc := getDarwinMonitorWork(sa.body.X, sa.body.Y)
-		sa.body.SetWorkArea(rc.Left, rc.Top, rc.Right, rc.Bottom)
-	}
 	o.renderFrame()
 }
 
@@ -410,45 +349,25 @@ func goDarwinHitOpaque(px, py C.double) C.int {
 	x, y := float64(px), float64(py)
 	o.hitMu.RLock()
 	mainHit := o.lastMainHit
+	o.hitMu.RUnlock()
 	if mainHit.atlas != nil && mainHit.atlas.HitTestPoseOpaque(mainHit.pose, x, y) {
-		o.hitMu.RUnlock()
 		return 1
 	}
-	for i := len(o.lastSubHits) - 1; i >= 0; i-- {
-		sh := o.lastSubHits[i]
-		if sh.atlas != nil && sh.atlas.HitTestPoseOpaque(sh.pose, x, y) {
-			o.hitMu.RUnlock()
-			return 1
-		}
-	}
-	o.hitMu.RUnlock()
 	return 0
 }
 
-func (o *OverlayHost) pickActorAtPoint(x, y float64) (*CatActor, *subagentActor) {
+func (o *OverlayHost) pickActorAtPoint(x, y float64) *CatActor {
 	o.hitMu.RLock()
-	subHits := make([]actorHitEntry, len(o.lastSubHits))
-	copy(subHits, o.lastSubHits)
 	mainHit := o.lastMainHit
 	o.hitMu.RUnlock()
 
-	for i := len(o.subActors) - 1; i >= 0; i-- {
-		if i < len(subHits) && subHits[i].atlas != nil && subHits[i].atlas.HitTestPoseOpaque(subHits[i].pose, x, y) {
-			return o.subActors[i].body, o.subActors[i]
-		}
-	}
 	if o.mainBody != nil && mainHit.atlas != nil && mainHit.atlas.HitTestPoseOpaque(mainHit.pose, x, y) {
-		return o.mainBody, nil
-	}
-	for i := len(o.subActors) - 1; i >= 0; i-- {
-		if o.subActors[i].body.HitTest(x, y) {
-			return o.subActors[i].body, o.subActors[i]
-		}
+		return o.mainBody
 	}
 	if o.mainBody != nil && o.mainBody.HitTest(x, y) {
-		return o.mainBody, nil
+		return o.mainBody
 	}
-	return nil, nil
+	return nil
 }
 
 //export goDarwinPointerEvent
@@ -458,7 +377,7 @@ func goDarwinPointerEvent(kind C.int, px, py C.double) {
 		return
 	}
 	if int(kind) == 5 {
-		o.popupMenu(true, nil)
+		o.popupMenu(true)
 		return
 	}
 	if o.isHidden {
@@ -467,8 +386,7 @@ func goDarwinPointerEvent(kind C.int, px, py C.double) {
 	x, y, now := float64(px), float64(py), float64(time.Now().UnixNano())/1e9
 	switch int(kind) {
 	case 1:
-		body, _ := o.pickActorAtPoint(x, y)
-		o.draggingBody = body
+		o.draggingBody = o.pickActorAtPoint(x, y)
 		if o.draggingBody != nil {
 			o.draggingBody.PointerDown(x, y, now)
 			o.ensureTimer(16)
@@ -492,8 +410,7 @@ func goDarwinPointerEvent(kind C.int, px, py C.double) {
 			o.renderFrame()
 		}
 	case 4:
-		_, targetSub := o.pickActorAtPoint(x, y)
-		o.popupMenu(false, targetSub)
+		o.popupMenu(false)
 	}
 }
 
@@ -506,32 +423,6 @@ func goDarwinMenuAction(action *C.char) {
 	act, snap := C.GoString(action), o.ctrl.RenderState()
 	st := snap.Settings
 	switch {
-	case strings.HasPrefix(act, "toggle_sub_hud:"):
-		subID := strings.TrimPrefix(act, "toggle_sub_hud:")
-		if subID != "" {
-			if o.subOverrides == nil {
-				o.subOverrides = make(map[string]bool)
-			}
-			cur := st.ShowSubagentHud
-			if v, ok := o.subOverrides[subID]; ok {
-				cur = v
-			}
-			for _, sa := range o.subActors {
-				if sa.item.ID == subID && sa.localOverride != nil {
-					cur = *sa.localOverride
-					break
-				}
-			}
-			next := !cur
-			o.subOverrides[subID] = next
-			for _, sa := range o.subActors {
-				if sa.item.ID == subID {
-					v := next
-					sa.localOverride = &v
-				}
-			}
-			o.renderFrame()
-		}
 	case act == "toggle_hide":
 		v := !st.PetHidden
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &v})
@@ -560,17 +451,6 @@ func goDarwinMenuAction(action *C.char) {
 			p, v, show := parts[0], parts[1], false
 			_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PackID: &p, VariantID: &v, PetHidden: &show})
 		}
-	}
-}
-
-//export goDarwinApprovalResult
-func goDarwinApprovalResult(reqID *C.char, allow C.int) {
-	if o := currentDarwinHost(); o != nil && reqID != nil {
-		dec := "deny"
-		if allow != 0 {
-			dec = "allow"
-		}
-		o.ctrl.RespondApproval(C.GoString(reqID), dec)
 	}
 }
 
@@ -611,7 +491,7 @@ func (o *OverlayHost) syncFromController() {
 		C.meowDarwinSetTimerMs(0)
 		var hiddenScene C.MeowSceneFrame
 		hiddenScene.hidden = 1
-		C.meowDarwinPresentScene(&hiddenScene, nil, nil)
+		C.meowDarwinPresentScene(&hiddenScene, nil)
 		return
 	}
 
@@ -619,7 +499,7 @@ func (o *OverlayHost) syncFromController() {
 	if o.mainBody == nil || o.mainBody.Atlas != atlas || o.activePack != st.PackID || o.activeVar != st.VariantID {
 		o.activePack, o.activeVar = st.PackID, st.VariantID
 		if o.mainBody == nil {
-			o.mainBody = NewCatActor("main", false, atlas, o.primaryWork.Left, o.primaryWork.Top, o.primaryWork.Right, o.primaryWork.Bottom, st.MainScale, o.primaryWork.Right-120, true)
+			o.mainBody = NewCatActor("main", atlas, o.primaryWork.Left, o.primaryWork.Top, o.primaryWork.Right, o.primaryWork.Bottom, st.MainScale, o.primaryWork.Right-120, true)
 		} else {
 			o.mainBody.Atlas = atlas
 			o.mainBody.SquashVel += 1.2
@@ -637,41 +517,8 @@ func (o *OverlayHost) syncFromController() {
 		o.mainBody.MarkDirty()
 	}
 
-	existing := make(map[string]*subagentActor, len(o.subActors))
-	for _, sa := range o.subActors {
-		existing[sa.item.ID] = sa
-	}
-	next := make([]*subagentActor, 0, len(snap.Subagents))
-	for i, it := range snap.Subagents {
-		if sa, ok := existing[it.ID]; ok {
-			sa.item, sa.body.Scale = it, st.SubagentScale
-			sa.body.SetExternalStatus(it.Status)
-			o.ensureAtlasUploaded(sa.body.Atlas)
-			next = append(next, sa)
-			continue
-		}
-		subAtlas := o.ctrl.PickSubagentAtlas(i)
-		o.ensureAtlasUploaded(subAtlas)
-		sx := clampFloat(o.mainBody.X-110-float64(i)*96, o.mainBody.WorkLeft+70, o.mainBody.WorkRight-70)
-		b := NewCatActor(it.ID, true, subAtlas, o.mainBody.WorkLeft, o.mainBody.WorkTop, o.mainBody.WorkRight, o.mainBody.WorkBottom, st.SubagentScale, sx, true)
-		b.SetExternalStatus(it.Status)
-		var ov *bool
-		if v, ok := o.subOverrides[it.ID]; ok {
-			val := v
-			ov = &val
-		}
-		next = append(next, &subagentActor{item: it, body: b, localOverride: ov})
-	}
-	o.subActors = next
 	o.pruneStaleAtlases()
-
 	interactive := o.draggingBody != nil || o.mainBody.IsInteractiveMotion()
-	for _, sa := range o.subActors {
-		if sa.body.IsInteractiveMotion() {
-			interactive = true
-			break
-		}
-	}
 	o.ensureTimer(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, true))
 	o.renderFrame()
 }
@@ -704,9 +551,6 @@ func (o *OverlayHost) onTick() {
 	var cx, cy C.double
 	if C.meowDarwinGetCursorPos(&cx, &cy) != 0 {
 		o.mainBody.UpdateCursor(float64(cx), float64(cy), nowSec)
-		for _, sa := range o.subActors {
-			sa.body.UpdateCursor(float64(cx), float64(cy), nowSec)
-		}
 	}
 
 	o.mainBody.Step(dt, nowSec, st.Roam, st.Temperament)
@@ -714,42 +558,10 @@ func (o *OverlayHost) onTick() {
 	highFreq := o.mainBody.IsHighFreqActive(nowSec) || o.speechText != ""
 	dirty := o.mainBody.IsVisuallyDirty()
 
-	for _, sa := range o.subActors {
-		sa.body.Step(dt, nowSec, "off", st.Temperament)
-		if sa.body.IsInteractiveMotion() {
-			interactive = true
-		}
-		if sa.body.IsHighFreqActive(nowSec) {
-			highFreq = true
-		}
-		if sa.body.IsVisuallyDirty() {
-			dirty = true
-		}
-	}
-
 	o.ensureTimer(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, highFreq))
 	if dirty || interactive || o.speechText != "" {
 		o.renderFrame()
 	}
-}
-
-func copyGoStrToCArray(dst []C.char, s string) {
-	if len(dst) == 0 {
-		return
-	}
-	n := minInt(len(s), len(dst)-1)
-	for i := 0; i < n; i++ {
-		dst[i] = C.char(s[i])
-	}
-	dst[n] = 0
-}
-
-func truncateDarwinRunes(s string, maxLen int) string {
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return s
-	}
-	return string(r[:maxLen-1]) + "…"
 }
 
 func buildCActorLayerDesc(atlas *SpriteAtlas, p PetPose, winX, winY float64) C.MeowActorLayerDesc {
@@ -785,26 +597,13 @@ func (o *OverlayHost) renderFrame() {
 
 	o.ensureAtlasUploaded(o.mainBody.Atlas)
 	mp := o.mainBody.CurrentPoseMode(nowSec, st.Temperament, false)
-	sps := make([]PetPose, len(o.subActors))
-	for i, sa := range o.subActors {
-		o.ensureAtlasUploaded(sa.body.Atlas)
-		sps[i] = sa.body.CurrentPoseMode(nowSec, st.Temperament, false)
-	}
 
 	// 更新 O(1) 像素透明命中测试快照
 	o.hitMu.Lock()
 	o.lastMainHit = actorHitEntry{atlas: o.mainBody.Atlas, pose: mp}
-	if cap(o.lastSubHits) < len(o.subActors) {
-		o.lastSubHits = make([]actorHitEntry, len(o.subActors))
-	} else {
-		o.lastSubHits = o.lastSubHits[:len(o.subActors)]
-	}
-	for i, sa := range o.subActors {
-		o.lastSubHits[i] = actorHitEntry{atlas: sa.body.Atlas, pose: sps[i]}
-	}
 	o.hitMu.Unlock()
 
-	speech, badge, tele := "", "", ""
+	speech, badge := "", ""
 	if st.ShowSpeechBubble {
 		speech = strings.TrimSpace(o.speechText)
 		if speech == "" && rs.ThinkingText != "" && isActiveWork(rs.Status) {
@@ -814,14 +613,13 @@ func (o *OverlayHost) renderFrame() {
 	if st.ShowStatusPill {
 		badge = firstNonEmpty(rs.Badge, defaultBadgeForStatus(rs.Status))
 	}
-	tele = FormatCapsuleTelemetryForStatus(rs.Telemetry, rs.Status, st.ShowTelemetryBar)
 
 	// 计算紧凑内容包围盒（用于 NSPanel 窗口滞回稳定）
 	cMinX := math.Min(mp.DrawLeft-18, mp.ShadowX-mp.ShadowRX-10)
 	cMaxX := math.Max(mp.DrawLeft+float64(mp.DrawW)+18, mp.ShadowX+mp.ShadowRX+10)
 	cMinY := math.Min(mp.DrawTop-16, mp.ShadowY-mp.ShadowRY-10)
 	cMaxY := math.Max(mp.DrawTop+float64(mp.DrawH)+16, mp.ShadowY+mp.ShadowRY+12)
-	if speech != "" || badge != "" || tele != "" {
+	if speech != "" || badge != "" {
 		cMinX = math.Min(cMinX, mp.HeadX-156)
 		cMaxX = math.Max(cMaxX, mp.HeadX+156)
 		cMinY = math.Min(cMinY, mp.HeadTopY-116)
@@ -829,27 +627,6 @@ func (o *OverlayHost) renderFrame() {
 	for _, p := range o.mainBody.Particles {
 		cMinX, cMaxX = math.Min(cMinX, p.X-p.Size-4), math.Max(cMaxX, p.X+p.Size+4)
 		cMinY, cMaxY = math.Min(cMinY, p.Y-p.Size-4), math.Max(cMaxY, p.Y+p.Size+4)
-	}
-	for i, sp := range sps {
-		cMinX = math.Min(cMinX, math.Min(sp.DrawLeft-14, sp.ShadowX-sp.ShadowRX-6))
-		cMaxX = math.Max(cMaxX, math.Max(sp.DrawLeft+float64(sp.DrawW)+14, sp.ShadowX+sp.ShadowRX+6))
-		cMinY = math.Min(cMinY, math.Min(sp.DrawTop-12, sp.ShadowY-sp.ShadowRY-6))
-		cMaxY = math.Max(cMaxY, math.Max(sp.DrawTop+float64(sp.DrawH)+12, sp.ShadowY+sp.ShadowRY+8))
-		sa := o.subActors[i]
-		subVis := st.ShowSubagentHud
-		if sa.localOverride != nil {
-			subVis = *sa.localOverride
-		} else if v, ok := o.subOverrides[sa.item.ID]; ok {
-			subVis = v
-		}
-		if subVis {
-			cMinX, cMaxX = math.Min(cMinX, sp.HeadX-104), math.Max(cMaxX, sp.HeadX+104)
-			cMinY = math.Min(cMinY, sp.HeadTopY-68)
-		}
-		for _, p := range sa.body.Particles {
-			cMinX, cMaxX = math.Min(cMinX, p.X-p.Size-4), math.Max(cMaxX, p.X+p.Size+4)
-			cMinY, cMaxY = math.Min(cMinY, p.Y-p.Size-4), math.Max(cMaxY, p.Y+p.Size+4)
-		}
 	}
 
 	const (
@@ -884,77 +661,27 @@ func (o *OverlayHost) renderFrame() {
 
 	wx, wy := float64(o.winX), float64(o.winY)
 
-	if cap(o.cSubBuf) < len(o.subActors) {
-		o.cSubBuf = make([]C.MeowSubagentDesc, len(o.subActors))
-	} else {
-		o.cSubBuf = o.cSubBuf[:len(o.subActors)]
-	}
-	for i, sa := range o.subActors {
-		sp := sps[i]
-		var sd C.MeowSubagentDesc
-		sd.actor = buildCActorLayerDesc(sa.body.Atlas, sp, wx, wy)
-		sd.headX = C.float(sp.HeadX - wx)
-		sd.headTopY = C.float(sp.HeadTopY - wy)
-
-		subVis := st.ShowSubagentHud
-		if sa.localOverride != nil {
-			subVis = *sa.localOverride
-		} else if v, ok := o.subOverrides[sa.item.ID]; ok {
-			subVis = v
-		}
-		showName := st.ShowSubagentName
-		progStr := truncateDarwinRunes(strings.TrimSpace(sa.item.ProgressText), 18)
-		showProg := st.ShowSubagentProgress && progStr != ""
-		showBar := st.ShowSubagentBar && sa.item.ProgressPercent != nil
-		if subVis && (showName || showProg || showBar) {
-			sd.hudVisible = 1
-			if showName {
-				sd.showName = 1
-				nm := truncateDarwinRunes(firstNonEmpty(sa.item.Name, sa.item.Role, sa.item.ID), 16)
-				copyGoStrToCArray(sd.name[:], nm)
-			}
-			if showProg {
-				sd.showProg = 1
-				copyGoStrToCArray(sd.progress[:], progStr)
-			}
-			if showBar && sa.item.ProgressPercent != nil {
-				sd.showBar = 1
-				sd.barPct = C.float(clampFloat(float64(*sa.item.ProgressPercent)/100.0, 0, 1))
-			}
-			dr, dg, db := statusDotRGB(sa.item.Status)
-			sd.dotR, sd.dotG, sd.dotB = C.int(dr), C.int(dg), C.int(db)
-		}
-		o.cSubBuf[i] = sd
-	}
-
 	pCount := 0
-	appendParticles := func(list []PetParticle) {
-		for _, p := range list {
-			if pCount >= len(o.cPartBuf) {
-				return
-			}
-			alpha := clampFloat(1.0-p.Age/math.Max(0.01, p.Life), 0, 1) * 0.94
-			o.cPartBuf[pCount] = C.MeowParticleDesc{
-				kind:  C.int(p.Kind),
-				cx:    C.float(p.X - wx),
-				cy:    C.float(p.Y - wy),
-				size:  C.float(math.Max(5.0, p.Size)),
-				alpha: C.float(alpha),
-			}
-			pCount++
+	for _, p := range o.mainBody.Particles {
+		if pCount >= len(o.cPartBuf) {
+			break
 		}
+		alpha := clampFloat(1.0-p.Age/math.Max(0.01, p.Life), 0, 1) * 0.94
+		o.cPartBuf[pCount] = C.MeowParticleDesc{
+			kind:  C.int(p.Kind),
+			cx:    C.float(p.X - wx),
+			cy:    C.float(p.Y - wy),
+			size:  C.float(math.Max(5.0, p.Size)),
+			alpha: C.float(alpha),
+		}
+		pCount++
 	}
-	for _, sa := range o.subActors {
-		appendParticles(sa.body.Particles)
-	}
-	appendParticles(o.mainBody.Particles)
 
 	dr, dg, db := statusDotRGB(rs.Status)
-	cs, cb, ct := C.CString(speech), C.CString(badge), C.CString(tele)
+	cs, cb := C.CString(speech), C.CString(badge)
 	defer func() {
 		C.free(unsafe.Pointer(cs))
 		C.free(unsafe.Pointer(cb))
-		C.free(unsafe.Pointer(ct))
 	}()
 
 	var scene C.MeowSceneFrame
@@ -973,40 +700,17 @@ func (o *OverlayHost) renderFrame() {
 	scene.mainDotR, scene.mainDotG, scene.mainDotB = C.int(dr), C.int(dg), C.int(db)
 	scene.speech = cs
 	scene.badge = cb
-	scene.telemetry = ct
-	scene.subCount = C.int(len(o.cSubBuf))
-	var subsPtr *C.MeowSubagentDesc
-	if len(o.cSubBuf) > 0 {
-		subsPtr = &o.cSubBuf[0]
-	}
 	scene.particleCount = C.int(pCount)
 	var partsPtr *C.MeowParticleDesc
 	if pCount > 0 {
 		partsPtr = &o.cPartBuf[0]
 	}
-	C.meowDarwinPresentScene(&scene, subsPtr, partsPtr)
+	C.meowDarwinPresentScene(&scene, partsPtr)
 }
 
-func (o *OverlayHost) popupMenu(fromStatusItem bool, targetSub *subagentActor) {
+func (o *OverlayHost) popupMenu(fromStatusItem bool) {
 	snap := o.ctrl.StateSnapshot()
 	items := BuildTrayMenuItems(snap)
-	if targetSub != nil {
-		subVisible := snap.Settings.ShowSubagentHud
-		if targetSub.localOverride != nil {
-			subVisible = *targetSub.localOverride
-		} else if v, ok := o.subOverrides[targetSub.item.ID]; ok {
-			subVisible = v
-		}
-		label := "显示此子代理头顶信息"
-		if subVisible {
-			label = "隐藏此子代理头顶信息"
-		}
-		head := []TrayMenuItem{
-			{Title: label, Action: "toggle_sub_hud:" + targetSub.item.ID},
-			{Sep: true},
-		}
-		items = append(head, items...)
-	}
 	jb, _ := json.Marshal(items)
 	cs := C.CString(string(jb))
 	fromInt := 0

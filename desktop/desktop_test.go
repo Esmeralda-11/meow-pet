@@ -491,7 +491,7 @@ func TestLegacySingleImageAutoUpgradeAndDirtyPowerSaver(t *testing.T) {
 		t.Fatalf("expected legacy single-image cat to auto-upgrade to 8x11 codex-v2-8x11, got layout=%q %dx%d cell=%dx%d hold=%v",
 			atlas.Variant.Layout, atlas.Cols, atlas.Rows, atlas.CellW, atlas.CellH, atlas.HasHoldCell)
 	}
-	actor := NewCatActor("single-test", false, atlas, 0, 0, 1440, 900, 1.0, 720, false)
+	actor := NewCatActor("single-test", atlas, 0, 0, 1440, 900, 1.0, 720, false)
 
 	// 1. 深度静止（quiet + roam=off）且同一呼吸阶梯内，dirty 脏标记应自动清零（0Hz 省电跳过重绘）
 	now := 100.0
@@ -1279,7 +1279,7 @@ func TestV3RetinaGPUMotionDragAndRenderState(t *testing.T) {
 	if atlas == nil || atlas.AtlasID == 0 {
 		t.Fatalf("expected non-zero monotonic AtlasID on dahei SpriteAtlas, got %+v", atlas)
 	}
-	actor := NewCatActor("drag-test", false, atlas, 0, 0, 1440, 900, 1.0, 600, false)
+	actor := NewCatActor("drag-test", atlas, 0, 0, 1440, 900, 1.0, 600, false)
 	for _, st := range []CatMotionState{StateHeld, StateAirborne, StateCoiling, StateTouchdown, StateSprinting} {
 		actor.State = st
 		if !actor.IsInteractiveMotion() {
@@ -1296,7 +1296,7 @@ func TestV3RetinaGPUMotionDragAndRenderState(t *testing.T) {
 	}
 
 	// 3. StateHeld 拖拽 1 帧 (16ms) 后紧贴目标位置（滞后 < 40%）且释放正常落地/落窗口边
-	actor = NewCatActor("drag-lag-test", false, atlas, 0, 0, 1440, 900, 1.0, 500, false)
+	actor = NewCatActor("drag-lag-test", atlas, 0, 0, 1440, 900, 1.0, 500, false)
 	now := 200.0
 	actor.PointerDown(500, 820, now)
 	// 移动 4.5px（>= 4.0px 新阈值）立即进入 StateHeld
@@ -1366,23 +1366,14 @@ func TestV3RetinaGPUMotionDragAndRenderState(t *testing.T) {
 		t.Fatalf("expected huge sleep-wake dt=8.5s to clamp to 0.05s, moved %.1fpx", math.Abs(actor.X-xBefore))
 	}
 
-	// 4. RenderState() 轻量状态与 StateSnapshot() 严格一致，且零 Packs 深拷贝、Subagents 切片隔离安全
-	used, limit, outTok := 48000, 128000, 920
-	spd := 56.4
+	// 4. RenderState() 轻量状态与 StateSnapshot() 严格一致，且零 Packs 深拷贝
 	ctrl.ReceiveEvent(PetEvent{
 		Source:       "codex",
 		Status:       "CODING",
 		Badge:        "重构渲染管线",
 		Text:         "正在启用 CoreAnimation 满分辨率 GPU 图层",
 		ThinkingText: "核对 Retina 图集缓存",
-		Telemetry: &TelemetryPatch{
-			ContextUsed:      &used,
-			ContextLimit:     &limit,
-			OverallTokPerSec: &spd,
-			OutputTokens:     &outTok,
-		},
 	})
-	_ = ctrl.SpawnTestSubagents()
 
 	fullSnap := ctrl.StateSnapshot()
 	liteSnap := ctrl.RenderState()
@@ -1390,24 +1381,8 @@ func TestV3RetinaGPUMotionDragAndRenderState(t *testing.T) {
 		liteSnap.Status != fullSnap.Status ||
 		liteSnap.Badge != fullSnap.Badge ||
 		liteSnap.ThinkingText != fullSnap.ThinkingText ||
-		liteSnap.SpeechText != fullSnap.SpeechText ||
-		liteSnap.Telemetry != fullSnap.Telemetry {
+		liteSnap.SpeechText != fullSnap.SpeechText {
 		t.Fatalf("RenderState() mismatch with StateSnapshot():\nlite=%+v\nfull=%+v", liteSnap, fullSnap)
-	}
-	if len(liteSnap.Subagents) != len(fullSnap.Subagents) || len(liteSnap.Subagents) != 3 {
-		t.Fatalf("expected 3 subagents in both snapshots, got lite=%d full=%d", len(liteSnap.Subagents), len(fullSnap.Subagents))
-	}
-	for i := range fullSnap.Subagents {
-		if liteSnap.Subagents[i].ID != fullSnap.Subagents[i].ID ||
-			liteSnap.Subagents[i].Name != fullSnap.Subagents[i].Name ||
-			liteSnap.Subagents[i].Status != fullSnap.Subagents[i].Status ||
-			liteSnap.Subagents[i].ProgressText != fullSnap.Subagents[i].ProgressText {
-			t.Fatalf("subagent[%d] mismatch: lite=%+v full=%+v", i, liteSnap.Subagents[i], fullSnap.Subagents[i])
-		}
-	}
-	liteSnap.Subagents[0].Name = "mutated_caller_copy"
-	if ctrl.RenderState().Subagents[0].Name == "mutated_caller_copy" {
-		t.Fatal("mutating RenderState().Subagents slice must not mutate controller internal slice")
 	}
 
 	// 5. 验证原画预乘 GPU 图集与 O(1) 像素透明命中测试（含镜像与旋转逆变换）
@@ -1582,7 +1557,7 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 		t.Fatalf("expected FootBottomRatio(0,0) == 0.80 for 20%% bottom transparent margin, got %.4f", gotFootRatio)
 	}
 
-	actor := NewCatActor("perch-tight-test", false, paddedAtlas, 0, 0, 1440, 900, 1.0, 600, false)
+	actor := NewCatActor("perch-tight-test", paddedAtlas, 0, 0, 1440, 900, 1.0, 600, false)
 	if math.Abs(actor.FloorY-(900.0-2.0)) > 0.01 {
 		t.Fatalf("expected desktop FloorY == workB - 2.0 (898.0), got %.2f", actor.FloorY)
 	}
@@ -1837,7 +1812,7 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 		t.Fatalf("expected de-tailed footYRatio to match exact paw bottom 182/208 (0.8750), got %.4f (fl=%.3f fr=%.3f)", fyCore, flCore, frCore)
 	}
 
-	shadowActor := NewCatActor("shadow-test", false, tailAtlas, 0, 0, 1440, 900, 1.0, 600, false)
+	shadowActor := NewCatActor("shadow-test", tailAtlas, 0, 0, 1440, 900, 1.0, 600, false)
 	floorPose := shadowActor.CurrentPoseMode(10.0, "daily", false)
 	floorActualPawY := floorPose.DrawTop + float64(floorPose.DrawH)*fyCore
 	expFloorRY := clampFloat(132.0*0.036, 3.6, 5.4)
@@ -1887,7 +1862,7 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 	if !daheiAtlas.HasGazeRows {
 		t.Fatal("expected built-in dahei template to auto-detect HasGazeRows == true")
 	}
-	liveCat := NewCatActor("state-machine-cat", false, daheiAtlas, 0, 0, 1440, 900, 1.0, 560, false)
+	liveCat := NewCatActor("state-machine-cat", daheiAtlas, 0, 0, 1440, 900, 1.0, 560, false)
 	liveCat.SetActiveWindowTopBar(perchBar, true)
 	liveCat.OnWindowPerch = true
 	liveCat.Y = perchBar.TopY
@@ -1913,7 +1888,7 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 	}
 
 	// 桌面底部三段渐进放松：0..90s 端坐 -> 90..240s Row 8 (read) -> >240s Row 6 (sleep)
-	floorCat := NewCatActor("floor-relax-cat", false, daheiAtlas, 0, 0, 1440, 900, 1.0, 700, false)
+	floorCat := NewCatActor("floor-relax-cat", daheiAtlas, 0, 0, 1440, 900, 1.0, 700, false)
 	floorCat.RelaxElapsed = 30.0
 	if pStage1 := floorCat.CurrentPoseMode(40.0, "daily", false); pStage1.Row != 0 {
 		t.Fatalf("expected desktop 30s IDLE to sit upright Row 0, got Row %d", pStage1.Row)
@@ -2064,60 +2039,6 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 		t.Fatalf("expected legacy cat-117556 backward compatibility in ReadCatPoses, err=%v resp=%+v", err, legacyResp)
 	}
 
-	// ── 5. 诚实会话遥测（3A）：自动会话计时、工具计数、Codex JSONL 4KB 尾部极速解析与测试子代理预览遥测 ──
-	ctrl.ReceiveEvent(PetEvent{Source: "codex", Event: "PreInvocation", Status: "WORKING"})
-	ctrl.ReceiveEvent(PetEvent{Source: "codex", Event: "PreToolUse", Status: "CODING", ToolName: "edit_file"})
-	ctrl.ReceiveEvent(PetEvent{Source: "codex", Event: "PreToolUse", Status: "READING", ToolName: "grep_search"})
-	snapWork := ctrl.StateSnapshot()
-	if snapWork.Telemetry.ToolCalls != 2 || snapWork.Telemetry.SessionDurationSec < 1 {
-		t.Fatalf("expected honest session telemetry ToolCalls=2 & SessionDurationSec>=1, got %+v", snapWork.Telemetry)
-	}
-	if got := FormatCapsuleTelemetry(TelemetryInfo{SessionDurationSec: 72, ToolCalls: 7}, true); got != "1m12s · 7 工具" {
-		t.Fatalf("expected '1m12s · 7 工具', got %q", got)
-	}
-	if got := FormatCapsuleTelemetry(TelemetryInfo{SessionDurationSec: 18, ToolCalls: 3}, true); got != "18s · 3 工具" {
-		t.Fatalf("expected '18s · 3 工具', got %q", got)
-	}
-	if got := FormatCapsuleTelemetry(TelemetryInfo{ContextUsed: 54000, ContextLimit: 128000, OverallTokPerSec: 64.5}, true); got != "上下文 42% · 65 t/s" {
-		t.Fatalf("expected '上下文 42%% · 65 t/s', got %q", got)
-	}
-
-	// 验证 Codex JSONL 日志末尾 4KB 解析耗时 < 30ms
-	transcriptPath := filepath.Join(tmp, "codex-rollout.jsonl")
-	padding := strings.Repeat(`{"type":"event","msg":"padding_line_for_tail_seek_verification"}`+"\n", 320)
-	tailLine := `{"type":"turn.completed","usage":{"input_tokens":42000,"output_tokens":1800,"context_limit":100000,"tok_per_sec":71.8}}` + "\n"
-	_ = os.WriteFile(transcriptPath, []byte(padding+tailLine), 0o644)
-	t0 := time.Now()
-	hookPatch := extractHookTelemetryPatch(map[string]any{"transcript_path": transcriptPath}, "codex", t0.Add(25*time.Millisecond))
-	elapsedHook := time.Since(t0)
-	if hookPatch == nil || hookPatch["contextUsed"] != 43800 || hookPatch["contextLimit"] != 100000 {
-		t.Fatalf("expected 4KB tail JSONL usage parsed accurately, got %+v", hookPatch)
-	}
-	if elapsedHook >= 30*time.Millisecond {
-		t.Fatalf("expected JSONL 4KB tail parse < 30ms, took %v", elapsedHook)
-	}
-
-	// 验证 POST /api/subagents/test 注入完整预览遥测，POST /api/subagents/clear 一并清除
-	cSubTest, _ := doRec(http.MethodPost, "/api/subagents/test", nil)
-	if cSubTest != 200 {
-		t.Fatalf("POST /api/subagents/test failed: %d", cSubTest)
-	}
-	snapTest := ctrl.StateSnapshot()
-	if len(snapTest.Subagents) != 3 || snapTest.Telemetry.ContextUsed != 54000 || snapTest.Telemetry.ContextLimit != 128000 || snapTest.Telemetry.ToolCalls != 6 {
-		t.Fatalf("expected preview telemetry injected on /api/subagents/test, got subs=%d tel=%+v", len(snapTest.Subagents), snapTest.Telemetry)
-	}
-	if pillTele := FormatCapsuleTelemetry(snapTest.Telemetry, true); pillTele != "上下文 42% · 65 t/s" {
-		t.Fatalf("expected test preview capsule telemetry '上下文 42%% · 65 t/s', got %q", pillTele)
-	}
-	cSubClear, _ := doRec(http.MethodPost, "/api/subagents/clear", nil)
-	if cSubClear != 200 {
-		t.Fatalf("POST /api/subagents/clear failed: %d", cSubClear)
-	}
-	snapCleared := ctrl.StateSnapshot()
-	if len(snapCleared.Subagents) != 0 || snapCleared.Telemetry.ContextUsed != 0 || snapCleared.Telemetry.ToolCalls != 0 {
-		t.Fatalf("expected /api/subagents/clear to clear both subagents & test telemetry, got subs=%d tel=%+v",
-			len(snapCleared.Subagents), snapCleared.Telemetry)
-	}
 }
 
 func TestPawPadBottomNoDockClipAndGentlePerchTuck(t *testing.T) {
@@ -2202,7 +2123,7 @@ func TestPawPadBottomNoDockClipAndGentlePerchTuck(t *testing.T) {
 		{name: "narrow-paw-drooping-tail", atlas: tailPawAtlas},
 		{name: "built-in-dahei", atlas: daheiAtlas},
 	} {
-		actor := NewCatActor("dock-perch-"+tc.name, false, tc.atlas, 0, 0, 1440, 900, 1.0, 640, false)
+		actor := NewCatActor("dock-perch-"+tc.name, tc.atlas, 0, 0, 1440, 900, 1.0, 640, false)
 		actor.ElapsedT = 0 // breath = 0
 		_, baseH := actor.DisplaySize()
 
@@ -2449,64 +2370,89 @@ func TestStripSolidBackgroundMagentaAndSageFloorShadow(t *testing.T) {
 	}
 }
 
-func TestTelemetrySuppressesIdleOneSecond(t *testing.T) {
-	// 1) IDLE / WAITING 且 ToolCalls == 0 时，纯回退时长（尤其是孤零零的 "1s"）必须返回空串
-	for _, st := range []string{"IDLE", "WAITING", "WAITING_USER"} {
-		if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{SessionDurationSec: 1, ToolCalls: 0}, st, true); got != "" {
-			t.Fatalf("status=%s: expected empty telemetry for 1s & 0 tools, got %q", st, got)
-		}
-		if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{SessionDurationSec: 14, ToolCalls: 0}, st, true); got != "" {
-			t.Fatalf("status=%s: expected empty telemetry for duration-only when not working, got %q", st, got)
-		}
-	}
-	// 2) 活跃工作态（WORKING/THINKING/CODING）下：<2s 且无工具不显示 "1s"，>=2s 或有工具调用时正常展示
-	if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{SessionDurationSec: 1, ToolCalls: 0}, "WORKING", true); got != "" {
-		t.Fatalf("expected WORKING 1s 0 tools to stay empty, got %q", got)
-	}
-	if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{SessionDurationSec: 2, ToolCalls: 0}, "WORKING", true); got != "2s" {
-		t.Fatalf("expected WORKING 2s to show '2s', got %q", got)
-	}
-	if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{SessionDurationSec: 1, ToolCalls: 2}, "CODING", true); got != "1s · 2 工具" {
-		t.Fatalf("expected CODING 1s 2 tools to show '1s · 2 工具', got %q", got)
-	}
-	// 3) 有真实上下文 / 速率 / Token 时在任何状态下正常展示
-	realTel := TelemetryInfo{ContextUsed: 32000, ContextLimit: 100000, OverallTokPerSec: 58.2}
-	if got := FormatCapsuleTelemetryForStatus(realTel, "IDLE", true); got != "上下文 32% · 58 t/s" {
-		t.Fatalf("expected real context/rate telemetry '上下文 32%% · 58 t/s', got %q", got)
-	}
-	if got := FormatCapsuleTelemetryForStatus(TelemetryInfo{InputTokens: 900, OutputTokens: 350}, "IDLE", true); got != "1.2k tok" {
-		t.Fatalf("expected token telemetry '1.2k tok', got %q", got)
-	}
-
-	// 4) 进入 IDLE 超过 8 秒后自动清空上一轮已结束会话的陈旧遥测字段
+func TestStage1SlimmingLegacyEventCompatAndRemovedRoutes404(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("MEOW_PET_HOME", tmp)
 	t.Setenv("MEOW_HEADLESS", "1")
 	ctrl := NewAppController(17996, true)
 	defer ctrl.QuitApplication()
+	bridge := NewBridgeServer(17996, ctrl)
 
-	used, limit, calls := 48000, 100000, 4
-	ctrl.ReceiveEvent(PetEvent{Source: "codex", Event: "PreInvocation", Status: "WORKING"})
-	ctrl.ReceiveEvent(PetEvent{
-		Source: "codex", Event: "Stop", Status: "IDLE",
-		Telemetry: &TelemetryPatch{ContextUsed: &used, ContextLimit: &limit, ToolCalls: &calls},
-	})
-	if snap := ctrl.StateSnapshot(); snap.Telemetry.ContextUsed != 48000 || snap.Telemetry.ToolCalls != 4 {
-		t.Fatalf("expected telemetry retained immediately after entering IDLE, got %+v", snap.Telemetry)
+	call := func(method, path, rawBody string) (int, map[string]any) {
+		var rdr *bytes.Reader
+		if rawBody != "" {
+			rdr = bytes.NewReader([]byte(rawBody))
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		if rawBody != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		bridge.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
 	}
 
-	// 模拟进入 IDLE 已达 8.5 秒（> 8s）
-	ctrl.mu.Lock()
-	past := time.Now().Add(-8500 * time.Millisecond)
-	ctrl.sessionCompletedAt = past
-	ctrl.idleEnteredAt = past
-	after8s := ctrl.refreshLiveTelemetryLocked(time.Now())
-	ctrl.mu.Unlock()
-	if after8s.ContextUsed != 0 || after8s.ContextLimit != 0 || after8s.ToolCalls != 0 || after8s.SessionDurationSec != 0 {
-		t.Fatalf("expected stale telemetry auto-cleared after >8s in IDLE, got %+v", after8s)
+	// 1) POST /api/event 携带外部旧钩子 telemetry / subagent / approval 等冗余字段必须静默忽略并返回 200
+	legacyEventPayload := `{
+		"source": "legacy-codex-hook",
+		"event": "PreToolUse",
+		"status": "CODING",
+		"badge": "旧钩子兼容",
+		"text": "正在修改源码",
+		"thinkingText": "兼容外部旧字段",
+		"telemetry": {"contextUsed": 48000, "contextLimit": 128000, "overallTokPerSec": 62.5},
+		"subagent": {"id": "sub-1", "name": "explorer", "status": "WORKING", "progressText": "检索中"},
+		"approval": {"id": "apr-1", "command": "rm -rf /tmp/foo", "risky": true}
+	}`
+	codeEv, resEv := call(http.MethodPost, "/api/event", legacyEventPayload)
+	if codeEv != http.StatusOK || resEv["ok"] != true {
+		t.Fatalf("expected legacy POST /api/event to return 200 ok, got code=%d res=%+v", codeEv, resEv)
 	}
-	if text := ctrl.CapsuleTelemetryText(); text != "" {
-		t.Fatalf("expected empty CapsuleTelemetryText after >8s IDLE expiry, got %q", text)
+	snap := ctrl.StateSnapshot()
+	if snap.Status != "CODING" || snap.Badge != "旧钩子兼容" || snap.SpeechText != "正在修改源码" || snap.ClientSource != "legacy-codex-hook" {
+		t.Fatalf("unexpected state after legacy event: %+v", snap)
+	}
+
+	// 2) 已移除的审批弹窗与子代理多猫路由必须统一返回 404
+	removedRoutes := []struct{ method, path, body string }{
+		{http.MethodGet, "/api/approval/pending", ""},
+		{http.MethodPost, "/api/approval/pending", `{}`},
+		{http.MethodPost, "/api/approval/request", `{"command":"git reset --hard"}`},
+		{http.MethodPost, "/api/approval/respond", `{"id":"a1","decision":"allow"}`},
+		{http.MethodPost, "/api/subagents/test", `{}`},
+		{http.MethodPost, "/api/subagents/clear", `{}`},
+	}
+	for _, rt := range removedRoutes {
+		c, _ := call(rt.method, rt.path, rt.body)
+		if c != http.StatusNotFound {
+			t.Fatalf("expected removed route %s %s to return 404, got %d", rt.method, rt.path, c)
+		}
+	}
+
+	// 3) POST /api/settings 携带旧配置字段不报错，且 /api/state 不含已删除字段
+	codeSet, resSet := call(http.MethodPost, "/api/settings", `{"temperament":"quiet","subagentScale":0.75,"showTelemetryBar":true,"showSubagentHud":true,"safetyGateEnabled":true}`)
+	if codeSet != http.StatusOK || resSet["ok"] != true {
+		t.Fatalf("expected POST /api/settings with legacy keys to return 200, got code=%d res=%+v", codeSet, resSet)
+	}
+	codeState, stateMap := call(http.MethodGet, "/api/state", "")
+	if codeState != http.StatusOK {
+		t.Fatalf("GET /api/state failed: %d", codeState)
+	}
+	for _, forbidden := range []string{"telemetry", "subagents", "pendingApprovals"} {
+		if _, exists := stateMap[forbidden]; exists {
+			t.Fatalf("expected /api/state to omit removed top-level key %q, got %+v", forbidden, stateMap)
+		}
+	}
+	if settingsMap, ok := stateMap["settings"].(map[string]any); ok {
+		for _, forbidden := range []string{"subagentScale", "showTelemetryBar", "showSubagentHud", "showSubagentName", "showSubagentProgress", "showSubagentBar", "safetyGateEnabled", "interceptRiskyOnly", "interceptAllCommands"} {
+			if _, exists := settingsMap[forbidden]; exists {
+				t.Fatalf("expected /api/state.settings to omit removed key %q, got %+v", forbidden, settingsMap)
+			}
+		}
 	}
 }
 
@@ -2515,7 +2461,7 @@ func TestDirectionalJumpMirroring(t *testing.T) {
 	t.Setenv("MEOW_PET_HOME", tmp)
 	ps := NewPackStore()
 	codexAtlas := ps.LoadTestDaheiAtlasHelper(t)
-	cat := NewCatActor("jump-codex-v2-8x11", false, codexAtlas, 0, 0, 1440, 900, 1.0, 700, false)
+	cat := NewCatActor("jump-codex-v2-8x11", codexAtlas, 0, 0, 1440, 900, 1.0, 700, false)
 
 	// 1) StateCoiling：看 CoilLaunchVx < -15 || (|CoilLaunchVx|<=15 && Facing<0)
 	cat.State = StateCoiling

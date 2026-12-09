@@ -175,13 +175,6 @@ textarea:-webkit-autofill:focus {
 .tool-btn:hover { color: var(--ink); border-color: var(--line-strong); background: var(--btn-hover); }
 .tool-btn.is-active { color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent-line); }
 
-/* 高危命令审批栏 */
-.approval-bar { background: var(--warm-bg); border-bottom: 1px solid var(--warm-line); }
-.approval-inner { max-width: 1120px; margin: 0 auto; padding: 9px 22px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.approval-copy { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.approval-badge { font-size: 11.5px; font-weight: 600; color: var(--warm-ink); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--warm-line); white-space: nowrap; }
-.approval-cmd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: var(--warm-ink); overflow: hidden; text-overflow: ellipsis; }
-
 /* 主容器、抬升卡片与触感控件 */
 .container { max-width: 1120px; margin: 0 auto; padding: 26px 22px 64px; }
 .tab-panel { display: flex; flex-direction: column; gap: 18px; }

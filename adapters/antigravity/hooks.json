@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "timeout": 35,
+            "timeout": 5,
             "command": "MeowPet hook PreToolUse --source antigravity"
           }
         ]

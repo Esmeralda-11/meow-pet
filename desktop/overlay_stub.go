@@ -19,10 +19,6 @@ func (o *OverlayHost) RequestSync() {}
 
 func (o *OverlayHost) RequestResetPosition() {}
 
-func (o *OverlayHost) ClearSubagentOverrides() {}
-
-func (o *OverlayHost) PresentApprovalDialog(req ApprovalRequest) {}
-
 func (o *OverlayHost) Stop() {
 	select {
 	case <-o.quitCh:

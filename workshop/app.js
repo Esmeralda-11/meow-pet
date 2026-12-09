@@ -18,7 +18,7 @@ const EXT_BATCHES = BATCH_META.filter((b) => !b.isCore);
 const makeEmptyCell = () => ({ dataUrl: '', img: null, bounds: null });
 
 export const state = {
-  packs: [], settings: {}, pendingApprovals: [], syncSeq: 0, menuEl: null,
+  packs: [], settings: {}, syncSeq: 0, menuEl: null,
   agentsLoaded: false, agentsLoading: false,
   createMode: 'batches', editingCat: null, styleId: 'dahei', colorTouched: false,
   refPhotoUrl: '', refPhotoImg: null, demoThumbImg: null,
@@ -137,7 +137,6 @@ async function syncState() {
     if (seq < state.syncSeq) return;
     state.packs = Array.isArray(data.packs) ? data.packs : [];
     state.settings = data.settings || {};
-    state.pendingApprovals = Array.isArray(data.pendingApprovals) ? data.pendingApprovals : [];
     $('live-dot').classList.add('is-online');
 
     const s = state.settings;
@@ -149,19 +148,9 @@ async function syncState() {
 
     if (!state.menuEl) renderGallery();
     renderSettings();
-    renderApprovals();
   } catch {
     if (seq >= state.syncSeq) $('live-dot').classList.remove('is-online');
   }
-}
-
-function renderApprovals() {
-  const req = state.pendingApprovals[0];
-  $('approval-bar').hidden = !req;
-  if (!req) return;
-  $('approval-cmd').textContent = req.command || req.summary || '外部助手请求执行敏感操作';
-  $('btn-approve-allow').onclick = async () => { await postJson('/api/approval/respond', { id: req.id, decision: 'allow' }); syncState(); };
-  $('btn-approve-deny').onclick = async () => { await postJson('/api/approval/respond', { id: req.id, decision: 'deny' }); syncState(); };
 }
 
 // ── 1. 我的猫咪陈列馆与跨分组移动 ───────────────────────────────────────────
@@ -1402,9 +1391,8 @@ function renderAgentsList(rawItems) {
 const setSegActive = (segId, attr, val) => document.querySelectorAll(`#${segId} .seg-btn`).forEach((b) => b.classList.toggle('is-active', b.dataset[attr] === String(val)));
 
 function renderSettings() {
-  const s = state.settings, [ms, ss] = [Number(s.mainScale ?? 1.0), Number(s.subagentScale ?? 0.75)];
+  const s = state.settings, ms = Number(s.mainScale ?? 1.0);
   $('rng-main-scale').value = String(ms); $('val-main-scale').textContent = `${Math.round(ms * 100)}%`;
-  $('rng-sub-scale').value = String(ss); $('val-sub-scale').textContent = `${Math.round(ss * 100)}%`;
   setSegActive('seg-temperament', 'temp', s.temperament || 'daily');
   setSegActive('seg-hydration', 'hydration', [60, 90].includes(Number(s.hydrationMinutes)) ? Number(s.hydrationMinutes) : 0);
   const rawBed = s.bedtimeHour, normBed = (rawBed === null || rawBed === undefined || Number(rawBed) < 0) ? '-1' : (Number(rawBed) === 24 ? '0' : String(Number(rawBed)));
@@ -1417,15 +1405,7 @@ function renderSettings() {
   $('chk-geek-enabled').checked = Boolean(s.geekCompanionEnabled);
   $('chk-speech').checked = s.showSpeechBubble !== false;
   $('chk-status-pill').checked = s.showStatusPill !== false;
-  $('chk-telemetry').checked = s.showTelemetryBar !== false;
   $('chk-click-lock').checked = Boolean(s.clickThroughLocked);
-
-  const subHudOn = s.showSubagentHud !== false;
-  $('chk-sub-hud').checked = subHudOn; $('sub-hud-children').hidden = !subHudOn;
-  $('chk-sub-name').checked = s.showSubagentName !== false;
-  $('chk-sub-progress').checked = s.showSubagentProgress !== false;
-  $('chk-sub-bar').checked = s.showSubagentBar !== false;
-  setSegActive('seg-safety-gate', 'gate', (!s.safetyGateEnabled || (!s.interceptAllCommands && !s.interceptRiskyOnly)) ? 'off' : (s.interceptAllCommands ? 'all' : 'risky'));
 }
 
 const patchSettings = async (patch) => { try { await postJson('/api/settings', patch); await syncState(); } catch (err) { showToast(err.message); } };
@@ -1557,10 +1537,8 @@ export function initWorkshop() {
   $('fold-geek-lab').addEventListener('toggle', () => { if ($('fold-geek-lab').open) refreshAgentsStatus(); });
   $('btn-refresh-agents').onclick = refreshAgentsStatus;
 
-  [['rng-main-scale', 'val-main-scale', 'mainScale'], ['rng-sub-scale', 'val-sub-scale', 'subagentScale']].forEach(([rId, vId, key]) => {
-    $(rId).oninput = (e) => { $(vId).textContent = `${Math.round(Number(e.target.value) * 100)}%`; };
-    $(rId).onchange = (e) => patchSettings({ [key]: Number(e.target.value) });
-  });
+  $('rng-main-scale').oninput = (e) => { $('val-main-scale').textContent = `${Math.round(Number(e.target.value) * 100)}%`; };
+  $('rng-main-scale').onchange = (e) => patchSettings({ mainScale: Number(e.target.value) });
   document.querySelectorAll('#seg-temperament .seg-btn').forEach((b) => { b.onclick = () => patchSettings({ temperament: b.dataset.temp }); });
   document.querySelectorAll('#seg-hydration .seg-btn').forEach((b) => { b.onclick = () => patchSettings({ hydrationMinutes: Number(b.dataset.hydration) }); });
   document.querySelectorAll('#seg-bedtime .seg-btn').forEach((b) => { b.onclick = () => patchSettings({ bedtimeHour: Number(b.dataset.bedtime) }); });
@@ -1569,30 +1547,8 @@ export function initWorkshop() {
   $('btn-reset-pos').onclick = async () => { await postJson('/api/reset-position'); showToast('已把猫咪放回桌面角落'); };
   $('btn-open-packs-dir').onclick = () => postJson('/api/packs/open-dir');
 
-  [['chk-perch-windows', 'perchOnWindows'], ['chk-sound', 'soundOn'], ['chk-geek-enabled', 'geekCompanionEnabled'], ['chk-speech', 'showSpeechBubble'], ['chk-status-pill', 'showStatusPill'], ['chk-telemetry', 'showTelemetryBar'], ['chk-click-lock', 'clickThroughLocked']]
+  [['chk-perch-windows', 'perchOnWindows'], ['chk-sound', 'soundOn'], ['chk-geek-enabled', 'geekCompanionEnabled'], ['chk-speech', 'showSpeechBubble'], ['chk-status-pill', 'showStatusPill'], ['chk-click-lock', 'clickThroughLocked']]
     .forEach(([id, key]) => { $(id).onchange = (e) => patchSettings({ [key]: e.target.checked }); });
-
-  $('chk-sub-hud').onchange = (e) => {
-    const on = e.target.checked, patch = { showSubagentHud: on };
-    if (on && !state.settings.showSubagentName && !state.settings.showSubagentProgress && !state.settings.showSubagentBar) Object.assign(patch, { showSubagentName: true, showSubagentProgress: true, showSubagentBar: true });
-    patchSettings(patch);
-  };
-  [['showSubagentName', 'chk-sub-name'], ['showSubagentProgress', 'chk-sub-progress'], ['showSubagentBar', 'chk-sub-bar']].forEach(([key, id]) => {
-    $(id).onchange = (e) => {
-      const checked = e.target.checked, anyLeft = ['chk-sub-name', 'chk-sub-progress', 'chk-sub-bar'].some((cid) => (cid === id ? checked : $(cid).checked));
-      patchSettings({ [key]: checked, ...(!anyLeft ? { showSubagentHud: false } : {}) });
-    };
-  });
-  document.querySelectorAll('#seg-safety-gate .seg-btn').forEach((b) => {
-    b.onclick = () => {
-      const m = b.dataset.gate;
-      patchSettings(m === 'all' ? { safetyGateEnabled: true, interceptAllCommands: true, interceptRiskyOnly: true }
-        : (m === 'risky' ? { safetyGateEnabled: true, interceptAllCommands: false, interceptRiskyOnly: true }
-          : { safetyGateEnabled: false, interceptAllCommands: false, interceptRiskyOnly: false }));
-    };
-  });
-  $('btn-test-subs').onclick = () => postJson('/api/subagents/test');
-  $('btn-clear-subs').onclick = () => postJson('/api/subagents/clear');
 
   document.addEventListener('click', (e) => { if (state.menuEl && !state.menuEl.contains(e.target)) closeFloatingMenu(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeFloatingMenu(); });

@@ -886,7 +886,6 @@ type PetPose struct {
 type CatActor struct {
 	ActorID                                  string
 	ActorSeed                                uint64
-	IsSubagent                               bool
 	Atlas                                    *SpriteAtlas
 	Scale, WorkLeft, WorkTop, WorkRight      float64
 	WorkBottom, FloorY, X, Y, VX, VY, Facing float64
@@ -938,10 +937,10 @@ type CatActor struct {
 	settledFrames int
 }
 
-func NewCatActor(actorID string, isSub bool, atlas *SpriteAtlas, workL, workT, workR, workB, scale, startX float64, skyDrop bool) *CatActor {
+func NewCatActor(actorID string, atlas *SpriteAtlas, workL, workT, workR, workB, scale, startX float64, skyDrop bool) *CatActor {
 	floorY := workB - 2.0
 	b := &CatActor{
-		ActorID: actorID, ActorSeed: fnv1a64(actorID), IsSubagent: isSub, Atlas: atlas, Scale: scale,
+		ActorID: actorID, ActorSeed: fnv1a64(actorID), Atlas: atlas, Scale: scale,
 		WorkLeft: workL, WorkTop: workT, WorkRight: workR, WorkBottom: workB, FloorY: floorY,
 		X: startX, Facing: -1, PerchAllowed: true, ExternalStatus: "IDLE",
 		PrevGazeSector: -1, BlinkStartAt: -1, BlinkNextAt: 3.2 + rand.Float64()*1.8,
@@ -1299,11 +1298,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		b.MarkDirty()
 		if cnt >= 2 {
 			doubleClicked = true
-			if b.IsSubagent {
-				b.TriggerGesture(GestureTwirl)
-			} else {
-				b.beginCoilLeap(465, (rand.Float64()-0.5)*70)
-			}
+			b.beginCoilLeap(465, (rand.Float64()-0.5)*70)
 			b.SpawnParticles(ParticleHeart, 3)
 		} else {
 			singleClicked = true
@@ -1345,7 +1340,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		if b.RelaxElapsed > 240.0 && b.State == StateResting {
 			b.transition(StateNapping)
 		}
-		if !b.IsSubagent && b.RelaxElapsed < 90.0 && b.State == StateResting && b.Gesture == GestureNone && b.ElapsedT >= b.NextMicroEventAt {
+		if b.RelaxElapsed < 90.0 && b.State == StateResting && b.Gesture == GestureNone && b.ElapsedT >= b.NextMicroEventAt {
 			b.NextMicroEventAt = b.ElapsedT + 45.0 + rand.Float64()*75.0
 			if (now-b.LastInteractAt) >= 15.0 && temperament != "quiet" {
 				u := rand.Float64()
@@ -1422,7 +1417,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 			b.X, b.VX = maxX, -math.Abs(b.VX)*0.55
 		}
 		squashTarget, swayTarget = -math.Min(0.12, math.Abs(b.VY)/5600.0), clampFloat(b.VX*0.02, -8, 8)
-		if !b.IsSubagent && b.PerchAllowed && b.ActiveTopBar.Valid && b.VY > 0 &&
+		if b.PerchAllowed && b.ActiveTopBar.Valid && b.VY > 0 &&
 			prevY <= b.ActiveTopBar.TopY+12 && b.Y >= b.ActiveTopBar.TopY &&
 			b.X >= b.ActiveTopBar.Left+w*0.35 && b.X <= b.ActiveTopBar.Right-w*0.35 {
 			b.OnWindowPerch, floor = true, b.ActiveTopBar.TopY
@@ -1529,7 +1524,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		if b.State == StatePerched && !b.OnWindowPerch && b.StateElapsed >= 5.5 {
 			b.transition(StateResting)
 		}
-		if !b.IsSubagent && !b.OnWindowPerch && b.RelaxElapsed < 90.0 && b.ElapsedT >= b.IdlePlayUntil &&
+		if !b.OnWindowPerch && b.RelaxElapsed < 90.0 && b.ElapsedT >= b.IdlePlayUntil &&
 			roam == "free" && temperament != "quiet" && b.ElapsedT >= b.NextDecisionAt {
 			b.decideRoam(temperament, minX, maxX)
 		}
@@ -2030,7 +2025,7 @@ func normalizeStatus(raw string) string {
 		return "WORKING"
 	case "WAITING", "SLEEP", "RESTING":
 		return "WAITING"
-	case "WAITING_USER", "APPROVAL":
+	case "WAITING_USER":
 		return "WAITING_USER"
 	case "ERROR", "FAILED":
 		return "ERROR"

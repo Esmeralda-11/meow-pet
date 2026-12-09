@@ -28,20 +28,6 @@ typedef struct {
 } MeowActorLayerDesc;
 
 typedef struct {
-    MeowActorLayerDesc actor;
-    float headX;
-    float headTopY;
-    int hudVisible;
-    int showName;
-    int showProg;
-    int showBar;
-    float barPct;
-    int dotR, dotG, dotB;
-    char name[64];
-    char progress[96];
-} MeowSubagentDesc;
-
-typedef struct {
     int kind;
     float cx;
     float cy;
@@ -60,9 +46,6 @@ typedef struct {
     int mainDotR, mainDotG, mainDotB;
     const char *speech;
     const char *badge;
-    const char *telemetry;
-    int subCount;
-    const MeowSubagentDesc *subs;
     int particleCount;
     const MeowParticleDesc *particles;
 } MeowSceneFrame;
@@ -74,7 +57,6 @@ extern void goDarwinOnTick(void);
 extern int  goDarwinHitOpaque(double px, double py);
 extern void goDarwinPointerEvent(int kind, double px, double py);
 extern void goDarwinMenuAction(char *action);
-extern void goDarwinApprovalResult(char *reqID, int allow);
 
 #define MEOW_MAX_SCREENS   16
 #define MEOW_MAX_PARTICLES 32
@@ -88,10 +70,7 @@ typedef struct {
     BOOL isDark;
     NSColor *glassColor;
     NSColor *borderColor;
-    NSColor *dividerColor;
     NSColor *primaryText;
-    NSColor *secondaryText;
-    NSColor *barTrackColor;
     float shadowOpacity;
     CGFloat shadowRadius;
     CGSize shadowOffset;
@@ -133,20 +112,14 @@ static MeowGlassPalette meowBuildGlassPalette(BOOL dark) {
     if (dark) {
         p.glassColor    = [NSColor colorWithSRGBRed:(28.0 / 255.0)  green:(29.0 / 255.0)  blue:(27.0 / 255.0)  alpha:0.88];
         p.borderColor   = [NSColor colorWithSRGBRed:1.0             green:1.0             blue:1.0             alpha:0.14];
-        p.dividerColor  = [NSColor colorWithSRGBRed:1.0             green:1.0             blue:1.0             alpha:0.16];
         p.primaryText   = [NSColor colorWithSRGBRed:(245.0 / 255.0) green:(246.0 / 255.0) blue:(243.0 / 255.0) alpha:1.0];
-        p.secondaryText = [NSColor colorWithSRGBRed:(245.0 / 255.0) green:(246.0 / 255.0) blue:(243.0 / 255.0) alpha:0.68];
-        p.barTrackColor = [NSColor colorWithSRGBRed:1.0             green:1.0             blue:1.0             alpha:0.16];
         p.shadowOpacity = 0.38f;
         p.shadowRadius  = 10.0;
         p.shadowOffset  = CGSizeMake(0.0, -3.0);
     } else {
         p.glassColor    = [NSColor colorWithSRGBRed:(252.0 / 255.0) green:(251.0 / 255.0) blue:(248.0 / 255.0) alpha:0.90];
         p.borderColor   = [NSColor colorWithSRGBRed:(28.0 / 255.0)  green:(28.0 / 255.0)  blue:(30.0 / 255.0)  alpha:0.12];
-        p.dividerColor  = [NSColor colorWithSRGBRed:(28.0 / 255.0)  green:(28.0 / 255.0)  blue:(30.0 / 255.0)  alpha:0.14];
         p.primaryText   = [NSColor colorWithSRGBRed:(28.0 / 255.0)  green:(28.0 / 255.0)  blue:(30.0 / 255.0)  alpha:1.0];
-        p.secondaryText = [NSColor colorWithSRGBRed:(28.0 / 255.0)  green:(28.0 / 255.0)  blue:(30.0 / 255.0)  alpha:0.62];
-        p.barTrackColor = [NSColor colorWithSRGBRed:(28.0 / 255.0)  green:(28.0 / 255.0)  blue:(30.0 / 255.0)  alpha:0.10];
         p.shadowOpacity = 0.12f;
         p.shadowRadius  = 7.0;
         p.shadowOffset  = CGSizeMake(0.0, -2.0);
@@ -441,22 +414,16 @@ static CGImageRef meowLookupCellImage(uint64_t atlasID, int row, int col) {
     return atlas ? [atlas cellImageAtRow:row col:col] : NULL;
 }
 
-// 主猫状态 + 遥测合二为一轻玻璃胶囊（24pt 高、12pt 圆角、10pt 左右内边距、6.5pt 矢量圆点、数学绝对垂直居中）
+// 主猫极简状态轻玻璃胶囊（24pt 高、12pt 圆角、10pt 左右内边距、6.5pt 矢量圆点、数学绝对垂直居中）
 @interface MeowGlassPillView : NSView
 @property (nonatomic, strong) CALayer *dotLayer;
 @property (nonatomic, strong) NSTextField *statusField;
-@property (nonatomic, strong) CALayer *dividerLayer;
-@property (nonatomic, strong) NSTextField *telemetryField;
 @property (nonatomic, copy) NSString *lastStatus;
-@property (nonatomic, copy) NSString *lastTelemetry;
 @property (nonatomic, assign) CGFloat cachedStatusW;
 @property (nonatomic, assign) CGFloat cachedStatusH;
-@property (nonatomic, assign) CGFloat cachedTeleW;
-@property (nonatomic, assign) CGFloat cachedTeleH;
 @property (nonatomic, assign) NSSize lastShadowSize;
 - (void)applyPalette:(const MeowGlassPalette *)pal;
 - (CGFloat)updateStatus:(NSString *)badge
-              telemetry:(NSString *)tele
                    dotR:(int)dr dotG:(int)dg dotB:(int)db
                   headX:(CGFloat)hx
               curBottom:(CGFloat)curBottom
@@ -481,15 +448,6 @@ static CGImageRef meowLookupCellImage(uint64_t atlasID, int row, int col) {
         _statusField.lineBreakMode = NSLineBreakByTruncatingTail;
         [self addSubview:_statusField];
 
-        _dividerLayer = [CALayer layer];
-        _dividerLayer.actions = meowNoAnimActions();
-        [self.layer addSublayer:_dividerLayer];
-
-        _telemetryField = [NSTextField labelWithString:@""];
-        _telemetryField.font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightMedium];
-        _telemetryField.lineBreakMode = NSLineBreakByTruncatingTail;
-        [self addSubview:_telemetryField];
-
         MeowGlassPalette initPal = meowBuildGlassPalette(meowDetectSystemDarkAppearance());
         [self applyPalette:&initPal];
         self.hidden = YES;
@@ -503,104 +461,45 @@ static CGImageRef meowLookupCellImage(uint64_t atlasID, int row, int col) {
     if (!pal) return;
     meowApplyRoundedLayerStyle(self.layer, 12.0, self.bounds.size, pal);
     _statusField.textColor = pal->primaryText;
-    _telemetryField.textColor = pal->secondaryText;
-    _dividerLayer.backgroundColor = [pal->dividerColor CGColor];
     _lastShadowSize = self.bounds.size;
 }
 
 - (CGFloat)updateStatus:(NSString *)badge
-              telemetry:(NSString *)tele
                    dotR:(int)dr dotG:(int)dg dotB:(int)db
                   headX:(CGFloat)hx
               curBottom:(CGFloat)curBottom
              canvasSize:(NSSize)csz
                 palette:(const MeowGlassPalette *)pal {
     BOOL hasBadge = (badge && badge.length > 0);
-    BOOL hasTele = (tele && tele.length > 0);
-    if (!hasBadge && !hasTele) {
+    if (!hasBadge) {
         if (!self.hidden) self.hidden = YES;
         return curBottom;
     }
 
-    if (![_lastStatus isEqualToString:(badge ?: @"")]) {
-        _lastStatus = [(badge ?: @"") copy];
+    if (![_lastStatus isEqualToString:badge]) {
+        _lastStatus = [badge copy];
         _statusField.stringValue = _lastStatus;
-        if (hasBadge) {
-            [_statusField sizeToFit];
-            _cachedStatusW = ceil(_statusField.frame.size.width);
-            _cachedStatusH = _statusField.frame.size.height;
-        } else {
-            _cachedStatusW = 0.0;
-            _cachedStatusH = 0.0;
-        }
-    }
-    if (![_lastTelemetry isEqualToString:(tele ?: @"")]) {
-        _lastTelemetry = [(tele ?: @"") copy];
-        _telemetryField.stringValue = _lastTelemetry;
-        if (hasTele) {
-            [_telemetryField sizeToFit];
-            _cachedTeleW = ceil(_telemetryField.frame.size.width);
-            _cachedTeleH = _telemetryField.frame.size.height;
-        } else {
-            _cachedTeleW = 0.0;
-            _cachedTeleH = 0.0;
-        }
+        [_statusField sizeToFit];
+        _cachedStatusW = ceil(_statusField.frame.size.width);
+        _cachedStatusH = _statusField.frame.size.height;
     }
 
     const CGFloat pillH = 24.0;
     const CGFloat padX = 10.0;
-    CGFloat pw = 54.0;
+    CGFloat curX = padX;
 
-    if (!hasBadge && hasTele) {
-        _dotLayer.hidden = YES;
-        _statusField.hidden = YES;
-        _dividerLayer.hidden = YES;
+    _dotLayer.hidden = NO;
+    _dotLayer.backgroundColor = [[NSColor colorWithSRGBRed:(dr / 255.0) green:(dg / 255.0) blue:(db / 255.0) alpha:1.0] CGColor];
+    _dotLayer.frame = CGRectMake(curX, round((pillH - 6.5) * 0.5), 6.5, 6.5);
+    curX += 6.5 + 4.5;
 
-        CGFloat tw = fmin(_cachedTeleW, 176.0);
-        CGFloat th = ceil(_cachedTeleH);
-        pw = fmin(284.0, fmax(pillH, ceil(tw + (padX - 2.0) * 2.0)));
-        _telemetryField.alignment = NSTextAlignmentCenter;
-        _telemetryField.hidden = NO;
-        _telemetryField.frame = NSMakeRect(round((pw - tw) * 0.5), round((pillH - _cachedTeleH) * 0.5), tw, th);
-    } else {
-        CGFloat curX = padX;
-        if (hasBadge) {
-            _dotLayer.hidden = NO;
-            _dotLayer.backgroundColor = [[NSColor colorWithSRGBRed:(dr / 255.0) green:(dg / 255.0) blue:(db / 255.0) alpha:1.0] CGColor];
-            _dotLayer.frame = CGRectMake(curX, round((pillH - 6.5) * 0.5), 6.5, 6.5);
-            curX += 6.5 + 4.5;
+    CGFloat sw = fmin(_cachedStatusW, 136.0);
+    CGFloat sh = ceil(_cachedStatusH);
+    _statusField.hidden = NO;
+    _statusField.frame = NSMakeRect(curX, round((pillH - _cachedStatusH) * 0.5), sw, sh);
+    curX += sw;
 
-            CGFloat sw = fmin(_cachedStatusW, 136.0);
-            CGFloat sh = ceil(_cachedStatusH);
-            _statusField.hidden = NO;
-            _statusField.frame = NSMakeRect(curX, round((pillH - _cachedStatusH) * 0.5), sw, sh);
-            curX += sw;
-        } else {
-            _dotLayer.hidden = YES;
-            _statusField.hidden = YES;
-        }
-
-        if (hasBadge && hasTele) {
-            curX += 5.0;
-            _dividerLayer.hidden = NO;
-            _dividerLayer.frame = CGRectMake(round(curX), round((pillH - 10.0) * 0.5), 1.0, 10.0);
-            curX = round(curX) + 1.0 + 5.0;
-        } else {
-            _dividerLayer.hidden = YES;
-        }
-
-        if (hasTele) {
-            CGFloat tw = fmin(_cachedTeleW, 152.0);
-            CGFloat th = ceil(_cachedTeleH);
-            _telemetryField.alignment = NSTextAlignmentLeft;
-            _telemetryField.hidden = NO;
-            _telemetryField.frame = NSMakeRect(curX, round((pillH - _cachedTeleH) * 0.5), tw, th);
-            curX += tw;
-        } else {
-            _telemetryField.hidden = YES;
-        }
-        pw = fmin(284.0, fmax(54.0, ceil(curX + padX - 2.0)));
-    }
+    CGFloat pw = fmin(220.0, fmax(54.0, ceil(curX + padX - 2.0)));
     CGFloat px = fmin(fmax(8.0, round(hx - pw * 0.5)), fmax(8.0, csz.width - pw - 8.0));
     CGFloat py = fmax(6.0, round(curBottom - pillH));
     self.frame = NSMakeRect(px, py, pw, pillH);
@@ -764,211 +663,6 @@ static CGImageRef meowLookupCellImage(uint64_t atlasID, int row, int col) {
 }
 @end
 
-// 子代理轻玻璃胶囊（与主猫共享 100% 相同暖玻璃、1px 细描边、柔和投影、矢量圆点与绝对垂直居中；紧凑单行高 22pt）
-@interface MeowSubHUDView : NSView
-@property (nonatomic, strong) CALayer *dotLayer;
-@property (nonatomic, strong) NSTextField *nameField;
-@property (nonatomic, strong) NSTextField *progField;
-@property (nonatomic, strong) CALayer *barTrackLayer;
-@property (nonatomic, strong) CALayer *barFillLayer;
-@property (nonatomic, copy) NSString *lastName;
-@property (nonatomic, copy) NSString *lastProg;
-@property (nonatomic, assign) CGFloat cachedNameW;
-@property (nonatomic, assign) CGFloat cachedNameH;
-@property (nonatomic, assign) CGFloat cachedProgW;
-@property (nonatomic, assign) CGFloat cachedProgH;
-@property (nonatomic, assign) NSSize lastShadowSize;
-- (void)applyPalette:(const MeowGlassPalette *)pal;
-- (void)applyDesc:(const MeowSubagentDesc *)d canvasSize:(NSSize)csz palette:(const MeowGlassPalette *)pal;
-@end
-
-@implementation MeowSubHUDView
-- (instancetype)initWithFrame:(NSRect)frameRect {
-    self = [super initWithFrame:frameRect];
-    if (self) {
-        self.wantsLayer = YES;
-        self.layer.actions = meowNoAnimActions();
-
-        _dotLayer = [CALayer layer];
-        _dotLayer.cornerRadius = 3.0;
-        _dotLayer.actions = meowNoAnimActions();
-        [self.layer addSublayer:_dotLayer];
-
-        _nameField = [NSTextField labelWithString:@""];
-        _nameField.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold];
-        _nameField.lineBreakMode = NSLineBreakByTruncatingTail;
-        [self addSubview:_nameField];
-
-        _progField = [NSTextField labelWithString:@""];
-        _progField.font = [NSFont systemFontOfSize:10.0 weight:NSFontWeightMedium];
-        _progField.lineBreakMode = NSLineBreakByTruncatingTail;
-        [self addSubview:_progField];
-
-        _barTrackLayer = [CALayer layer];
-        _barTrackLayer.cornerRadius = 1.75;
-        _barTrackLayer.actions = meowNoAnimActions();
-        [self.layer addSublayer:_barTrackLayer];
-
-        _barFillLayer = [CALayer layer];
-        _barFillLayer.cornerRadius = 1.75;
-        _barFillLayer.backgroundColor = [[NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:0.95] CGColor];
-        _barFillLayer.actions = meowNoAnimActions();
-        [self.layer addSublayer:_barFillLayer];
-
-        MeowGlassPalette initPal = meowBuildGlassPalette(meowDetectSystemDarkAppearance());
-        [self applyPalette:&initPal];
-        self.hidden = YES;
-    }
-    return self;
-}
-
-- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
-
-- (void)applyPalette:(const MeowGlassPalette *)pal {
-    if (!pal) return;
-    meowApplyRoundedLayerStyle(self.layer, 11.0, self.bounds.size, pal);
-    _nameField.textColor = pal->primaryText;
-    _progField.textColor = pal->secondaryText;
-    _barTrackLayer.backgroundColor = [pal->barTrackColor CGColor];
-    _lastShadowSize = self.bounds.size;
-}
-
-- (void)applyDesc:(const MeowSubagentDesc *)d canvasSize:(NSSize)csz palette:(const MeowGlassPalette *)pal {
-    if (!d || !d->hudVisible || (!d->showName && !d->showProg && !d->showBar)) {
-        if (!self.hidden) self.hidden = YES;
-        return;
-    }
-    NSString *nm = d->showName ? [NSString stringWithUTF8String:d->name] : @"";
-    NSString *pg = d->showProg ? [NSString stringWithUTF8String:d->progress] : @"";
-    if (!nm) nm = @"";
-    if (!pg) pg = @"";
-
-    BOOL hasName = (d->showName && nm.length > 0);
-    BOOL hasProg = (d->showProg && pg.length > 0);
-    BOOL hasBar  = (d->showBar != 0);
-    if (!hasName && !hasProg && !hasBar) {
-        if (!self.hidden) self.hidden = YES;
-        return;
-    }
-
-    if (![_lastName isEqualToString:nm]) {
-        _lastName = [nm copy];
-        _nameField.stringValue = nm;
-        if (hasName) {
-            [_nameField sizeToFit];
-            _cachedNameW = ceil(_nameField.frame.size.width);
-            _cachedNameH = _nameField.frame.size.height;
-        } else {
-            _cachedNameW = 0.0;
-            _cachedNameH = 0.0;
-        }
-    }
-    if (![_lastProg isEqualToString:pg]) {
-        _lastProg = [pg copy];
-        _progField.stringValue = pg;
-        if (hasProg) {
-            [_progField sizeToFit];
-            _cachedProgW = ceil(_progField.frame.size.width);
-            _cachedProgH = _progField.frame.size.height;
-        } else {
-            _cachedProgW = 0.0;
-            _cachedProgH = 0.0;
-        }
-    }
-
-    const CGFloat padX = 9.0;
-    CGFloat contentW = 60.0;
-    if (hasName) contentW = fmax(contentW, padX + 6.0 + 4.5 + _cachedNameW + padX - 2.0);
-    if (hasProg) contentW = fmax(contentW, padX + _cachedProgW + padX - 2.0);
-    if (hasBar)  contentW = fmax(contentW, 88.0);
-    CGFloat pw = fmin(196.0, fmax(68.0, ceil(contentW)));
-
-    CGFloat ph = 22.0;
-    BOOL singleRow = ((hasName && !hasProg && !hasBar) || (!hasName && hasProg && !hasBar));
-    CGFloat rowHName = hasName ? ceil(_cachedNameH) : 0.0;
-    CGFloat rowHProg = hasProg ? ceil(_cachedProgH) : 0.0;
-    CGFloat rowHBar  = hasBar ? 3.5 : 0.0;
-    CGFloat innerH = 0.0;
-    if (!singleRow) {
-        innerH = rowHName
-               + ((hasName && hasProg) ? 1.5 : 0.0)
-               + rowHProg
-               + (((hasName || hasProg) && hasBar) ? 4.0 : 0.0)
-               + rowHBar;
-        ph = fmax(22.0, ceil(innerH + 10.0));
-    }
-
-    CGFloat px = fmin(fmax(6.0, round((CGFloat)d->headX - pw * 0.5)), fmax(6.0, csz.width - pw - 6.0));
-    CGFloat py = fmax(6.0, round((CGFloat)d->headTopY - ph - 6.0));
-    self.frame = NSMakeRect(px, py, pw, ph);
-
-    if (!NSEqualSizes(_lastShadowSize, self.bounds.size)) {
-        meowApplyRoundedLayerStyle(self.layer, 11.0, self.bounds.size, pal);
-        _lastShadowSize = self.bounds.size;
-    }
-
-    // MeowSubHUDView 为标准非翻转坐标系（y=0 在底部，y=ph 在顶部）
-    if (singleRow) {
-        if (hasName) {
-            _dotLayer.hidden = NO;
-            _dotLayer.backgroundColor = [[NSColor colorWithSRGBRed:(d->dotR / 255.0) green:(d->dotG / 255.0) blue:(d->dotB / 255.0) alpha:1.0] CGColor];
-            _dotLayer.frame = CGRectMake(padX, round((ph - 6.0) * 0.5), 6.0, 6.0);
-            CGFloat nx = padX + 6.0 + 4.5;
-            _nameField.hidden = NO;
-            _nameField.frame = NSMakeRect(nx, round((ph - _cachedNameH) * 0.5), fmin(_cachedNameW, pw - nx - padX + 2.0), rowHName);
-            _progField.hidden = YES;
-        } else {
-            _dotLayer.hidden = YES;
-            _nameField.hidden = YES;
-            _progField.hidden = NO;
-            _progField.frame = NSMakeRect(padX - 1.0, round((ph - _cachedProgH) * 0.5), fmin(_cachedProgW, pw - padX * 2.0 + 2.0), rowHProg);
-        }
-        _barTrackLayer.hidden = YES;
-        _barFillLayer.hidden = YES;
-    } else {
-        CGFloat topY = ph - round((ph - innerH) * 0.5);
-        if (hasName) {
-            CGFloat ny = topY - rowHName;
-            _dotLayer.hidden = NO;
-            _dotLayer.backgroundColor = [[NSColor colorWithSRGBRed:(d->dotR / 255.0) green:(d->dotG / 255.0) blue:(d->dotB / 255.0) alpha:1.0] CGColor];
-            _dotLayer.frame = CGRectMake(padX, round(ny + (rowHName - 6.0) * 0.5), 6.0, 6.0);
-            CGFloat nx = padX + 6.0 + 4.5;
-            _nameField.hidden = NO;
-            _nameField.frame = NSMakeRect(nx, ny, fmin(_cachedNameW, pw - nx - padX + 2.0), rowHName);
-            topY = ny - (hasProg ? 1.5 : 4.0);
-        } else {
-            _dotLayer.hidden = YES;
-            _nameField.hidden = YES;
-        }
-
-        if (hasProg) {
-            CGFloat pgy = topY - rowHProg;
-            _progField.hidden = NO;
-            _progField.frame = NSMakeRect(padX - 1.0, pgy, fmin(_cachedProgW, pw - padX * 2.0 + 2.0), rowHProg);
-            topY = pgy - 4.0;
-        } else {
-            _progField.hidden = YES;
-        }
-
-        if (hasBar) {
-            CGFloat by = topY - rowHBar;
-            CGFloat barW = pw - padX * 2.0;
-            CGFloat pct = fmin(1.0, fmax(0.0, (CGFloat)d->barPct));
-            CGFloat fillW = fmax(4.0, round(barW * pct));
-            _barTrackLayer.hidden = NO;
-            _barFillLayer.hidden = NO;
-            _barTrackLayer.frame = CGRectMake(padX, by, barW, rowHBar);
-            _barFillLayer.frame = CGRectMake(padX, by, fillW, rowHBar);
-        } else {
-            _barTrackLayer.hidden = YES;
-            _barFillLayer.hidden = YES;
-        }
-    }
-
-    if (self.hidden) self.hidden = NO;
-}
-@end
-
 @interface MeowSceneHostView : NSView
 @end
 @implementation MeowSceneHostView
@@ -992,13 +686,9 @@ static MeowAppControllerObjC *gMeowHost = nil;
 
 @interface MeowCanvasView : NSView
 @property (nonatomic, strong) MeowSceneHostView *sceneHost;
-@property (nonatomic, strong) CALayer *subLayerGroup;
 @property (nonatomic, strong) CALayer *mainShadowLayer;
 @property (nonatomic, strong) CALayer *mainSpriteLayer;
 @property (nonatomic, strong) CALayer *particleLayerGroup;
-@property (nonatomic, strong) NSMutableArray<CALayer *> *subShadowLayers;
-@property (nonatomic, strong) NSMutableArray<CALayer *> *subSpriteLayers;
-@property (nonatomic, strong) NSMutableArray<MeowSubHUDView *> *subHUDViews;
 @property (nonatomic, strong) NSMutableArray<CALayer *> *particleLayers;
 
 @property (nonatomic, strong) MeowGlassPillView *mainPillView;
@@ -1067,10 +757,6 @@ static MeowAppControllerObjC *gMeowHost = nil;
         _sceneHost.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [self addSubview:_sceneHost];
 
-        _subLayerGroup = [CALayer layer];
-        _subLayerGroup.actions = meowNoAnimActions();
-        [_sceneHost.layer addSublayer:_subLayerGroup];
-
         _mainShadowLayer = [self buildShadowLayer];
         _mainShadowLayer.zPosition = -10.0;
         [_sceneHost.layer addSublayer:_mainShadowLayer];
@@ -1083,9 +769,6 @@ static MeowAppControllerObjC *gMeowHost = nil;
         _particleLayerGroup.actions = meowNoAnimActions();
         [_sceneHost.layer addSublayer:_particleLayerGroup];
 
-        _subShadowLayers = [NSMutableArray arrayWithCapacity:4];
-        _subSpriteLayers = [NSMutableArray arrayWithCapacity:4];
-        _subHUDViews = [NSMutableArray arrayWithCapacity:4];
         _particleLayers = [NSMutableArray arrayWithCapacity:MEOW_MAX_PARTICLES];
         for (int i = 0; i < MEOW_MAX_PARTICLES; i++) {
             CALayer *pl = [CALayer layer];
@@ -1126,41 +809,12 @@ static MeowAppControllerObjC *gMeowHost = nil;
     MeowGlassPalette pal = _activePalette;
     [_mainPillView applyPalette:&pal];
     [_speechBubbleView applyPalette:&pal];
-    for (MeowSubHUDView *hv in _subHUDViews) {
-        [hv applyPalette:&pal];
-    }
 }
 
 - (void)layout {
     [super layout];
     _sceneHost.frame = self.bounds;
-    _subLayerGroup.frame = self.bounds;
     _particleLayerGroup.frame = self.bounds;
-}
-
-- (void)ensureSubagentPool:(int)count {
-    MeowGlassPalette pal = _activePalette;
-    while ((int)_subSpriteLayers.count < count) {
-        int idx = (int)_subSpriteLayers.count;
-        CALayer *sh = [self buildShadowLayer];
-        CALayer *sp = [self buildSpriteLayer];
-        sh.zPosition = -10.0 + (CGFloat)idx * 0.1;
-        sp.zPosition = 0.0 + (CGFloat)idx * 0.1;
-        [_subLayerGroup addSublayer:sh];
-        [_subLayerGroup addSublayer:sp];
-        [_subShadowLayers addObject:sh];
-        [_subSpriteLayers addObject:sp];
-
-        MeowSubHUDView *hv = [[MeowSubHUDView alloc] initWithFrame:NSMakeRect(0, 0, 120, 22)];
-        [hv applyPalette:&pal];
-        [self addSubview:hv positioned:NSWindowBelow relativeTo:_mainPillView];
-        [_subHUDViews addObject:hv];
-    }
-    for (int i = count; i < (int)_subSpriteLayers.count; i++) {
-        if (!_subShadowLayers[i].hidden) _subShadowLayers[i].hidden = YES;
-        if (!_subSpriteLayers[i].hidden) _subSpriteLayers[i].hidden = YES;
-        if (!_subHUDViews[i].hidden) _subHUDViews[i].hidden = YES;
-    }
 }
 
 - (void)applyActorDesc:(const MeowActorLayerDesc *)d shadowLayer:(CALayer *)sh spriteLayer:(CALayer *)sp backingScale:(CGFloat)scale {
@@ -1547,10 +1201,8 @@ static MeowAppControllerObjC *gMeowHost = nil;
 
 - (void)updateMainHUD:(const MeowSceneFrame *)sc {
     if (!_canvasView) return;
-    NSString *tele = sc->telemetry ? [NSString stringWithUTF8String:sc->telemetry] : @"";
     NSString *badge = sc->badge ? [NSString stringWithUTF8String:sc->badge] : @"";
     NSString *speech = sc->speech ? [NSString stringWithUTF8String:sc->speech] : @"";
-    if (!tele) tele = @"";
     if (!badge) badge = @"";
     if (!speech) speech = @"";
 
@@ -1560,7 +1212,6 @@ static MeowAppControllerObjC *gMeowHost = nil;
     CGFloat hx = (CGFloat)sc->mainHeadX;
 
     cur = [_canvasView.mainPillView updateStatus:badge
-                                       telemetry:tele
                                             dotR:sc->mainDotR
                                             dotG:sc->mainDotG
                                             dotB:sc->mainDotB
@@ -1599,17 +1250,9 @@ static MeowAppControllerObjC *gMeowHost = nil;
     }
 
     CGFloat scale = (_panel.backingScaleFactor > 0.5) ? _panel.backingScaleFactor : 2.0;
-    int subCount = sc->subCount > 0 ? sc->subCount : 0;
-    [_canvasView ensureSubagentPool:subCount];
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (int i = 0; i < subCount; i++) {
-        [_canvasView applyActorDesc:&sc->subs[i].actor
-                        shadowLayer:_canvasView.subShadowLayers[i]
-                        spriteLayer:_canvasView.subSpriteLayers[i]
-                       backingScale:scale];
-    }
     [_canvasView applyActorDesc:&sc->mainActor
                     shadowLayer:_canvasView.mainShadowLayer
                     spriteLayer:_canvasView.mainSpriteLayer
@@ -1617,11 +1260,6 @@ static MeowAppControllerObjC *gMeowHost = nil;
     [_canvasView applyParticles:sc->particles count:sc->particleCount backingScale:scale];
     [CATransaction commit];
 
-    NSSize csz = _canvasView.bounds.size;
-    MeowGlassPalette pal = _canvasView.activePalette;
-    for (int i = 0; i < subCount; i++) {
-        [_canvasView.subHUDViews[i] applyDesc:&sc->subs[i] canvasSize:csz palette:&pal];
-    }
     [self updateMainHUD:sc];
 
     if (!_panel.isVisible) [_panel orderFrontRegardless];
@@ -1655,10 +1293,9 @@ void meowDarwinReleaseAtlas(uint64_t atlasID) {
     (void)doomed;
 }
 
-void meowDarwinPresentScene(const MeowSceneFrame *scene, const MeowSubagentDesc *subs, const MeowParticleDesc *particles) {
+void meowDarwinPresentScene(const MeowSceneFrame *scene, const MeowParticleDesc *particles) {
     if (gMeowHost && scene) {
         MeowSceneFrame local = *scene;
-        local.subs = subs;
         local.particles = particles;
         [gMeowHost presentScene:&local];
     }
@@ -1842,21 +1479,4 @@ void meowDarwinOpenURL(const char *urlStr) {
     NSString *s = [NSString stringWithUTF8String:urlStr];
     NSURL *u = s ? [NSURL URLWithString:s] : nil;
     if (u) [[NSWorkspace sharedWorkspace] openURL:u];
-}
-
-void meowDarwinPresentApproval(const char *reqID, const char *title, const char *body) {
-    NSString *rid = reqID ? [NSString stringWithUTF8String:reqID] : @"";
-    NSString *ttl = title ? [NSString stringWithUTF8String:title] : @"MeowPet 确认";
-    NSString *msg = body ? [NSString stringWithUTF8String:body] : @"";
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSAlert *alert = [[NSAlert alloc] init];
-        alert.alertStyle = NSAlertStyleWarning;
-        alert.messageText = ttl;
-        alert.informativeText = msg;
-        [alert addButtonWithTitle:@"放行 (Allow)"];
-        [alert addButtonWithTitle:@"拒绝 (Deny)"];
-        int allow = ([alert runModal] == NSAlertFirstButtonReturn) ? 1 : 0;
-        const char *u = [rid UTF8String];
-        if (u) { char *dup = strdup(u); goDarwinApprovalResult(dup, allow); free(dup); }
-    });
 }

@@ -2,11 +2,11 @@
   "name": "meow-pet",
   "displayName": "MeowPet",
   "version": "2.0.0",
-  "description": "MeowPet 2.0 跨平台原生单文件桌面猫宠插件：状态跟随、多猫子代理联动、会话遥测、高危命令门禁与免密钥传照片做猫宠",
+  "description": "MeowPet 2.0 跨平台原生单文件桌面猫宠插件：状态跟随、极简胶囊气泡与免密钥传照片做猫宠",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "/meow-pet 启动喵宠或打开猫咪工坊",
     "调用 meow_pet_notify 让桌面上的大黑跟我挥手打个招呼",
-    "把我发给你的猫咪照片参照大黑做成 4x3 桌面猫宠并一键换上桌"
+    "把我发给你的猫咪照片参照大黑做成桌面猫宠并一键换上桌"
   ]
 }

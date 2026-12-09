@@ -366,7 +366,6 @@ function installWorkshopDomFromHtml(htmlText) {
     if (el.dataset.temp && parentBySeg.has('seg-temperament')) parentBySeg.get('seg-temperament').appendChild(el);
     else if (el.dataset.hydration && parentBySeg.has('seg-hydration')) parentBySeg.get('seg-hydration').appendChild(el);
     else if (el.dataset.bedtime && parentBySeg.has('seg-bedtime')) parentBySeg.get('seg-bedtime').appendChild(el);
-    else if (el.dataset.gate && parentBySeg.has('seg-safety-gate')) parentBySeg.get('seg-safety-gate').appendChild(el);
     else doc.body.appendChild(el);
   }
 
@@ -604,8 +603,7 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
         async json() {
           return {
             ok: true,
-            settings: { packId: 'dahei', variantId: 'dahei', temperament: 'daily', mainScale: 1, subagentScale: 0.75 },
-            pendingApprovals: [],
+            settings: { packId: 'dahei', variantId: 'dahei', temperament: 'daily', mainScale: 1 },
             packs: [
               { id: 'dahei', name: '内置模板', isTemplate: true, variants: [{ id: 'dahei', name: '大黑', poseCount: 12, thumbUrl: sampleDataUrl }] },
               { id: 'my-cats', name: '我的猫咪', isTemplate: false, variants: [{ id: 'tuanzi', name: '团子', poseCount: 28, color: '#5A6B5C', thumbUrl: sampleDataUrl }] },
@@ -834,4 +832,20 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
   const gVal = parseInt(sampledHex.slice(3, 5), 16);
   const bVal = parseInt(sampledHex.slice(5, 7), 16);
   assert.ok(rVal > gVal && rVal > bVal);
+
+  // 阶段 1 瘦身零残留校验：工坊 DOM 与前端源码不得包含已砍掉的审批弹窗、会话遥测与子代理多猫控件
+  const wsDir = path.dirname(fileURLToPath(import.meta.url));
+  const htmlSrc = fs.readFileSync(path.join(wsDir, 'index.html'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(wsDir, 'styles.css'), 'utf8');
+  const jsSrc = fs.readFileSync(path.join(wsDir, 'app.js'), 'utf8');
+  const combinedSrc = `${htmlSrc}\n${cssSrc}\n${jsSrc}`;
+  for (const removedToken of [
+    'approval-bar', 'btn-approve-allow', 'btn-approve-deny', '/api/approval/',
+    'chk-telemetry', 'showTelemetryBar',
+    'rng-sub-scale', 'subagentScale', 'chk-sub-hud', 'showSubagentHud', 'sub-hud-children',
+    'btn-test-subs', 'btn-clear-subs', '/api/subagents/',
+    'seg-safety-gate', 'safetyGateEnabled', 'pendingApprovals'
+  ]) {
+    assert.equal(combinedSrc.includes(removedToken), false, `工坊前端源码不应残留已移除标识: ${removedToken}`);
+  }
 });

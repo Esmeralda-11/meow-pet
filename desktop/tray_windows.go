@@ -34,7 +34,6 @@ const (
 	cmdOpenWorkshop  = 1005
 	cmdQuit          = 1006
 	cmdTogglePerch   = 1009
-	cmdToggleThisSub = 1020
 	cmdSelectCatBase = 2000
 )
 
@@ -114,7 +113,7 @@ func (o *OverlayHost) onTrayMessage(lParam uintptr) {
 	switch ev {
 	case wmRButtonUp, wmLButtonUp:
 		if pt, ok := getCursorScreenPos(); ok {
-			o.showContextMenu(pt.X, pt.Y, nil)
+			o.showContextMenu(pt.X, pt.Y)
 		}
 	case wmLButtonDblClk:
 		u := fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort())
@@ -129,7 +128,7 @@ type catChoice struct {
 	variantID string
 }
 
-func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagentActor) {
+func (o *OverlayHost) showContextMenu(screenX, screenY int32) {
 	snap := o.ctrl.StateSnapshot()
 	st := snap.Settings
 
@@ -138,19 +137,6 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 		return
 	}
 	defer procDestroyMenu.Call(hMenu)
-
-	if targetSub != nil {
-		subVisible := st.ShowSubagentHud
-		if targetSub.localOverride != nil {
-			subVisible = *targetSub.localOverride
-		}
-		label := "显示此子代理头顶信息"
-		if subVisible {
-			label = "隐藏此子代理头顶信息"
-		}
-		appendMenuItem(hMenu, mfString, cmdToggleThisSub, label)
-		appendMenuSep(hMenu)
-	}
 
 	// 1. 切换猫咪 ▶（按分组列出全部猫咪，当前猫带勾选）
 	hCatMenu, _, _ := procCreatePopupMenu.Call()
@@ -193,24 +179,13 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 	cmd, _, _ := procTrackPopupMenu.Call(hMenu, tpmReturnCmd|tpmRightButton|tpmNoNotify, uintptr(screenX), uintptr(screenY), 0, o.hwnd, 0)
 	procPostMessageW.Call(o.hwnd, wmNull, 0, 0)
 	if cmd != 0 {
-		o.handleMenuCommand(cmd, snap, choices, targetSub)
+		o.handleMenuCommand(cmd, snap, choices)
 	}
 }
 
-func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choices []catChoice, targetSub *subagentActor) {
+func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choices []catChoice) {
 	st := snap.Settings
 	switch cmd {
-	case cmdToggleThisSub:
-		if targetSub != nil {
-			cur := st.ShowSubagentHud
-			if targetSub.localOverride != nil {
-				cur = *targetSub.localOverride
-			}
-			next := !cur
-			targetSub.localOverride = &next
-			o.subOverrides[targetSub.item.ID] = next
-			o.renderFrame(true)
-		}
 	case cmdToggleHide:
 		next := !st.PetHidden
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &next})
