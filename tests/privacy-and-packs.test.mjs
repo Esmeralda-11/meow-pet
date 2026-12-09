@@ -56,6 +56,7 @@ test('仓库隐私防泄露门禁：仅含内置 dahei 模板，零私有猫包�
   const assetFiles = allFiles.filter((f) => f.startsWith('assets/')).sort();
   assert.deepEqual(assetFiles, [
     'assets/brand/app-icon.png',
+    'assets/brand/app-icon.svg',
     'assets/templates/dahei/pack.json',
     'assets/templates/dahei/spritesheet.webp',
     'assets/templates/dahei/thumbs/dahei.png',

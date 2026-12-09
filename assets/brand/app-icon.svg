@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="boneBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F7F4ED"/>
+      <stop offset="55%" stop-color="#F2EEE5"/>
+      <stop offset="100%" stop-color="#E9E4D9"/>
+    </linearGradient>
+    <linearGradient id="carbonBody" x1="0.2" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#1E201F"/>
+      <stop offset="100%" stop-color="#151716"/>
+    </linearGradient>
+    <linearGradient id="terracottaTail" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0%" stop-color="#D25C39"/>
+      <stop offset="100%" stop-color="#C14B2A"/>
+    </linearGradient>
+</defs>
+  
+      <rect width="1024" height="1024" fill="url(#boneBg)"/>
+      <g transform="translate(512, 512) scale(1.06) translate(-516, -512)">
+        <!-- 分离陶红圆弧尾：底端精准收束于 (704, 768)，顶端保留包豪斯利落平切 -->
+        <path
+          d="M 626 358
+             C 738 408 794 504 784 606
+             C 776 680 744 734 704 768
+             L 684 720
+             C 716 688 730 644 730 594
+             C 730 512 682 444 598 410
+             Z"
+          fill="url(#terracottaTail)"
+        />
+        <!-- 碳黑四分之一圆躯干 + 锐角建筑双耳 -->
+        <path
+          d="M 256 768
+             L 256 256
+             L 354 382
+             Q 379 380 404 388
+             L 512 256
+             L 512 424
+             C 626 482 704 606 704 768
+             Z"
+          fill="url(#carbonBody)"
+        />
+      </g>
+
+</svg>
