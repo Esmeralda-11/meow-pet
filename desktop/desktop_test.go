@@ -559,8 +559,8 @@ func TestSingleImagePhysicsPerchAndDirtyPowerSaver(t *testing.T) {
 		t.Fatalf("expected cat to snap & perch on active window top bar (Y=420), got OnWindowPerch=%v Y=%.1f", actor.OnWindowPerch, actor.Y)
 	}
 
-	// 4. 省电帧率映射验证（已彻底移除激光红点玩具状态）
-	if FrameIntervalMsForFps(24, true) != 42 || FrameIntervalMsForFps(60, true) != 16 {
+	// 4. 省电帧率映射验证（省电模式漫游 33ms/30FPS、交互无条件 16ms/60FPS、静止待命 100ms）
+	if FrameIntervalMsForFps(24, true) != 33 || FrameIntervalMsForFps(60, true) != 16 || FrameIntervalMsForFps(24, false) != 100 {
 		t.Fatal("unexpected frame interval mapping for PowerSaverFps")
 	}
 }
@@ -825,8 +825,8 @@ func TestWorkshopAndBridgeHTTPAPI(t *testing.T) {
 	if settingsMap["packId"] == "dahei" {
 		t.Fatalf("expected import-cat with activate=true to switch active pack, got %+v", settingsMap)
 	}
-	if settingsMap["powerSaverFps"] != float64(24) || settingsMap["perchOnWindows"] != true {
-		t.Fatalf("expected 2.0 companion settings defaults in /api/state, got %+v", settingsMap)
+	if settingsMap["powerSaverFps"] != float64(60) || settingsMap["perchOnWindows"] != true {
+		t.Fatalf("expected 2.0 companion settings defaults (60fps + perchOnWindows) in /api/state, got %+v", settingsMap)
 	}
 
 	// 4. 验证旧版 POST /api/toy 已彻底移除（返回 404），同时喝水与催睡提醒保持正常
@@ -1280,5 +1280,224 @@ func TestMCPServerInitializeToolsListAndDualFraming(t *testing.T) {
 	}
 	if codeOffline := RunHookCLI([]string{"Stop", "--source", "codex"}, strings.NewReader(`{}`), 1); codeOffline != 0 {
 		t.Fatalf("expected RunHookCLI offline to return 0 silently, got %d", codeOffline)
+	}
+}
+
+func TestV3RetinaGPUMotionDragAndRenderState(t *testing.T) {
+	// 1. DefaultPetSettings().PowerSaverFps == 60（默认真 60 FPS，省电模式显式勾选才为 24）
+	def := DefaultPetSettings()
+	if def.PowerSaverFps != 60 {
+		t.Fatalf("expected DefaultPetSettings().PowerSaverFps == 60, got %d", def.PowerSaverFps)
+	}
+	if DefaultSettings().PowerSaverFps != 60 {
+		t.Fatalf("expected DefaultSettings().PowerSaverFps == 60, got %d", DefaultSettings().PowerSaverFps)
+	}
+	invalidSt := def
+	invalidSt.PowerSaverFps = 999
+	invalidSt.Sanitize()
+	if invalidSt.PowerSaverFps != 60 {
+		t.Fatalf("expected invalid PowerSaverFps to sanitize to 60, got %d", invalidSt.PowerSaverFps)
+	}
+	saverSt := def
+	saverSt.PowerSaverFps = 24
+	saverSt.Sanitize()
+	if saverSt.PowerSaverFps != 24 {
+		t.Fatalf("expected explicit PowerSaverFps=24 to be preserved, got %d", saverSt.PowerSaverFps)
+	}
+
+	// 2. FrameIntervalMsForMotion 在 PowerSaverFps=24 时对拖拽/跳跃等交互状态无条件返回 16ms (60 FPS)
+	if got := FrameIntervalMsForMotion(24, true, true); got != 16 {
+		t.Fatalf("expected interactive motion with PowerSaverFps=24 to return 16ms, got %dms", got)
+	}
+	if got := FrameIntervalMsForMotion(24, true, false); got != 16 {
+		t.Fatalf("expected interactive motion even with active=false to return 16ms, got %dms", got)
+	}
+	if got := FrameIntervalMsForMotion(24, false, true); got != 33 {
+		t.Fatalf("expected non-interactive active roam with PowerSaverFps=24 to return 33ms, got %dms", got)
+	}
+	if got := FrameIntervalMsForMotion(60, false, true); got != 16 {
+		t.Fatalf("expected active roam with PowerSaverFps=60 to return 16ms, got %dms", got)
+	}
+	if got := FrameIntervalMsForMotion(60, false, false); got != 100 {
+		t.Fatalf("expected stationary idle to return 100ms, got %dms", got)
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17994, true)
+	defer ctrl.QuitApplication()
+
+	atlas := ctrl.LoadAtlas("dahei", "dahei")
+	if atlas == nil || atlas.AtlasID == 0 {
+		t.Fatalf("expected non-zero monotonic AtlasID on dahei SpriteAtlas, got %+v", atlas)
+	}
+	actor := NewCatActor("drag-test", false, atlas, 0, 0, 1440, 900, 1.0, 600, false)
+	for _, st := range []CatMotionState{StateHeld, StateAirborne, StateCoiling, StateTouchdown, StateSprinting} {
+		actor.State = st
+		if !actor.IsInteractiveMotion() {
+			t.Fatalf("expected state %v to be interactive motion", st)
+		}
+		if FrameIntervalMsForMotion(24, actor.IsInteractiveMotion(), true) != 16 {
+			t.Fatalf("expected state %v under PowerSaverFps=24 to run at 16ms", st)
+		}
+	}
+	actor.State = StateStrolling
+	actor.Pressing = false
+	if actor.IsInteractiveMotion() {
+		t.Fatal("expected StateStrolling without Pressing not to be flagged as interactive")
+	}
+
+	// 3. StateHeld 拖拽 1 帧 (16ms) 后紧贴目标位置（滞后 < 40%）且释放正常落地/落窗口边
+	actor = NewCatActor("drag-lag-test", false, atlas, 0, 0, 1440, 900, 1.0, 500, false)
+	now := 200.0
+	actor.PointerDown(500, 820, now)
+	// 移动 4.5px（>= 4.0px 新阈值）立即进入 StateHeld
+	actor.PointerMove(504.5, 820, now+0.004)
+	if actor.State != StateHeld {
+		t.Fatalf("expected 4.5px drag (>= 4.0px threshold) to enter StateHeld, got %v", actor.State)
+	}
+
+	// 3a. 验证纯 Step(16ms) 本身的指数平滑滞后 < 40%
+	startX, startY := actor.HoldX, actor.HoldY
+	targetX, targetY := startX+240.0, startY-180.0
+	actor.HoldTargetX, actor.HoldTargetY = targetX, targetY
+	actor.Step(0.016, now+0.020, "free", "daily")
+	lagRatioStepX := math.Abs(targetX-actor.HoldX) / 240.0
+	lagRatioStepY := math.Abs(targetY-actor.HoldY) / 180.0
+	if lagRatioStepX >= 0.40 || lagRatioStepY >= 0.40 {
+		t.Fatalf("expected 1-frame (16ms) StateHeld lag < 40%%, got lagX=%.3f lagY=%.3f", lagRatioStepX, lagRatioStepY)
+	}
+
+	// 3b. 验证真实交互链路 PointerMove + Step(16ms) 紧贴跟手（滞后远低于 40%）并驱动 R04H 晃荡帧
+	prevX := actor.HoldX
+	nextTargetX, nextTargetY := prevX+200.0, actor.HoldY-100.0
+	actor.PointerMove(nextTargetX, nextTargetY, now+0.036)
+	actor.Step(0.016, now+0.036, "free", "daily")
+	combinedLag := math.Abs(nextTargetX-actor.HoldX) / 200.0
+	if combinedLag >= 0.40 {
+		t.Fatalf("expected PointerMove + 16ms Step lag < 40%%, got %.3f", combinedLag)
+	}
+	poseHeld := actor.CurrentPoseMode(now+0.036, "daily", false)
+	if poseHeld.Row != 4 || (poseHeld.Col != 6 && poseHeld.Col != 7 && poseHeld.Col != 5) {
+		t.Fatalf("expected codex-v2-8x11 StateHeld to use R04H cols 5/6/7, got row=%d col=%d", poseHeld.Row, poseHeld.Col)
+	}
+
+	// 3c. 验证高空释放进入抛落并正常落地，以及窗口顶边释放正常吸附落窗口边
+	actor.PointerUp(nextTargetX, nextTargetY, now+0.052)
+	if actor.State != StateAirborne {
+		t.Fatalf("expected mid-air release to enter StateAirborne, got %v", actor.State)
+	}
+	for i := 0; i < 120 && actor.State == StateAirborne; i++ {
+		actor.Step(0.016, now+0.068+float64(i)*0.016, "free", "daily")
+	}
+	if actor.Y != actor.FloorY || (actor.State != StateTouchdown && actor.State != StateResting && actor.State != StateDazed) {
+		t.Fatalf("expected released cat to land cleanly on FloorY=%.1f, got Y=%.1f state=%v", actor.FloorY, actor.Y, actor.State)
+	}
+
+	bar := ActiveWindowTopBar{Valid: true, Left: 300, Right: 1100, TopY: 460}
+	actor.SetActiveWindowTopBar(bar, true)
+	_, dispH := actor.DisplaySize()
+	perchHoldY := bar.TopY - dispH*(1.0-holdAnchorTopRatio) + 4.0
+	actor.PointerDown(actor.X, actor.Y-40, now+3.0)
+	actor.PointerMove(640, perchHoldY, now+3.016)
+	actor.Step(0.016, now+3.016, "free", "daily")
+	actor.HoldX, actor.HoldY = 640, perchHoldY
+	actor.PointerUp(640, perchHoldY, now+3.032)
+	if !actor.OnWindowPerch || actor.State != StatePerched || math.Abs(actor.Y-bar.TopY) > 0.5 {
+		t.Fatalf("expected release near window top bar to perch cleanly at Y=%.1f, got OnWindowPerch=%v state=%v Y=%.1f",
+			bar.TopY, actor.OnWindowPerch, actor.State, actor.Y)
+	}
+
+	// 验证休眠唤醒超大 dt 被安全钳制在 <= 0.05s，绝不飞出屏幕
+	actor.OnWindowPerch = false
+	actor.State = StateStrolling
+	actor.DestinationX = 1300
+	xBefore := actor.X
+	actor.Step(8.5, now+12.0, "free", "daily")
+	if math.Abs(actor.X-xBefore) > strollSpeed*0.05+3.0 {
+		t.Fatalf("expected huge sleep-wake dt=8.5s to clamp to 0.05s, moved %.1fpx", math.Abs(actor.X-xBefore))
+	}
+
+	// 4. RenderState() 轻量状态与 StateSnapshot() 严格一致，且零 Packs 深拷贝、Subagents 切片隔离安全
+	used, limit, outTok := 48000, 128000, 920
+	spd := 56.4
+	ctrl.ReceiveEvent(PetEvent{
+		Source:       "codex",
+		Status:       "CODING",
+		Badge:        "重构渲染管线",
+		Text:         "正在启用 CoreAnimation 满分辨率 GPU 图层",
+		ThinkingText: "核对 Retina 图集缓存",
+		Telemetry: &TelemetryPatch{
+			ContextUsed:     &used,
+			ContextLimit:    &limit,
+			OverallTokPerSec: &spd,
+			OutputTokens:    &outTok,
+		},
+	})
+	_ = ctrl.SpawnTestSubagents()
+
+	fullSnap := ctrl.StateSnapshot()
+	liteSnap := ctrl.RenderState()
+	if liteSnap.Settings != fullSnap.Settings ||
+		liteSnap.Status != fullSnap.Status ||
+		liteSnap.Badge != fullSnap.Badge ||
+		liteSnap.ThinkingText != fullSnap.ThinkingText ||
+		liteSnap.SpeechText != fullSnap.SpeechText ||
+		liteSnap.Telemetry != fullSnap.Telemetry {
+		t.Fatalf("RenderState() mismatch with StateSnapshot():\nlite=%+v\nfull=%+v", liteSnap, fullSnap)
+	}
+	if len(liteSnap.Subagents) != len(fullSnap.Subagents) || len(liteSnap.Subagents) != 3 {
+		t.Fatalf("expected 3 subagents in both snapshots, got lite=%d full=%d", len(liteSnap.Subagents), len(fullSnap.Subagents))
+	}
+	for i := range fullSnap.Subagents {
+		if liteSnap.Subagents[i].ID != fullSnap.Subagents[i].ID ||
+			liteSnap.Subagents[i].Name != fullSnap.Subagents[i].Name ||
+			liteSnap.Subagents[i].Status != fullSnap.Subagents[i].Status ||
+			liteSnap.Subagents[i].ProgressText != fullSnap.Subagents[i].ProgressText {
+			t.Fatalf("subagent[%d] mismatch: lite=%+v full=%+v", i, liteSnap.Subagents[i], fullSnap.Subagents[i])
+		}
+	}
+	liteSnap.Subagents[0].Name = "mutated_caller_copy"
+	if ctrl.RenderState().Subagents[0].Name == "mutated_caller_copy" {
+		t.Fatal("mutating RenderState().Subagents slice must not mutate controller internal slice")
+	}
+
+	// 5. 验证原画预乘 GPU 图集与 O(1) 像素透明命中测试（含镜像与旋转逆变换）
+	rgba, gw, gh, gcols, grows, gcw, gch := atlas.GPUPremulSheet()
+	if len(rgba) != gw*gh*4 || gcols != 8 || grows != 11 || gcw != atlas.CellW || gch != atlas.CellH {
+		t.Fatalf("unexpected dahei GPUPremulSheet dimensions: len=%d %dx%d grid=%dx%d cell=%dx%d",
+			len(rgba), gw, gh, gcols, grows, gcw, gch)
+	}
+	poseIdle := PetPose{Row: 0, Col: 0, DrawLeft: 400, DrawTop: 600, DrawW: 132, DrawH: 143}
+	if atlas.HitTestPoseOpaque(poseIdle, 401, 601) {
+		t.Fatal("expected top-left transparent corner of cell (0,0) not to hit opaque")
+	}
+	if !atlas.HitTestPoseOpaque(poseIdle, 466, 695) {
+		t.Fatal("expected cat torso center to hit opaque in O(1) HitTestPoseOpaque")
+	}
+
+	// 验证单图猫生成双格预乘 GPU 图集（正常帧 + 眨眼帧）及镜像/倾斜命中
+	singleImg := image.NewNRGBA(image.Rect(0, 0, 200, 200))
+	// 只在左半侧 (x: 30..80, y: 60..150) 画不透明块，验证 Mirrored=true 时命中点精确镜像到右半侧
+	for y := 60; y < 150; y++ {
+		for x := 30; x < 80; x++ {
+			singleImg.SetNRGBA(x, y, color.NRGBA{240, 120, 60, 200})
+		}
+	}
+	singlePNG, _ := encodePNGBytes(singleImg)
+	singleAtlas := NewSpriteAtlas(PetVariant{ID: "asym-single", Layout: "single-image", Cols: 1, Rows: 1}, singlePNG)
+	sRGBA, sw, sh, scols, srows, _, _ := singleAtlas.GPUPremulSheet()
+	if scols != 2 || srows != 1 || sw != 400 || sh != 200 || len(sRGBA) != 400*200*4 {
+		t.Fatalf("expected single-image GPUPremulSheet to upload 2-cell (normal+blink) 400x200 sheet, got %dx%d (%dx%d)", sw, sh, scols, srows)
+	}
+	pUnmirrored := PetPose{DrawLeft: 100, DrawTop: 100, DrawW: 200, DrawH: 200, Mirrored: false}
+	if !singleAtlas.HitTestPoseOpaque(pUnmirrored, 155, 200) || singleAtlas.HitTestPoseOpaque(pUnmirrored, 245, 200) {
+		t.Fatal("expected unmirrored hit on left half only")
+	}
+	pMirrored := pUnmirrored
+	pMirrored.Mirrored = true
+	if singleAtlas.HitTestPoseOpaque(pMirrored, 155, 200) || !singleAtlas.HitTestPoseOpaque(pMirrored, 245, 200) {
+		t.Fatal("expected mirrored hit on right half only")
 	}
 }

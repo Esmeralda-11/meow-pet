@@ -35,10 +35,10 @@
       </nav>
       <div class="topbar-right">
         <div class="tint-dots" role="group" aria-label="主题配色">
-          <button type="button" class="tint-dot" data-palette="sage" style="background:#6B7D6D" title="鼠尾灰绿" aria-label="鼠尾灰绿"></button>
-          <button type="button" class="tint-dot" data-palette="clay" style="background:#9A7461" title="陶雾暖砂" aria-label="陶雾暖砂"></button>
-          <button type="button" class="tint-dot" data-palette="slate" style="background:#67798B" title="雾岚板岩" aria-label="雾岚板岩"></button>
-          <button type="button" class="tint-dot" data-palette="pebble" style="background:#78766F" title="暖石岩灰" aria-label="暖石岩灰"></button>
+          <button type="button" class="tint-dot" data-palette="sage" style="background:#6C806E" title="鼠尾灰绿" aria-label="鼠尾灰绿"></button>
+          <button type="button" class="tint-dot" data-palette="clay" style="background:#A07A67" title="陶雾暖砂" aria-label="陶雾暖砂"></button>
+          <button type="button" class="tint-dot" data-palette="slate" style="background:#6A7F94" title="雾岚板岩" aria-label="雾岚板岩"></button>
+          <button type="button" class="tint-dot" data-palette="pebble" style="background:#7C7A73" title="暖石岩灰" aria-label="暖石岩灰"></button>
         </div>
         <button type="button" id="btn-theme" class="tool-btn" title="切换亮色或深色外观">自动</button>
         <button type="button" id="btn-toggle-pet" class="tool-btn" title="显示或隐藏桌面猫咪">隐藏</button>
@@ -244,7 +244,7 @@
             <div class="panel-card stage-panel">
               <div class="stage-header"><span class="stage-title">活体动态试播舞台</span><span class="quiet-note">点猫咪可互动回弹</span></div>
               <div id="live-stage-pedestal" class="stage-pedestal" title="点一下猫咪试试互动">
-                <canvas id="live-cat-canvas" width="280" height="196"></canvas>
+                <canvas id="live-cat-canvas" width="260" height="176"></canvas>
                 <div id="stage-empty-hint" class="stage-empty"><span>等待贴入猫咪画作</span><small>贴入任意一批或单张全身图即可实时预览</small></div>
               </div>
               <div id="stage-motion-bar" class="motion-pills" role="group" aria-label="试播动作切换"></div>
@@ -301,7 +301,7 @@
         </div>
         <div class="set-row"><div class="set-copy"><span class="set-label">自由走动</span><span class="set-note">在屏幕底部散步与小跑</span></div><input id="chk-roam" class="switch" type="checkbox" checked aria-label="自由走动" /></div>
         <div class="set-row"><div class="set-copy"><span class="set-label">跳上窗口顶边</span><span class="set-note">跃上当前活跃窗口顶部趴卧陪伴</span></div><input id="chk-perch-windows" class="switch" type="checkbox" checked aria-label="跳上窗口顶边" /></div>
-        <div class="set-row"><div class="set-copy"><span class="set-label">低配省电 24 帧</span><span class="set-note">降低平时动画刷新率以节省电量</span></div><input id="chk-power-saver" class="switch" type="checkbox" checked aria-label="低配省电 24 帧" /></div>
+        <div class="set-row"><div class="set-copy"><span class="set-label">低配省电模式</span><span class="set-note">静止与漫游降至省电帧率，拖拽与跳跃仍保持 60 帧顺滑</span></div><input id="chk-power-saver" class="switch" type="checkbox" aria-label="低配省电模式" /></div>
         <div class="set-row">
           <span class="set-label">久坐喝水提醒</span>
           <div class="seg" id="seg-hydration" role="radiogroup" aria-label="久坐喝水提醒">

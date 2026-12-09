@@ -241,15 +241,16 @@ export function composeReferencePngDataUrl({ batchIndex = 0, catName = '', demoI
   if (batchIndex > 0 && validLocked.length >= 2) {
     cv.width = 840; cv.height = 888;
     const ctx = cv.getContext('2d');
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#F6F5F1'; ctx.fillRect(0, 0, cv.width, cv.height);
-    ctx.fillStyle = '#181816'; ctx.font = `600 20px ${font}`;
+    ctx.fillStyle = '#171715'; ctx.font = `600 20px ${font}`;
     ctx.fillText(`${String(catName || '').trim() || '当前猫咪'} · 角色花纹与比例锁定参考图（请保持同一只猫）`, 36, 44);
     const labels = ['正面端坐基准', '表情与脸型基准', '右侧花纹基准', '左侧花纹基准'];
     for (let i = 0; i < 4; i++) {
       const [bx, by, bw, bh] = [36 + (i % 2) * 396, 68 + Math.floor(i / 2) * 400, 372, 382];
       drawCard(ctx, bx, by, bw, bh, 18);
       drawContain(ctx, batch1Imgs[i] || validLocked[i % validLocked.length], bx, by + 10, bw, bh - 44, 22);
-      ctx.fillStyle = '#5F5E58'; ctx.font = `500 14px ${font}`;
+      ctx.fillStyle = '#52514B'; ctx.font = `500 14px ${font}`;
       ctx.fillText(labels[i], bx + 18, by + bh - 16);
     }
     return cv.toDataURL('image/png');
@@ -261,13 +262,14 @@ export function composeReferencePngDataUrl({ batchIndex = 0, catName = '', demoI
   if (userPhotoImg) {
     cv.width = 920; cv.height = 520;
     const ctx = cv.getContext('2d');
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#F6F5F1'; ctx.fillRect(0, 0, cv.width, cv.height);
     drawCard(ctx, 32, 32, 412, 456, 18);
-    ctx.fillStyle = '#5F5E58'; ctx.font = `600 16px ${font}`;
+    ctx.fillStyle = '#52514B'; ctx.font = `600 16px ${font}`;
     ctx.fillText(leftLabel, 52, 66);
     drawContain(ctx, leftPoseImg, 44, 82, 388, 390, 24);
     drawCard(ctx, 476, 32, 412, 456, 18);
-    ctx.fillStyle = '#181816'; ctx.font = `600 16px ${font}`;
+    ctx.fillStyle = '#171715'; ctx.font = `600 16px ${font}`;
     ctx.fillText('右：自家猫咪照片（还原不对称花纹与眼色）', 496, 66);
     drawContain(ctx, userPhotoImg, 488, 82, 388, 390, 18);
     return cv.toDataURL('image/png');
@@ -275,8 +277,9 @@ export function composeReferencePngDataUrl({ batchIndex = 0, catName = '', demoI
 
   cv.width = 520; cv.height = 540;
   const ctx = cv.getContext('2d');
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, cv.width, cv.height);
-  ctx.fillStyle = '#5F5E58'; ctx.font = `600 16px ${font}`;
+  ctx.fillStyle = '#52514B'; ctx.font = `600 16px ${font}`;
   ctx.fillText('全身头身比示范（完整露出双耳四爪与尾巴）', 32, 42);
   drawContain(ctx, leftPoseImg, 28, 58, 464, 454, 24);
   return cv.toDataURL('image/png');

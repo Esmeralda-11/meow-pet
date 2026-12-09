@@ -629,7 +629,7 @@ async function commitMainAction() {
 
 function triggerStageBounce() {
   state.bounceAt = performance.now();
-  state.hearts.push({ x: 140 + (Math.random() - 0.5) * 34, y: 52, born: state.bounceAt });
+  state.hearts.push({ x: 130 + (Math.random() - 0.5) * 34, y: 52, born: state.bounceAt });
   if (state.hearts.length > 6) state.hearts.shift();
 }
 
@@ -666,17 +666,27 @@ function pickStageSprite(now, t) {
 
 function startLiveStageLoop() {
   cancelAnimationFrame(state.stageRaf);
-  const cv = $('live-cat-canvas'), [W, H] = [260, 176], dpr = Math.min(2, window.devicePixelRatio || 1);
-  [cv.width, cv.height] = [W * dpr, H * dpr];
-  const ctx = cv.getContext('2d');
+  const cv = $('live-cat-canvas'), [W, H] = [260, 176];
+  cv.style.width = `${W}px`; cv.style.height = `${H}px`;
+  const ctx = cv.getContext('2d'), darkMq = window.matchMedia?.('(prefers-color-scheme: dark)');
+  let curDpr = 0;
+  const syncCanvasDpr = () => {
+    const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    if (dpr !== curDpr) { curDpr = dpr; [cv.width, cv.height] = [Math.round(W * dpr), Math.round(H * dpr)]; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  };
+  syncCanvasDpr();
   state.blinkNextAt = performance.now() + 2500;
   const tick = (now) => {
     state.stageRaf = requestAnimationFrame(tick);
     if ($('panel-create').hidden) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    syncCanvasDpr(); ctx.clearRect(0, 0, W, H);
     if (now >= state.blinkNextAt) { state.blinkUntil = now + 170; state.blinkNextAt = now + 2900 + Math.random() * 1700; }
     const t = now / 1000, sp = pickStageSprite(now, t);
     if (!sp) return;
+    const rootTheme = document.documentElement.dataset.theme;
+    const isDark = rootTheme === 'dark' || (!rootTheme && Boolean(darkMq?.matches));
     let [cx, groundY, liftY, scaleX, scaleY, tilt] = [W / 2, 156, 0, 1, 1, 0];
     const mode = state.previewMode;
     if (mode === 'walk' || mode === 'run') {
@@ -705,7 +715,7 @@ function startLiveStageLoop() {
     const b = sp.bounds || { sx: 0, sy: 0, sw: sp.img.naturalWidth || 1, sh: sp.img.naturalHeight || 1 };
     const fit = Math.min(118 / Math.max(1, b.sw), 122 / Math.max(1, b.sh));
     const [dw, dh, shSc] = [b.sw * fit, b.sh * fit, Math.max(0.45, 1 - liftY / 95)];
-    ctx.fillStyle = 'rgba(20, 22, 20, 0.14)';
+    ctx.fillStyle = isDark ? 'rgba(0, 0, 0, 0.30)' : 'rgba(20, 22, 20, 0.14)';
     ctx.beginPath(); ctx.ellipse(cx, groundY + 2, Math.max(20, dw * 0.34 * shSc), 5.5 * shSc, 0, 0, Math.PI * 2); ctx.fill();
     ctx.save();
     ctx.translate(cx, mode === 'hold' ? groundY - liftY - dh * 0.86 : groundY - liftY);
@@ -714,17 +724,17 @@ function startLiveStageLoop() {
     ctx.restore();
     if (mode === 'yarn') {
       const [yx, yy] = [cx + 36 + Math.sin(t * 4.8) * 11, groundY - 7 - Math.abs(Math.cos(t * 4.8)) * 5];
-      ctx.fillStyle = '#C27358'; ctx.beginPath(); ctx.arc(yx, yy, 7.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = isDark ? '#D9896E' : '#C27358'; ctx.beginPath(); ctx.arc(yx, yy, 7.5, 0, Math.PI * 2); ctx.fill();
     }
     if (mode === 'sleep') {
       const zp = (t * 0.7) % 1;
-      ctx.fillStyle = 'rgba(115, 130, 118, 0.78)'; ctx.font = '600 12px -apple-system, system-ui, sans-serif';
+      ctx.fillStyle = isDark ? 'rgba(210, 224, 212, 0.88)' : 'rgba(80, 96, 83, 0.82)'; ctx.font = '600 12px -apple-system, system-ui, sans-serif';
       ctx.globalAlpha = Math.sin(zp * Math.PI); ctx.fillText('z Z', cx + dw * 0.28 + zp * 10, groundY - dh * 0.78 - zp * 18); ctx.globalAlpha = 1;
     }
     state.hearts = state.hearts.filter((p) => now - p.born < 850);
     for (const p of state.hearts) {
       const age = (now - p.born) / 850;
-      ctx.globalAlpha = 1 - age; ctx.fillStyle = '#B86458'; ctx.font = '13px -apple-system, sans-serif';
+      ctx.globalAlpha = 1 - age; ctx.fillStyle = isDark ? '#DF8B7C' : '#C46858'; ctx.font = '13px -apple-system, sans-serif';
       ctx.fillText('♥', p.x, p.y - age * 22); ctx.globalAlpha = 1;
     }
   };

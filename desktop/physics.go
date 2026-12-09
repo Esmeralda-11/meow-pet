@@ -11,10 +11,13 @@ import (
 	"math/rand"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
+
+var nextSpriteAtlasID uint64
 
 type CatMotionState int
 
@@ -69,6 +72,7 @@ type PetParticle struct {
 
 type SpriteAtlas struct {
 	mu                                             sync.Mutex
+	AtlasID                                        uint64
 	Variant                                        PetVariant
 	Cols, Rows, CellW, CellH                       int
 	Asymmetric, HasHoldCell                        bool
@@ -76,11 +80,14 @@ type SpriteAtlas struct {
 	sheet                                          *image.NRGBA
 	topYRatios                                     []float64
 	frameCache                                     map[uint64]*image.NRGBA
+	gpuPremul                                      []byte
+	gpuW, gpuH, gpuCols, gpuRows                   int
 }
 
 func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
 	cols, rows := maxInt(1, v.Cols), maxInt(1, v.Rows)
 	a := &SpriteAtlas{
+		AtlasID: atomic.AddUint64(&nextSpriteAtlasID, 1),
 		Variant: v, Cols: cols, Rows: rows,
 		Asymmetric: v.Asymmetric || v.Layout == "codex-v2-8x11",
 		frameCache: make(map[uint64]*image.NRGBA, 48),
@@ -104,6 +111,89 @@ func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
 	for i := range a.topYRatios { a.topYRatios[i] = 0.14 }
 	a.scanMetrics()
 	return a
+}
+
+func premultiplyNRGBAToRGBA(src *image.NRGBA) ([]byte, int, int) {
+	if src == nil { return nil, 0, 0 }
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 { return nil, 0, 0 }
+	dst := make([]byte, w*h*4)
+	for y := 0; y < h; y++ {
+		sRow, dRow := y*src.Stride, y*w*4
+		for x := 0; x < w; x++ {
+			si, di := sRow+x*4, dRow+x*4
+			sa := uint32(src.Pix[si+3])
+			if sa == 0 { continue }
+			if sa == 255 {
+				dst[di+0], dst[di+1], dst[di+2], dst[di+3] = src.Pix[si+0], src.Pix[si+1], src.Pix[si+2], 255
+			} else {
+				dst[di+0] = uint8((uint32(src.Pix[si+0])*sa + 127) / 255)
+				dst[di+1] = uint8((uint32(src.Pix[si+1])*sa + 127) / 255)
+				dst[di+2] = uint8((uint32(src.Pix[si+2])*sa + 127) / 255)
+				dst[di+3] = uint8(sa)
+			}
+		}
+	}
+	return dst, w, h
+}
+
+func (a *SpriteAtlas) GPUPremulSheet() (rgba []byte, imgW, imgH, cols, rows, cellW, cellH int) {
+	if a == nil || a.sheet == nil { return nil, 0, 0, 0, 0, 0, 0 }
+	a.mu.Lock()
+	if len(a.gpuPremul) > 0 {
+		rgba, imgW, imgH, cols, rows, cellW, cellH = a.gpuPremul, a.gpuW, a.gpuH, a.gpuCols, a.gpuRows, a.CellW, a.CellH
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Unlock()
+
+	var sheetSrc *image.NRGBA
+	var gCols, gRows int
+	if a.Variant.Layout == "single-image" {
+		cw, ch := maxInt(1, a.CellW), maxInt(1, a.CellH)
+		stage := image.NewNRGBA(image.Rect(0, 0, cw*2, ch))
+		b := a.sheet.Bounds()
+		xdraw.Draw(stage, image.Rect(0, 0, cw, ch), a.sheet, b.Min, xdraw.Src)
+		blink := image.NewNRGBA(image.Rect(0, 0, cw, ch))
+		xdraw.Draw(blink, blink.Bounds(), a.sheet, b.Min, xdraw.Src)
+		applyProceduralBlinkHint(blink)
+		xdraw.Draw(stage, image.Rect(cw, 0, cw*2, ch), blink, image.Point{}, xdraw.Src)
+		sheetSrc, gCols, gRows = stage, 2, 1
+	} else {
+		sheetSrc, gCols, gRows = a.sheet, maxInt(1, a.Cols), maxInt(1, a.Rows)
+	}
+	buf, w, h := premultiplyNRGBAToRGBA(sheetSrc)
+
+	a.mu.Lock()
+	a.gpuPremul, a.gpuW, a.gpuH, a.gpuCols, a.gpuRows = buf, w, h, gCols, gRows
+	a.mu.Unlock()
+	return buf, w, h, gCols, gRows, a.CellW, a.CellH
+}
+
+func (a *SpriteAtlas) HitTestPoseOpaque(pose PetPose, px, py float64) bool {
+	if a == nil || a.sheet == nil || pose.DrawW <= 0 || pose.DrawH <= 0 { return false }
+	dw, dh := float64(pose.DrawW), float64(pose.DrawH)
+	dx, dy := px-(pose.DrawLeft+dw*0.5), py-(pose.DrawTop+dh*0.5)
+	if math.Abs(dx) > dw*0.75 || math.Abs(dy) > dh*0.75 { return false }
+	if math.Abs(pose.TiltDeg) >= 0.1 {
+		rad := -pose.TiltDeg * math.Pi / 180.0
+		cosR, sinR := math.Cos(rad), math.Sin(rad)
+		dx, dy = dx*cosR-dy*sinR, dx*sinR+dy*cosR
+	}
+	u, v := (dx+dw*0.5)/dw, (dy+dh*0.5)/dh
+	if u < 0 || u >= 1.0 || v < 0 || v >= 1.0 { return false }
+	if pose.Mirrored { u = 1.0 - u }
+	row, col := 0, 0
+	if a.Variant.Layout != "single-image" {
+		row, col = clampInt(pose.Row, 0, a.Rows-1), clampInt(pose.Col, 0, a.Cols-1)
+	}
+	b := a.sheet.Bounds()
+	sx := b.Min.X + col*a.CellW + clampInt(int(u*float64(a.CellW)), 0, maxInt(0, a.CellW-1))
+	sy := b.Min.Y + row*a.CellH + clampInt(int(v*float64(a.CellH)), 0, maxInt(0, a.CellH-1))
+	if sx < b.Min.X || sx >= b.Max.X || sy < b.Min.Y || sy >= b.Max.Y { return false }
+	off := (sy-b.Min.Y)*a.sheet.Stride + (sx-b.Min.X)*4
+	return a.sheet.Pix[off+3] > 20
 }
 
 func makeFallbackCatImage() *image.NRGBA {
@@ -388,7 +478,7 @@ type holdSample struct{ t, x, y float64 }
 
 type PetPose struct {
 	Frame                                                     *image.NRGBA
-	Row, Col, DrawW, DrawH                                    int
+	Row, Col, GPURow, GPUCol, DrawW, DrawH                    int
 	Mirrored                                                  bool
 	TiltDeg, DrawLeft, DrawTop, HeadX, HeadTopY               float64
 	ShadowX, ShadowY, ShadowRX, ShadowRY, ShadowAlpha         float64
@@ -408,6 +498,7 @@ type CatActor struct {
 	Pressing                                    bool
 	PressStartAt, PressX, PressY, HoldX, HoldY  float64
 	HoldTargetX, HoldTargetY, HoldVX, HoldVY    float64
+	HoldSmoothVX                                float64
 	SwayAngle, SwayVel                          float64
 	holdSamples                                 []holdSample
 
@@ -627,12 +718,24 @@ func (b *CatActor) PointerDown(px, py, now float64) {
 func (b *CatActor) PointerMove(px, py, now float64) {
 	if !b.Pressing { b.UpdateCursor(px, py, now); return }
 	if b.State != StateHeld {
-		if math.Hypot(px-b.PressX, py-b.PressY) >= 6.0 { b.engageHold(px, py) }
-		return
+		if math.Hypot(px-b.PressX, py-b.PressY) < 4.0 { return }
+		b.engageHold(px, py)
 	}
 	b.HoldTargetX, b.HoldTargetY = px, py
 	b.holdSamples = append(b.holdSamples, holdSample{t: now, x: px, y: py})
 	for len(b.holdSamples) > 2 && b.holdSamples[0].t < now-0.14 { b.holdSamples = b.holdSamples[1:] }
+	const microAlpha = 0.62
+	b.HoldX += (b.HoldTargetX - b.HoldX) * microAlpha
+	b.HoldY += (b.HoldTargetY - b.HoldY) * microAlpha
+	b.X = b.HoldX
+	if len(b.holdSamples) >= 2 {
+		first, last := b.holdSamples[0], b.holdSamples[len(b.holdSamples)-1]
+		if dtS := last.t - first.t; dtS >= 0.002 {
+			instVX := clampFloat((last.x-first.x)/dtS, -1400, 1400)
+			b.HoldSmoothVX += (instVX - b.HoldSmoothVX) * 0.45
+			b.HoldVX = b.HoldSmoothVX
+		}
+	}
 	b.MarkDirty()
 }
 
@@ -640,7 +743,7 @@ func (b *CatActor) engageHold(px, py float64) {
 	b.OnWindowPerch = false
 	b.transition(StateHeld)
 	b.HoldX, b.HoldY, b.HoldTargetX, b.HoldTargetY = px, py, px, py
-	b.HoldVX, b.HoldVY, b.PendingClickAt, b.ClickCount = 0, 0, 0, 0
+	b.HoldVX, b.HoldVY, b.HoldSmoothVX, b.PendingClickAt, b.ClickCount = 0, 0, 0, 0, 0
 	b.MarkDirty()
 }
 
@@ -688,7 +791,7 @@ func (b *CatActor) PointerUp(px, py, now float64) bool {
 
 func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicked, doubleClicked bool) {
 	if dt <= 0 { return false, false }
-	if dt > 0.06 { dt = 0.06 }
+	dt = clampFloat(dt, 0.001, 0.05)
 	b.ElapsedT += dt
 	b.StateElapsed += dt
 	b.StatusElapsed += dt
@@ -731,11 +834,24 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 	case StateHeld:
 		b.MarkDirty()
 		prevX, prevY := b.HoldX, b.HoldY
-		alpha := 1.0 - math.Exp(-dt*24.0)
+		alpha := 1.0 - math.Exp(-dt*58.0)
 		b.HoldX += (b.HoldTargetX - b.HoldX) * alpha
 		b.HoldY += (b.HoldTargetY - b.HoldY) * alpha
-		b.HoldVX, b.HoldVY, b.X = (b.HoldX-prevX)/dt, (b.HoldY-prevY)/dt, b.HoldX
-		squashTarget, swayTarget = -0.06, clampFloat(-b.HoldVX*0.032, -16.0, 16.0)
+		rawVX, rawVY := (b.HoldX-prevX)/dt, (b.HoldY-prevY)/dt
+		sampleVX := rawVX
+		if len(b.holdSamples) >= 2 {
+			first, last := b.holdSamples[0], b.holdSamples[len(b.holdSamples)-1]
+			if now > 0 && last.t > 0 && now-last.t > 0.08 {
+				sampleVX = 0
+			} else if dtS := last.t - first.t; dtS >= 0.002 {
+				sampleVX = clampFloat((last.x-first.x)/dtS, -1400, 1400)
+			}
+		}
+		lp := 1.0 - math.Exp(-dt*24.0)
+		b.HoldSmoothVX += (sampleVX - b.HoldSmoothVX) * lp
+		if math.Abs(b.HoldSmoothVX) < 1.0 && math.Abs(sampleVX) < 1.0 { b.HoldSmoothVX = 0 }
+		b.HoldVX, b.HoldVY, b.X = b.HoldSmoothVX, rawVY, b.HoldX
+		squashTarget, swayTarget = -0.06, clampFloat(-b.HoldSmoothVX*0.032, -16.0, 16.0)
 	case StateAirborne:
 		b.MarkDirty()
 		prevY := b.Y
@@ -910,9 +1026,19 @@ func (b *CatActor) transition(next CatMotionState) {
 	}
 }
 
+func (b *CatActor) IsInteractiveMotion() bool {
+	if b == nil { return false }
+	if b.Pressing { return true }
+	switch b.State {
+	case StateHeld, StateAirborne, StateCoiling, StateTouchdown, StateSprinting:
+		return true
+	default:
+		return false
+	}
+}
+
 func (b *CatActor) IsHighFreqActive(now float64) bool {
-	if b.State == StateHeld || b.State == StateAirborne || b.State == StateStrolling ||
-		b.State == StateSprinting || b.State == StateCoiling || b.State == StateTouchdown ||
+	if b.IsInteractiveMotion() || b.State == StateStrolling ||
 		b.State == StateDazed || b.State == StateCelebrating {
 		return true
 	}
@@ -923,6 +1049,10 @@ func (b *CatActor) IsHighFreqActive(now float64) bool {
 }
 
 func (b *CatActor) CurrentPose(now float64, temperament string) PetPose {
+	return b.CurrentPoseMode(now, temperament, true)
+}
+
+func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFrame bool) PetPose {
 	row, col, mirrored := b.selectCell(now, temperament)
 	baseW, baseH := b.DisplaySize()
 	isSingle := b.Atlas.Variant.Layout == "single-image"
@@ -952,8 +1082,15 @@ func (b *CatActor) CurrentPose(now float64, temperament string) PetPose {
 	if isSingle {
 		tilt = b.SwayAngle
 		if b.Gesture == GesturePawWave { tilt += math.Sin(b.GestureElapsed*18.0) * 6.0 } else if b.Gesture == GestureHeadShake { tilt += math.Sin(b.GestureElapsed*22.0) * 7.5 }
+	} else if !softwareFrame && b.State == StateHeld {
+		tilt = clampFloat(b.SwayAngle*0.28, -5.0, 5.0)
 	}
 	blinkHint := isSingle && (b.BlinkStartAt >= 0 || b.State == StateNapping)
+	gpuRow, gpuCol := row, col
+	if isSingle {
+		gpuRow = 0
+		if blinkHint { gpuCol = 1 } else { gpuCol = 0 }
+	}
 	drawW, drawH := maxInt(16, int(math.Round(baseW*sx))), maxInt(16, int(math.Round(baseH*sy)))
 
 	var drawLeft, drawTop, spriteBottomY, centerX float64
@@ -973,9 +1110,13 @@ func (b *CatActor) CurrentPose(now float64, temperament string) PetPose {
 	floor := b.ActiveFloorY()
 	shadowRatio := clampFloat(1.0-math.Max(0, floor-spriteBottomY)/400.0, 0.25, 1.0)
 
+	var frame *image.NRGBA
+	if softwareFrame {
+		frame = b.Atlas.ScaledFrame(row, col, mirrored, drawW, drawH, tilt, blinkHint)
+	}
 	return PetPose{
-		Frame: b.Atlas.ScaledFrame(row, col, mirrored, drawW, drawH, tilt, blinkHint),
-		Row: row, Col: col, Mirrored: mirrored, TiltDeg: tilt,
+		Frame: frame,
+		Row: row, Col: col, GPURow: gpuRow, GPUCol: gpuCol, Mirrored: mirrored, TiltDeg: tilt,
 		DrawLeft: drawLeft, DrawTop: drawTop, DrawW: drawW, DrawH: drawH,
 		HeadX: centerX, HeadTopY: b.SmoothedHeadY,
 		ShadowX: centerX, ShadowY: floor - 2.0,
@@ -1153,10 +1294,15 @@ func statusDotRGB(st string) (uint8, uint8, uint8) {
 	}
 }
 
-func FrameIntervalMsForFps(fps int, active bool) int {
-	if !active { return 125 }
+func FrameIntervalMsForMotion(fps int, interactive, active bool) int {
+	if interactive { return 16 }
+	if !active { return 100 }
 	if fps >= 60 { return 16 }
-	return 42
+	return 33
+}
+
+func FrameIntervalMsForFps(fps int, active bool) int {
+	return FrameIntervalMsForMotion(fps, false, active)
 }
 
 func clampInt(v, lo, hi int) int       { if v < lo { return lo }; if v > hi { return hi }; return v }

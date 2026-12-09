@@ -44,7 +44,7 @@ type PetSettings struct {
 	GeekCompanionEnabled bool `json:"geekCompanionEnabled"`
 }
 
-func DefaultSettings() PetSettings {
+func DefaultPetSettings() PetSettings {
 	return PetSettings{
 		PackID: "dahei", VariantID: "dahei", PetHidden: false, TrayHidden: false,
 		Roam: "free", Temperament: "daily", MainScale: 1.0, SubagentScale: 0.75,
@@ -52,9 +52,11 @@ func DefaultSettings() PetSettings {
 		ShowSubagentHud: true, ShowSubagentName: true, ShowSubagentProgress: true, ShowSubagentBar: true,
 		SoundOn: false, SafetyGateEnabled: true, InterceptRiskyOnly: true, InterceptAllCommands: false,
 		ClickThroughLocked: false, ClientFilter: "auto",
-		PerchOnWindows: true, PowerSaverFps: 24, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: false,
+		PerchOnWindows: true, PowerSaverFps: 60, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: false,
 	}
 }
+
+func DefaultSettings() PetSettings { return DefaultPetSettings() }
 
 func (s *PetSettings) Sanitize() {
 	s.MainScale = clampFloat(s.MainScale, 0.35, 1.40)
@@ -73,7 +75,7 @@ func (s *PetSettings) Sanitize() {
 		s.ClientFilter = "auto"
 	}
 	if s.PowerSaverFps != 24 && s.PowerSaverFps != 60 {
-		s.PowerSaverFps = 24
+		s.PowerSaverFps = 60
 	}
 	if s.HydrationMinutes != 0 && s.HydrationMinutes != 60 && s.HydrationMinutes != 90 {
 		s.HydrationMinutes = 0
@@ -410,6 +412,16 @@ type AppStateSnapshot struct {
 	Telemetry        TelemetryInfo     `json:"telemetry"`
 	Subagents        []SubagentItem    `json:"subagents"`
 	PendingApprovals []ApprovalRequest `json:"pendingApprovals"`
+}
+
+type RenderSnapshot struct {
+	Settings     PetSettings
+	Status       string
+	Badge        string
+	ThinkingText string
+	SpeechText   string
+	Telemetry    TelemetryInfo
+	Subagents    []SubagentItem
 }
 
 type PackManageRequest struct {

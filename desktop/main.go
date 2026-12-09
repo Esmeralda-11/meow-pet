@@ -157,6 +157,33 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 	}
 }
 
+func (c *AppController) RenderState() RenderSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var subs []SubagentItem
+	if len(c.subagents) > 0 {
+		subs = make([]SubagentItem, len(c.subagents))
+		copy(subs, c.subagents)
+	}
+	return RenderSnapshot{
+		Settings: c.settings, Status: c.status, Badge: c.badge,
+		ThinkingText: c.thinkingText, SpeechText: c.speechText,
+		Telemetry: c.telemetry, Subagents: subs,
+	}
+}
+
+func (c *AppController) CachedAtlasIDs() map[uint64]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ids := make(map[uint64]bool, len(c.atlasCache))
+	for _, a := range c.atlasCache {
+		if a != nil && a.AtlasID > 0 {
+			ids[a.AtlasID] = true
+		}
+	}
+	return ids
+}
+
 func (c *AppController) ReloadPacksFromDisk() []PetPack {
 	c.mu.Lock()
 	c.atlasCache = make(map[string]*SpriteAtlas)
