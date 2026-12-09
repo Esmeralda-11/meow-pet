@@ -801,6 +801,7 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
   const commitCall = apiCalls.find((c) => c.path === '/api/workshop/commit-batches');
   assert.ok(commitCall, '应成功提交 /api/workshop/commit-batches');
   assert.equal(Object.keys(commitCall.body.frames).length, 28, '提交载荷应完整包含 28 格动作帧');
+  assert.equal('poses' in commitCall.body, false, '前端 commit-batches 应只传 frames，不重复传冗余 poses 对象数组');
 
   // 新建猫咪逐批切分全部 7 批（/api/workshop/batch-slice）及 30 秒单图速成（/api/workshop/preview-cat + import-cat）
   doc.getElementById('btn-goto-create').click();

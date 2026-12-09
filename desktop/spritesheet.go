@@ -664,9 +664,17 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 		}
 	}
 	if !hasExplicitFrames {
-		for i, rawB64 := range req.Poses {
-			if i < len(AllBatchPoseSpecs) && strings.TrimSpace(rawB64) != "" {
-				frameInputs[AllBatchPoseSpecs[i].Key] = rawB64
+		for i, entry := range req.Poses {
+			rawB64 := strings.TrimSpace(entry.ImageBase64)
+			if rawB64 == "" {
+				continue
+			}
+			key := CanonicalPoseKey(entry.Key)
+			if key == "" && i < len(AllBatchPoseSpecs) {
+				key = AllBatchPoseSpecs[i].Key
+			}
+			if key != "" && (entry.Key == key || frameInputs[key] == "") {
+				frameInputs[key] = rawB64
 			}
 		}
 	}

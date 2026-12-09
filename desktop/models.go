@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -666,6 +667,39 @@ type BatchSliceCell struct {
 	PreviewBase64 string `json:"previewBase64"`
 }
 
+type CommitPoseEntry struct {
+	Key         string `json:"key,omitempty"`
+	ImageBase64 string `json:"imageBase64,omitempty"`
+}
+
+func (e *CommitPoseEntry) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		e.Key, e.ImageBase64 = "", s
+		return nil
+	}
+	var obj struct {
+		Key          string `json:"key"`
+		ImageBase64  string `json:"imageBase64"`
+		PNGBase64    string `json:"pngBase64"`
+		ImageDataURL string `json:"imageDataUrl"`
+		DataURL      string `json:"dataUrl"`
+	}
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return err
+	}
+	e.Key = trimStr(obj.Key)
+	e.ImageBase64 = firstNonEmpty(obj.ImageBase64, obj.PNGBase64, obj.ImageDataURL, obj.DataURL)
+	return nil
+}
+
 type CommitBatchesRequest struct {
 	Name              string            `json:"name"`
 	VariantName       string            `json:"variantName,omitempty"`
@@ -676,7 +710,7 @@ type CommitBatchesRequest struct {
 	Activate          bool              `json:"activate"`
 	SkipAutoNormalize bool              `json:"skipAutoNormalize,omitempty"`
 	Frames            map[string]string `json:"frames"`
-	Poses             []string          `json:"poses,omitempty"`
+	Poses             []CommitPoseEntry `json:"poses,omitempty"`
 }
 
 type CatPosesResponse struct {

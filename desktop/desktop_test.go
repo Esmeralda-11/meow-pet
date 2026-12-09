@@ -2581,3 +2581,90 @@ func TestDirectionalJumpMirroring(t *testing.T) {
 		t.Fatalf("expected StateTouchdown after leftward landing to stay mirrored=true (Facing=%.0f)", cat.Facing)
 	}
 }
+
+func TestCommitBatchesAcceptsFrontendObjectArrayAndStringArrayPoses(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17994, true)
+	defer ctrl.QuitApplication()
+	bridge := NewBridgeServer(17994, ctrl)
+
+	postCommit := func(payload map[string]any) (int, map[string]any) {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/workshop/commit-batches", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		bridge.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	cellDataURL := encodeTestNRGBADataURL(t, makeSolidPoseFixture(110, 145, 0, color.NRGBA{52, 56, 62, 255}))
+
+	// 1) 真实旧网页未刷新荷载：28 格同时携带 frames 对象字典 + poses 对象数组 [{key, imageBase64}]
+	frames28 := make(map[string]string, 28)
+	posesObj28 := make([]map[string]string, 0, 28)
+	for _, spec := range AllBatchPoseSpecs {
+		frames28[spec.Key] = cellDataURL
+		posesObj28 = append(posesObj28, map[string]string{"key": spec.Key, "imageBase64": cellDataURL})
+	}
+	for _, spec := range OptionalBatchPoseSpecs {
+		frames28[spec.Key] = cellDataURL
+		posesObj28 = append(posesObj28, map[string]string{"key": spec.Key, "imageBase64": cellDataURL})
+	}
+	code1, res1 := postCommit(map[string]any{
+		"packId":            "my-cats",
+		"packName":          "我的猫咪",
+		"variantId":         "",
+		"name":              "大黑测",
+		"variantName":       "大黑测",
+		"color":             "#5A6B5C",
+		"activate":          true,
+		"skipAutoNormalize": true,
+		"frames":            frames28,
+		"poses":             posesObj28,
+	})
+	if code1 != http.StatusOK || res1["ok"] != true {
+		t.Fatalf("case 1 (28 frames + poses object array) failed: code=%d res=%+v", code1, res1)
+	}
+	v1, _ := res1["variant"].(map[string]any)
+	v1ID, _ := v1["id"].(string)
+	read1, err := ctrl.Store().ReadCatPoses("my-cats", v1ID)
+	if err != nil || !read1.OK || len(read1.Frames) != 28 {
+		t.Fatalf("case 1 expected 28 saved poses, err=%v count=%d", err, len(read1.Frames))
+	}
+
+	// 2) 仅传 poses 对象数组（不传 frames）
+	code2, res2 := postCommit(map[string]any{
+		"packId":            "my-cats",
+		"name":              "对象数组猫",
+		"color":             "#5A6B5C",
+		"activate":          false,
+		"skipAutoNormalize": true,
+		"poses": []map[string]string{
+			{"key": "idle_open", "imageBase64": cellDataURL},
+			{"key": "yarn_0", "imageBase64": cellDataURL},
+		},
+	})
+	if code2 != http.StatusOK || res2["ok"] != true {
+		t.Fatalf("case 2 (poses object array only) failed: code=%d res=%+v", code2, res2)
+	}
+
+	// 3) 兼容旧字符串数组 poses（不传 frames）
+	code3, res3 := postCommit(map[string]any{
+		"packId":            "my-cats",
+		"name":              "字符串数组猫",
+		"color":             "#5A6B5C",
+		"activate":          false,
+		"skipAutoNormalize": true,
+		"poses":             []string{cellDataURL, cellDataURL},
+	})
+	if code3 != http.StatusOK || res3["ok"] != true {
+		t.Fatalf("case 3 (legacy poses string array only) failed: code=%d res=%+v", code3, res3)
+	}
+}

@@ -832,14 +832,13 @@ async function commitMainAction() {
     const filledSlots = POSE_SLOTS.filter((s) => Boolean(state.cells[s.index]?.dataUrl));
     if (filledSlots.length < 1) return;
     const edit = state.editingCat && !state.editingCat.isTemplate ? state.editingCat : null;
-    const poseItems = filledSlots.map((s) => ({ key: s.key, imageBase64: state.cells[s.index].dataUrl }));
-    const framesObj = Object.fromEntries(poseItems.map((it) => [it.key, it.imageBase64]));
+    const framesObj = Object.fromEntries(filledSlots.map((s) => [s.key, state.cells[s.index].dataUrl]));
     await postJson('/api/workshop/commit-batches', {
       packId: edit ? edit.packId : 'my-cats',
       packName: edit ? edit.packName : '我的猫咪',
       variantId: edit ? edit.variantId : '',
       name, variantName: name, color, activate: true,
-      frames: framesObj, poses: poseItems,
+      frames: framesObj,
     });
     await syncState();
     showToast(edit ? `已保存「${name}」并同步更新到桌面` : `「${name}」已跳上桌面陪伴你`);
