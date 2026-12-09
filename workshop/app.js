@@ -1,7 +1,8 @@
-// MeowPet 2.0 猫咪工坊主程序：陈列馆分组管理、3 批 × 4 格接力、12 格逐格精修、活体试播与 AI 助手联动
+// MeowPet 2.0 猫咪工坊主程序：陈列馆分组管理、核心 3 批 + 可选鲜活进阶包、一键统一大小、洋葱皮精修与活体试播
 
 import {
-  STYLE_PRESETS, BATCH_META, POSE_SLOTS, PREVIEW_MODES, AGENT_DEFAULTS, normalizeAgentItem,
+  STYLE_PRESETS, BATCH_META, POSE_SLOTS, POSE_INDEX_BY_KEY, LEGACY_12_POSE_ORDER, LEGACY_POSE_FALLBACKS,
+  PREVIEW_MODES, AGENT_DEFAULTS, normalizeAgentItem,
   buildBatchPrompt, buildSingleCellPrompt, buildSinglePosePrompt, composeReferencePngDataUrl,
   h, toDataUrl, extractPoseUrl, loadImage, readFileAsDataURL, detectAlphaBounds,
   loadSessionAiConfig, saveSessionAiConfig, copyTextSafe, sampleDominantCatColor, translateFriendlyError,
@@ -12,6 +13,8 @@ const IS_WIN = typeof navigator !== 'undefined' && /win/i.test(navigator.platfor
 const KBD_PASTE = IS_WIN ? 'Ctrl+V' : '⌘V';
 const PALETTES = ['sage', 'clay', 'slate', 'pebble'];
 const LEGACY_PALETTES = { forest: 'sage', amber: 'clay', ocean: 'slate', graphite: 'pebble' };
+const CORE_BATCHES = BATCH_META.filter((b) => b.isCore);
+const ADV_BATCHES = BATCH_META.filter((b) => !b.isCore);
 const makeEmptyCell = () => ({ baseUrl: '', dataUrl: '', img: null, bounds: null, dx: 0, dy: 0, scale: 1, flipX: false });
 
 const state = {
@@ -19,8 +22,14 @@ const state = {
   agentsLoaded: false, agentsLoading: false,
   createMode: 'batches', editingCat: null, styleId: 'dahei', colorTouched: false,
   refPhotoUrl: '', refPhotoImg: null, demoThumbImg: null,
-  activeBatch: 0, batchPromptEdited: [false, false, false], batchPromptDrafts: ['', '', ''], singlePromptEdited: false,
-  cells: Array.from({ length: 12 }, makeEmptyCell), selectedCell: -1, singleCellPasteArmedUntil: 0,
+  activeBatch: 0, activeAdvBatch: 3,
+  batchPromptEdited: Array(BATCH_META.length).fill(false),
+  batchPromptDrafts: Array(BATCH_META.length).fill(''),
+  singlePromptEdited: false,
+  cells: Array.from({ length: POSE_SLOTS.length }, makeEmptyCell),
+  selectedCell: -1, singleCellPasteArmedUntil: 0, normalizingPoses: false,
+  showOnionRef: false, pinSelectedOnStage: false,
+  stagePointer: { active: false, x: 130, y: 88 },
   singleCat: { dataUrl: '', img: null, bounds: null },
   previewMode: 'idle', stageRaf: 0, bounceAt: 0, blinkNextAt: 0, blinkUntil: 0, hearts: [],
 };
@@ -34,8 +43,9 @@ async function api(path, options = {}) {
   }
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (!res.ok || data.ok === false) {
-    const msg = translateFriendlyError(data.error || data.message || `HTTP ${res.status}`, res.status, path);
-    throw Object.assign(new Error(msg), { status: res.status, code: data.code || '', data });
+    const rawErr = data.error || data.message || `HTTP ${res.status}`;
+    const msg = translateFriendlyError(rawErr, res.status, path);
+    throw Object.assign(new Error(msg), { status: res.status, code: data.code || '', rawError: rawErr, data });
   }
   return data;
 }
@@ -167,7 +177,8 @@ function getVariantBadgeText(v) {
 }
 
 function openMoveCatDialog(pack, variant) {
-  const [dlg, sel, newWrap, newInp, errEl] = [$('move-dialog'), $('sel-move-pack'), $('move-new-wrap'), $('inp-move-new-pack'), $('move-dialog-err')];
+  const newInp = $('move-new-name') || $('inp-move-new-pack');
+  const [dlg, sel, newWrap, errEl] = [$('move-dialog'), $('sel-move-pack'), $('move-new-wrap'), $('move-dialog-err')];
   $('move-dialog-title').textContent = `将「${variant.name}」移动到分组`;
   sel.innerHTML = '';
   const candidates = state.packs.filter((p) => p.id !== pack.id && !p.isTemplate);
@@ -279,11 +290,46 @@ function renderGallery() {
   }
 }
 
-// ── 2. 制作猫咪工作台（全走 Go 本地服务接口） ───────────────────────────────
+// ── 2. 制作猫咪工作台（核心 3 批 + 可选鲜活进阶包） ─────────────────────────
 
-const countBatchFilled = (bIdx) => [0, 1, 2, 3].reduce((n, k) => n + (state.cells[bIdx * 4 + k]?.img ? 1 : 0), 0);
+const getCellByKey = (key) => { const idx = POSE_INDEX_BY_KEY[key]; return idx !== undefined ? state.cells[idx] : null; };
+const getBatchSlots = (bIdx) => POSE_SLOTS.filter((s) => s.batch === bIdx);
+const countBatchFilled = (bIdx) => getBatchSlots(bIdx).reduce((n, s) => n + (state.cells[s.index]?.img ? 1 : 0), 0);
+const countCoreFilled = () => POSE_SLOTS.reduce((n, s) => n + (s.isCore && state.cells[s.index]?.img ? 1 : 0), 0);
+const countAdvFilled = () => POSE_SLOTS.reduce((n, s) => n + (!s.isCore && state.cells[s.index]?.img ? 1 : 0), 0);
 const countTotalFilled = () => state.cells.reduce((n, c) => n + (c.img ? 1 : 0), 0);
-const hasBatch1LockedRef = () => countBatchFilled(0) > 0;
+const hasLockedCatRef = () => countCoreFilled() > 0 || countAdvFilled() > 0;
+
+function extractKeyedPoseMap(res = {}) {
+  const map = {};
+  if (res.frames && typeof res.frames === 'object' && !Array.isArray(res.frames)) {
+    for (const [k, v] of Object.entries(res.frames)) {
+      const u = extractPoseUrl(v);
+      if (u) map[k] = u;
+    }
+  }
+  for (const arr of [res.poses, res.cells, res.items, res.slots, Array.isArray(res.frames) ? res.frames : null]) {
+    if (!Array.isArray(arr) || arr.length === 0) continue;
+    if (arr.some((it) => it && typeof it === 'object' && it.key)) {
+      for (const it of arr) {
+        if (it?.key && !map[it.key]) {
+          const u = extractPoseUrl(it);
+          if (u) map[it.key] = u;
+        }
+      }
+    } else if (Object.keys(map).length === 0) {
+      const order = arr.length === 12 ? LEGACY_12_POSE_ORDER : POSE_SLOTS.map((s) => s.key);
+      arr.forEach((raw, i) => {
+        const k = order[i], u = extractPoseUrl(raw);
+        if (k && u) map[k] = u;
+      });
+    }
+  }
+  for (const [newKey, oldKey] of Object.entries(LEGACY_POSE_FALLBACKS)) {
+    if (!map[newKey] && map[oldKey]) map[newKey] = map[oldKey];
+  }
+  return map;
+}
 
 async function setCellDataUrl(idx, rawUrl, { resetTransform = true } = {}) {
   const cell = state.cells[idx];
@@ -301,35 +347,64 @@ async function setCellDataUrl(idx, rawUrl, { resetTransform = true } = {}) {
   updatePoseCellDom(idx);
 }
 
+function setActiveBatch(bIdx, { focusFirstCell = false } = {}) {
+  const clamped = Math.max(0, Math.min(BATCH_META.length - 1, Number(bIdx) || 0));
+  state.activeBatch = clamped;
+  state.singleCellPasteArmedUntil = 0;
+  if (clamped >= 3) {
+    state.activeAdvBatch = clamped;
+    $('fold-adv-packs').open = true;
+    $('fold-adv-grid').open = true;
+    buildAdvPoseGridDom();
+  }
+  $('batch-messy-card').hidden = true;
+  $('batch-status-msg').hidden = true;
+  if (focusFirstCell) {
+    const firstSlot = getBatchSlots(clamped)[0];
+    if (firstSlot) selectPoseCell(firstSlot.index, true);
+  }
+  renderStudioState();
+}
+
 async function openCatInRefiner(pack, variant) {
   switchTab('create'); setCreateMode('batches');
   state.editingCat = { packId: pack.id, packName: pack.name || '我的猫咪', variantId: variant.id, name: variant.name || '猫咪', isTemplate: Boolean(pack.isTemplate) };
   $('inp-cat-name').value = variant.name || '';
   if (variant.color && /^#[0-9a-fA-F]{6}$/.test(variant.color)) { $('inp-cat-color').value = variant.color; state.colorTouched = true; }
   $('editing-banner').hidden = false; $('editing-label').textContent = `正在精修：${variant.name}`;
-  setStatus('batch-status-msg', '正在载入该猫咪的 12 个动作槽位…');
+  setStatus('batch-status-msg', '正在载入该猫咪已就位的核心与进阶动作…');
   try {
     const res = await api(`/api/workshop/cat-poses?packId=${encodeURIComponent(pack.id)}&variantId=${encodeURIComponent(variant.id)}`);
-    const list = res.poses || res.cells || res.slots || [];
-    const urls = (Array.isArray(list) && list.length > 0) ? Array.from({ length: 12 }, (_, i) => extractPoseUrl(list[i])) : POSE_SLOTS.map((slot) => extractPoseUrl(res.frames?.[slot.key]));
+    const keyMap = extractKeyedPoseMap(res);
     if (res.color && /^#[0-9a-fA-F]{6}$/.test(res.color)) $('inp-cat-color').value = res.color;
-    await Promise.all(Array.from({ length: 12 }, (_, i) => setCellDataUrl(i, urls[i] || '', { resetTransform: true })));
-    state.activeBatch = [0, 1, 2].find((b) => countBatchFilled(b) < 4) ?? 0;
+    await Promise.all(POSE_SLOTS.map((slot) => setCellDataUrl(slot.index, keyMap[slot.key] || '', { resetTransform: true })));
+    const nextCore = [0, 1, 2].find((b) => countBatchFilled(b) < 4) ?? 0;
+    state.activeBatch = nextCore;
+    const firstAdv = [3, 4, 5, 6].find((b) => countBatchFilled(b) > 0);
+    state.activeAdvBatch = firstAdv ?? 3;
+    $('fold-adv-packs').open = false;
+    $('fold-adv-grid').open = Boolean(firstAdv !== undefined);
+    buildAdvPoseGridDom();
     const firstFilled = state.cells.findIndex((c) => Boolean(c.img));
     selectPoseCell(firstFilled >= 0 ? firstFilled : 0, false);
-    state.previewMode = 'idle'; renderStudioState(); triggerStageBounce();
-    setStatus('batch-status-msg', `已载入「${variant.name}」，点右侧任意一格即可微调或补齐批次`, 'ok');
+    state.previewMode = 'idle'; syncAllPrompts(true); renderStudioState(); triggerStageBounce();
+    const [coreN, advN] = [countCoreFilled(), countAdvFilled()];
+    setStatus('batch-status-msg', `已载入「${variant.name}」（核心 ${coreN}/12${advN ? ` · 进阶 ${advN} 格` : ''}），可随时补画核心批或下方进阶包`, 'ok');
   } catch (err) { setStatus('batch-status-msg', err.message, 'err'); }
 }
 
 function resetStudioToNewCat() {
   state.editingCat = null; $('editing-banner').hidden = true;
   $('inp-cat-name').value = ''; $('inp-cat-traits').value = ''; $('inp-cat-color').value = '#5A6B5C';
-  state.colorTouched = false; state.cells = Array.from({ length: 12 }, makeEmptyCell);
-  state.selectedCell = -1; state.activeBatch = 0;
-  state.batchPromptEdited = [false, false, false]; state.singlePromptEdited = false;
+  state.colorTouched = false;
+  state.cells = Array.from({ length: POSE_SLOTS.length }, makeEmptyCell);
+  state.selectedCell = -1; state.activeBatch = 0; state.activeAdvBatch = 3;
+  state.showOnionRef = false; state.pinSelectedOnStage = false;
+  state.batchPromptEdited = Array(BATCH_META.length).fill(false);
+  state.singlePromptEdited = false;
+  $('fold-adv-packs').open = false; $('fold-adv-grid').open = false;
   $('cell-refiner').hidden = true; $('batch-status-msg').hidden = true; $('batch-messy-card').hidden = true;
-  buildPoseGridDom(); syncAllPrompts(true); renderStudioState();
+  buildCorePoseGridDom(); buildAdvPoseGridDom(); syncAllPrompts(true); renderStudioState();
 }
 
 function setCreateMode(mode) {
@@ -356,14 +431,14 @@ function renderStyleChips() {
 }
 
 function syncAllPrompts(force = false) {
-  const [catName, traits, customStyle, hasPhoto, locked] = [$('inp-cat-name').value, $('inp-cat-traits').value, $('inp-custom-style').value, Boolean(state.refPhotoUrl), hasBatch1LockedRef()];
-  for (let b = 0; b < 3; b++) {
+  const [catName, traits, customStyle, hasPhoto, locked] = [$('inp-cat-name').value, $('inp-cat-traits').value, $('inp-custom-style').value, Boolean(state.refPhotoUrl), hasLockedCatRef()];
+  for (let b = 0; b < BATCH_META.length; b++) {
     if (force || !state.batchPromptEdited[b]) {
       state.batchPromptDrafts[b] = buildBatchPrompt({ batchIndex: b, catName, styleId: state.styleId, customStyle, traits, hasPhoto, hasLockedRef: locked });
       if (force) state.batchPromptEdited[b] = false;
     }
   }
-  const curBatchText = state.batchPromptDrafts[state.activeBatch];
+  const curBatchText = state.batchPromptDrafts[state.activeBatch] || '';
   $('txt-batch-prompt').value = curBatchText;
   $('batch-prompt-count').textContent = `当前指令 ${curBatchText.length} 字`;
   $('btn-reset-batch-prompt').hidden = !state.batchPromptEdited[state.activeBatch];
@@ -378,45 +453,120 @@ function syncAllPrompts(force = false) {
 function renderBatchTabsAndRelay() {
   const tabsWrap = $('batch-tabs');
   tabsWrap.innerHTML = '';
-  for (const meta of BATCH_META) {
+  for (const meta of CORE_BATCHES) {
     const filled = countBatchFilled(meta.index), [done, active] = [filled === 4, meta.index === state.activeBatch];
-    tabsWrap.appendChild(h('button', { type: 'button', className: `batch-tab${active ? ' is-active' : ''}`, role: 'tab', 'aria-selected': String(active), onclick: () => {
-      state.activeBatch = meta.index; state.singleCellPasteArmedUntil = 0;
-      $('batch-messy-card').hidden = true; $('batch-status-msg').hidden = true; renderStudioState();
-    } },
+    tabsWrap.appendChild(h('button', { type: 'button', className: `batch-tab${active ? ' is-active' : ''}`, role: 'tab', 'aria-selected': String(active), onclick: () => setActiveBatch(meta.index) },
       h('div', { className: 'batch-tab-top' }, h('span', { className: 'batch-tab-num' }, meta.shortTitle), h('span', { className: `batch-tab-count${done ? ' is-done' : ''}` }, done && h('span', { className: 'batch-done-dot' }), `${filled}/4`)),
       h('span', { className: 'batch-tab-sub' }, meta.subtitle)
     ));
   }
-  const [curMeta, locked] = [BATCH_META[state.activeBatch], hasBatch1LockedRef()];
-  $('batch-guide-text').textContent = state.activeBatch === 0 ? curMeta.guideNew : (locked ? curMeta.guideLocked : curMeta.guideUnlocked);
+
+  const advWrap = $('adv-pack-tabs'), rightPills = $('adv-right-pills');
+  advWrap.innerHTML = ''; rightPills.innerHTML = '';
+  for (const meta of ADV_BATCHES) {
+    const filled = countBatchFilled(meta.index), [done, activeLeft, activeRight] = [filled === 4, meta.index === state.activeBatch, meta.index === state.activeAdvBatch];
+    advWrap.appendChild(h('button', { type: 'button', className: `adv-pack-btn${activeLeft ? ' is-active' : ''}`, role: 'tab', 'aria-selected': String(activeLeft), onclick: () => setActiveBatch(meta.index) },
+      h('div', { className: 'batch-tab-top' }, h('span', { className: 'batch-tab-num' }, meta.shortTitle), h('span', { className: `batch-tab-count${done ? ' is-done' : ''}` }, done && h('span', { className: 'batch-done-dot' }), `${filled}/4`)),
+      h('span', { className: 'batch-tab-sub' }, meta.subtitle)
+    ));
+    rightPills.appendChild(h('button', {
+      type: 'button',
+      className: `adv-mini-pill${activeRight ? ' is-active' : ''}${filled > 0 ? ' has-frames' : ''}`,
+      role: 'tab', 'aria-selected': String(activeRight),
+      onclick: () => {
+        state.activeAdvBatch = meta.index;
+        buildAdvPoseGridDom();
+        setActiveBatch(meta.index);
+      },
+    }, `${meta.shortPill} ${filled}/4`));
+  }
+
+  const advTotal = countAdvFilled();
+  $('adv-summary-meta').textContent = advTotal > 0 ? `已选配 ${advTotal}/16 格 · 随时可加` : '玩毛线 · 鼠标转头 · 不对称左走';
+  $('adv-grid-count').textContent = `已就位 ${advTotal}/16`;
+
+  const [curMeta, locked] = [BATCH_META[state.activeBatch], hasLockedCatRef()];
+  $('batch-guide-text').textContent = state.activeBatch === 0
+    ? (locked && state.editingCat ? curMeta.guideLocked : curMeta.guideNew)
+    : (locked ? curMeta.guideLocked : curMeta.guideUnlocked);
+  const subEl = $('batch-subnote');
+  subEl.textContent = curMeta.subnote || '';
+  subEl.hidden = !curMeta.subnote;
+
   $('lbl-download-ref').textContent = (state.activeBatch > 0 && locked) ? '下载角色锁定图' : '下载本批参考图';
-  $('lbl-batch-drop-main').textContent = `把第 ${state.activeBatch + 1} 批画好的 2×2 四格图拖到这里，或直接按 ${KBD_PASTE} 粘贴`;
+  $('lbl-batch-drop-main').textContent = `把「${curMeta.shortTitle} · ${curMeta.subtitle}」画好的 2×2 四格图拖到这里，或按 ${KBD_PASTE} 粘贴`;
+
   const tagsWrap = $('batch-pose-tags');
   tagsWrap.innerHTML = '';
-  POSE_SLOTS.filter((s) => s.batch === state.activeBatch).forEach((slot) => tagsWrap.appendChild(h('div', { className: 'quad-tag' }, `${slot.corner} · `, h('strong', {}, slot.full))));
+  getBatchSlots(state.activeBatch).forEach((slot) => {
+    const filled = Boolean(state.cells[slot.index]?.img);
+    tagsWrap.appendChild(h('button', {
+      type: 'button',
+      className: `quad-tag${filled ? ' is-filled' : ''}`,
+      title: `点击在右侧精修「${slot.full}」`,
+      onclick: () => selectPoseCell(slot.index, true),
+    }, `${slot.corner} · `, h('strong', {}, slot.full)));
+  });
+
+  POSE_SLOTS.forEach((s) => $(`pose-cell-${s.index}`)?.classList.toggle('is-in-batch', s.batch === state.activeBatch));
   syncAllPrompts(false);
+}
+
+function syncStageHeaderNote() {
+  const noteEl = $('stage-hint-note');
+  if (state.createMode === 'batches' && state.showOnionRef && !$('cell-refiner').hidden && state.cells[0]?.img) {
+    noteEl.textContent = '已叠放 25% 端坐参考轮廓';
+  } else if (state.previewMode === 'gaze' && state.createMode === 'batches') {
+    noteEl.textContent = '在舞台移动鼠标实时驱动猫咪转头';
+  } else {
+    noteEl.textContent = '点猫咪可互动回弹';
+  }
 }
 
 function renderMotionPills() {
   const wrap = $('stage-motion-bar');
   wrap.innerHTML = '';
-  PREVIEW_MODES.forEach((m) => wrap.appendChild(h('button', { type: 'button', className: `motion-pill${state.previewMode === m.id ? ' is-active' : ''}`, onclick: () => { state.previewMode = m.id; renderMotionPills(); triggerStageBounce(); } }, m.label)));
+  PREVIEW_MODES.forEach((m) => wrap.appendChild(h('button', {
+    type: 'button',
+    className: `motion-pill${state.previewMode === m.id ? ' is-active' : ''}`,
+    onclick: () => {
+      state.previewMode = m.id;
+      state.pinSelectedOnStage = false;
+      renderMotionPills(); syncStageHeaderNote(); triggerStageBounce();
+    },
+  }, m.label)));
+  syncStageHeaderNote();
 }
 
-function buildPoseGridDom() {
+function createPoseCellButton(slot) {
+  const cellEl = h('button', { type: 'button', id: `pose-cell-${slot.index}`, className: 'pose-cell', onclick: () => selectPoseCell(slot.index, true) },
+    h('div', { className: 'pose-thumb-box', id: `pose-box-${slot.index}` }),
+    h('span', { className: 'pose-cell-lbl' }, slot.short)
+  );
+  cellEl.ondragover = (e) => { e.preventDefault(); cellEl.classList.add('is-dragover'); };
+  cellEl.ondragleave = () => cellEl.classList.remove('is-dragover');
+  cellEl.ondrop = async (e) => {
+    e.preventDefault(); cellEl.classList.remove('is-dragover');
+    const f = Array.from(e.dataTransfer?.files || []).find((x) => x.type.startsWith('image/'));
+    if (f) { selectPoseCell(slot.index, false); await replaceSingleCellWithFile(slot.index, f); }
+  };
+  return cellEl;
+}
+
+function buildCorePoseGridDom() {
   const grid = $('pose-cells-grid');
   grid.innerHTML = '';
-  for (const slot of POSE_SLOTS) {
-    const cellEl = h('button', { type: 'button', id: `pose-cell-${slot.index}`, className: 'pose-cell', onclick: () => selectPoseCell(slot.index, true) }, h('div', { className: 'pose-thumb-box', id: `pose-box-${slot.index}` }), h('span', { className: 'pose-cell-lbl' }, slot.short));
-    cellEl.ondragover = (e) => { e.preventDefault(); cellEl.classList.add('is-dragover'); };
-    cellEl.ondragleave = () => cellEl.classList.remove('is-dragover');
-    cellEl.ondrop = async (e) => {
-      e.preventDefault(); cellEl.classList.remove('is-dragover');
-      const f = Array.from(e.dataTransfer?.files || []).find((x) => x.type.startsWith('image/'));
-      if (f) { selectPoseCell(slot.index, false); await replaceSingleCellWithFile(slot.index, f); }
-    };
-    grid.appendChild(cellEl);
+  for (const slot of POSE_SLOTS.filter((s) => s.isCore)) {
+    grid.appendChild(createPoseCellButton(slot));
+    updatePoseCellDom(slot.index);
+  }
+}
+
+function buildAdvPoseGridDom() {
+  const grid = $('adv-pose-cells-grid');
+  grid.innerHTML = '';
+  for (const slot of getBatchSlots(state.activeAdvBatch)) {
+    grid.appendChild(createPoseCellButton(slot));
     updatePoseCellDom(slot.index);
   }
 }
@@ -424,27 +574,41 @@ function buildPoseGridDom() {
 function updatePoseCellDom(idx) {
   const [box, cellEl] = [$(`pose-box-${idx}`), $(`pose-cell-${idx}`)];
   if (!box || !cellEl) return;
-  const cell = state.cells[idx];
+  const [cell, slot] = [state.cells[idx], POSE_SLOTS[idx]];
   cellEl.classList.toggle('is-selected', state.selectedCell === idx);
+  cellEl.classList.toggle('is-in-batch', slot.batch === state.activeBatch);
   let [imgEl, emptyEl] = [box.querySelector('img'), box.querySelector('span')];
   if (cell?.dataUrl && cell?.img) {
     if (emptyEl) emptyEl.remove();
-    if (!imgEl) { imgEl = h('img', { className: 'pose-thumb-img', alt: POSE_SLOTS[idx].full }); box.appendChild(imgEl); }
+    if (!imgEl) { imgEl = h('img', { className: 'pose-thumb-img', alt: slot.full }); box.appendChild(imgEl); }
     if (imgEl.src !== cell.dataUrl) imgEl.src = cell.dataUrl;
   } else {
     if (imgEl) imgEl.remove();
-    if (!emptyEl) box.appendChild(h('span', { className: 'pose-empty-idx' }, String(idx + 1)));
+    const label = slot.isCore ? String(idx + 1) : slot.corner;
+    if (!emptyEl) box.appendChild(h('span', { className: 'pose-empty-idx' }, label));
+    else emptyEl.textContent = label;
   }
 }
 
 function selectPoseCell(idx, syncMode = true) {
+  if (idx >= 12 && idx < POSE_SLOTS.length) {
+    const slotBatch = POSE_SLOTS[idx].batch;
+    if (state.activeAdvBatch !== slotBatch) { state.activeAdvBatch = slotBatch; buildAdvPoseGridDom(); }
+    $('fold-adv-grid').open = true;
+  }
   state.selectedCell = idx;
-  for (let i = 0; i < 12; i++) $(`pose-cell-${i}`)?.classList.toggle('is-selected', i === idx);
-  if (idx < 0 || idx >= 12) { $('cell-refiner').hidden = true; return; }
-  const slot = POSE_SLOTS[idx];
-  if (syncMode) { state.previewMode = slot.mode; renderMotionPills(); }
+  POSE_SLOTS.forEach((s) => $(`pose-cell-${s.index}`)?.classList.toggle('is-selected', s.index === idx));
+  if (idx < 0 || idx >= POSE_SLOTS.length) {
+    $('cell-refiner').hidden = true; state.pinSelectedOnStage = false; syncStageHeaderNote(); return;
+  }
+  const [slot, meta] = [POSE_SLOTS[idx], BATCH_META[POSE_SLOTS[idx].batch]];
+  if (syncMode) {
+    state.previewMode = slot.mode;
+    if (state.showOnionRef) state.pinSelectedOnStage = true;
+    renderMotionPills();
+  }
   $('cell-refiner').hidden = false;
-  $('refiner-title').textContent = `正在精修：${slot.full}（第 ${slot.batch + 1} 批 · ${slot.corner}）`;
+  $('refiner-title').textContent = `正在精修：${slot.full}（${meta.shortTitle} · ${slot.corner}）`;
   $('refiner-status').hidden = true;
   syncRefinerToolButtons();
 }
@@ -453,6 +617,12 @@ function syncRefinerToolButtons() {
   const hasImg = Boolean(state.cells[state.selectedCell]?.img);
   document.querySelectorAll('[data-cell-nudge], [data-cell-scale]').forEach((b) => { b.disabled = !hasImg; });
   $('btn-cell-flip').disabled = !hasImg; $('btn-cell-clear').disabled = !hasImg;
+  const hasIdleAnchor = Boolean(state.cells[0]?.img);
+  if (!hasIdleAnchor && state.showOnionRef) { state.showOnionRef = false; state.pinSelectedOnStage = false; }
+  const onionBtn = $('btn-onion-ref');
+  onionBtn.classList.toggle('is-active', state.showOnionRef);
+  onionBtn.setAttribute('aria-pressed', String(state.showOnionRef));
+  syncStageHeaderNote();
 }
 
 function updateCommitBarAndStageHint() {
@@ -463,12 +633,18 @@ function updateCommitBarAndStageHint() {
     btn.textContent = ready ? '送上桌面陪伴我' : '贴入 1 张猫咪全身图即可送上桌面';
     return;
   }
-  const filled = countTotalFilled();
-  $('poses-count-label').textContent = `已就位 ${filled}/12 · 点任意格精修`;
-  $('stage-empty-hint').hidden = filled > 0; btn.disabled = filled < 1;
-  if (filled < 1) btn.textContent = '贴入至少 1 批动作图即可送上桌面';
-  else if (state.editingCat) btn.textContent = filled >= 12 ? '保存修改并更新桌面（12/12 完整动作）' : `保存修改并更新桌面（已含 ${filled}/12 动作）`;
-  else btn.textContent = filled >= 12 ? '送上桌面（12/12 完整动作）' : `送上桌面（已含 ${filled}/12 动作，随时可回来精修）`;
+  const [coreN, advN, totalN] = [countCoreFilled(), countAdvFilled(), countTotalFilled()];
+  $('poses-count-label').textContent = advN > 0 ? `核心 ${coreN}/12 · 进阶 +${advN}` : `核心 ${coreN}/12 · 点任意格精修`;
+  $('btn-normalize-poses').disabled = totalN < 2 || state.normalizingPoses;
+  $('stage-empty-hint').hidden = totalN > 0; btn.disabled = totalN < 1;
+  if (totalN < 1) {
+    btn.textContent = '贴入至少 1 批动作图即可送上桌面';
+  } else {
+    const detail = coreN >= 12
+      ? (advN > 0 ? `12 核心 + ${advN} 进阶动作` : '12/12 核心完整动作')
+      : `核心 ${coreN}/12${advN > 0 ? ` + 进阶 ${advN} 格` : ''}`;
+    btn.textContent = state.editingCat ? `保存修改并更新桌面（${detail}）` : `送上桌面（${detail}）`;
+  }
 }
 
 const renderStudioState = () => { renderBatchTabsAndRelay(); renderMotionPills(); syncRefinerToolButtons(); updateCommitBarAndStageHint(); };
@@ -476,6 +652,26 @@ const renderStudioState = () => { renderBatchTabsAndRelay(); renderMotionPills()
 async function ensureDemoThumbLoaded() {
   if (!state.demoThumbImg) state.demoThumbImg = await loadImage('/templates/dahei/thumbs/dahei.png', true).catch(() => null);
   return state.demoThumbImg;
+}
+
+function pickLockedReferenceFrames() {
+  const candidates = [
+    ['idle_open', '正面端坐基准'],
+    ['walk_right_0', '侧面步态基准'],
+    ['idle_blink', '表情与脸型基准'],
+    ['read', '趴卧比例基准'],
+    ['wave', '正面互动基准'],
+    ['walk_left_0', '左侧花纹基准'],
+    ['tilt', '头身比例基准'],
+    ['sleep', '蜷缩体量基准'],
+  ];
+  const out = [];
+  for (const [k, label] of candidates) {
+    const c = getCellByKey(k);
+    if (c?.img) out.push({ img: c.img, label });
+    if (out.length >= 4) break;
+  }
+  return out;
 }
 
 async function handleRefPhotoFile(file) {
@@ -495,13 +691,14 @@ async function handleRefPhotoFile(file) {
 const buildCurrentReferenceDataUrl = async (forBatchIndex = state.activeBatch) => composeReferencePngDataUrl({
   batchIndex: forBatchIndex, catName: $('inp-cat-name').value,
   demoImg: await ensureDemoThumbLoaded(), userPhotoImg: state.refPhotoImg,
-  batch1Imgs: [0, 1, 2, 3].map((i) => state.cells[i]?.img || null),
+  lockedFrames: pickLockedReferenceFrames(),
 });
 
 async function downloadBatchReferencePng(forBatchIndex = state.activeBatch) {
+  const meta = BATCH_META[forBatchIndex] || BATCH_META[0];
   const dataUrl = await buildCurrentReferenceDataUrl(forBatchIndex);
   const name = ($('inp-cat-name').value.trim() || '猫咪').replace(/[\\/:*?"<>|]/g, '');
-  const suffix = (forBatchIndex > 0 && hasBatch1LockedRef()) ? `角色锁定参考图-第${forBatchIndex + 1}批` : `第${forBatchIndex + 1}批参考图`;
+  const suffix = (forBatchIndex > 0 && hasLockedCatRef()) ? `角色锁定图-${meta.shortTitle}` : `${meta.shortTitle}参考图`;
   const a = h('a', { href: dataUrl, download: `${name}-${suffix}.png` });
   document.body.appendChild(a); a.click(); a.remove();
   showToast('参考图已开始下载，发给生图工具时请一并附上');
@@ -509,26 +706,84 @@ async function downloadBatchReferencePng(forBatchIndex = state.activeBatch) {
 
 async function sliceIncomingBatchDataUrl(rawDataUrl, targetBatch = state.activeBatch) {
   if (!rawDataUrl) return;
+  const meta = BATCH_META[targetBatch] || BATCH_META[0];
+  const slots = getBatchSlots(targetBatch);
   $('batch-messy-card').hidden = true; $('batch-status-msg').hidden = true; $('batch-loading').hidden = false;
   try {
-    const res = await postJson('/api/workshop/batch-slice', { imageBase64: rawDataUrl, batchIndex: targetBatch + 1 });
-    const rawList = res.cells || res.poses || res.frames || res.slices || res.images || [];
-    const cellUrls = Array.from({ length: 4 }, (_, i) => extractPoseUrl(rawList[i]));
+    const res = await postJson('/api/workshop/batch-slice', {
+      imageBase64: rawDataUrl,
+      batchIndex: targetBatch + 1,
+      batchId: meta.id,
+      keys: meta.keys,
+    });
+    const rawList = res.cells || res.poses || res.slices || res.images || (Array.isArray(res.frames) ? res.frames : []);
+    const keyedFrames = (res.frames && typeof res.frames === 'object' && !Array.isArray(res.frames)) ? res.frames : {};
+    const cellUrls = slots.map((slot, i) => {
+      const matched = Array.isArray(rawList) ? rawList.find((it) => it && typeof it === 'object' && it.key === slot.key) : null;
+      return extractPoseUrl(keyedFrames[slot.key] || matched || rawList[i]);
+    });
     const autoColor = res.dominantColor || res.suggestedColor || '';
     if (!state.colorTouched && autoColor && /^#[0-9a-fA-F]{6}$/.test(autoColor)) $('inp-cat-color').value = autoColor;
-    const baseIdx = targetBatch * 4;
-    await Promise.all([0, 1, 2, 3].map((k) => setCellDataUrl(baseIdx + k, cellUrls[k] || '', { resetTransform: true })));
-    selectPoseCell(baseIdx, true); syncAllPrompts(false); renderStudioState(); triggerStageBounce();
-    const nextEmpty = [0, 1, 2].find((b) => countBatchFilled(b) < 4);
-    setStatus('batch-status-msg', nextEmpty !== undefined && nextEmpty !== targetBatch
-      ? `第 ${targetBatch + 1} 批 4 格已切好，可继续点「第 ${nextEmpty + 1} 批」或直接送上桌面`
-      : `第 ${targetBatch + 1} 批 4 格动作已就位，点右侧任意一格可精细微调`, 'ok');
+    if (!meta.isCore && state.activeAdvBatch !== targetBatch) { state.activeAdvBatch = targetBatch; buildAdvPoseGridDom(); }
+    await Promise.all(slots.map((slot, k) => setCellDataUrl(slot.index, cellUrls[k] || '', { resetTransform: true })));
+    selectPoseCell(slots[0].index, true); syncAllPrompts(false); renderStudioState(); triggerStageBounce();
+    const nextEmptyCore = [0, 1, 2].find((b) => countBatchFilled(b) < 4);
+    if (meta.isCore && nextEmptyCore !== undefined && nextEmptyCore !== targetBatch) {
+      setStatus('batch-status-msg', `${meta.shortTitle} 4 格已就位，可继续切到「第 ${nextEmptyCore + 1} 批」或直接送上桌面`, 'ok');
+    } else if (meta.isCore && nextEmptyCore === undefined) {
+      setStatus('batch-status-msg', '核心 12 格已齐备，可直接送上桌面，或展开「鲜活进阶包」按需补画', 'ok');
+    } else {
+      setStatus('batch-status-msg', `${meta.title} 已切分就位，点右侧槽位可逐格微调`, 'ok');
+    }
   } catch (err) {
     if (err.code === 'messy_photo' || err.status === 422) $('batch-messy-card').hidden = false;
     else setStatus('batch-status-msg', err.message, 'err');
   } finally { $('batch-loading').hidden = true; }
 }
 const handleBatchFile = async (file) => { if (file && file.type.startsWith('image/')) await sliceIncomingBatchDataUrl(await readFileAsDataURL(file, 2400), state.activeBatch); };
+
+async function normalizeAllFilledPoses() {
+  const filledSlots = POSE_SLOTS.filter((s) => Boolean(state.cells[s.index]?.dataUrl));
+  if (filledSlots.length < 2 || state.normalizingPoses) return;
+  const poseItems = filledSlots.map((s) => ({ key: s.key, imageBase64: state.cells[s.index].dataUrl }));
+  const framesMap = Object.fromEntries(poseItems.map((it) => [it.key, it.imageBase64]));
+  const anchorKey = state.cells[0]?.dataUrl ? 'idle_open' : poseItems[0].key;
+  const btn = $('btn-normalize-poses');
+  state.normalizingPoses = true;
+  btn.disabled = true; btn.textContent = '统一中…';
+  try {
+    let res;
+    try {
+      res = await postJson('/api/workshop/normalize-poses', { anchorKey, frames: framesMap, poses: poseItems });
+    } catch (err) {
+      if (err.status !== 400) throw err;
+      try { res = await postJson('/api/workshop/normalize-poses', { anchorKey, frames: framesMap }); }
+      catch { res = await postJson('/api/workshop/normalize-poses', { anchorKey, poses: poseItems, frames: poseItems }); }
+    }
+    const keyMap = extractKeyedPoseMap(res);
+    const updates = [];
+    for (const s of filledSlots) {
+      if (keyMap[s.key]) updates.push(setCellDataUrl(s.index, keyMap[s.key], { resetTransform: true }));
+    }
+    if (updates.length === 0 && Array.isArray(res.poses) && res.poses.length === filledSlots.length) {
+      filledSlots.forEach((s, i) => {
+        const u = extractPoseUrl(res.poses[i]);
+        if (u) updates.push(setCellDataUrl(s.index, u, { resetTransform: true }));
+      });
+    }
+    await Promise.all(updates);
+    renderStudioState(); triggerStageBounce();
+    showToast('已按端坐基准统一全部动作大小');
+    if (!$('cell-refiner').hidden) setStatus('refiner-status', '已按端坐锚点拉齐全部已就位动作大小', 'ok');
+  } catch (err) {
+    showToast(err.message);
+    setStatus($('cell-refiner').hidden ? 'batch-status-msg' : 'refiner-status', err.message, 'err');
+  } finally {
+    state.normalizingPoses = false;
+    btn.textContent = '一键统一大小';
+    updateCommitBarAndStageHint();
+  }
+}
 
 async function callRefineCellApi({ imageBase64, dx = 0, dy = 0, scale = 1, flipX = false, stripBg = false }) {
   const res = await postJson('/api/workshop/refine-cell', { imageBase64, dx, dy, scale, flipX, stripBg });
@@ -538,11 +793,12 @@ async function callRefineCellApi({ imageBase64, dx = 0, dy = 0, scale = 1, flipX
 }
 
 async function replaceSingleCellDataUrl(idx, rawDataUrl) {
-  if (idx < 0 || idx >= 12 || !rawDataUrl) return;
+  if (idx < 0 || idx >= POSE_SLOTS.length || !rawDataUrl) return;
   setStatus('refiner-status', '正在自动去底并对齐当前格…');
   try {
     const cleanUrl = await callRefineCellApi({ imageBase64: rawDataUrl, stripBg: true });
     await setCellDataUrl(idx, cleanUrl, { resetTransform: true });
+    if (state.showOnionRef) state.pinSelectedOnStage = true;
     renderStudioState(); triggerStageBounce();
     setStatus('refiner-status', `已更新「${POSE_SLOTS[idx].full}」`, 'ok');
   } catch (err) {
@@ -560,6 +816,7 @@ async function transformSelectedCell({ dDx = 0, dDy = 0, dScale = 0, toggleFlip 
     const outUrl = await callRefineCellApi({ imageBase64: cell.baseUrl, dx: nextDx, dy: nextDy, scale: nextScale, flipX: nextFlip });
     const img = await loadImage(outUrl);
     Object.assign(cell, { dataUrl: outUrl, img, bounds: detectAlphaBounds(img), dx: nextDx, dy: nextDy, scale: nextScale, flipX: nextFlip });
+    if (state.showOnionRef) state.pinSelectedOnStage = true;
     updatePoseCellDom(idx); setStatus('refiner-status', '', 'ok');
   } catch (err) { setStatus('refiner-status', err.message, 'err'); }
 }
@@ -587,8 +844,9 @@ async function runDirectAiGenerate() {
   const cfg = saveSessionAiConfig({ provider: $('sel-ai-provider').value, apiKey: $('inp-ai-key').value, baseUrl: $('inp-ai-base').value, model: $('inp-ai-model').value });
   if (!cfg.apiKey) { setStatus('ai-gen-status', '请先填入生图密钥', 'err'); return $('inp-ai-key').focus(); }
   const isBatch = state.createMode === 'batches', prompt = (isBatch ? $('txt-batch-prompt').value : $('txt-single-prompt').value).trim();
+  const curMeta = BATCH_META[state.activeBatch] || BATCH_META[0];
   $('btn-ai-generate').disabled = true;
-  setStatus('ai-gen-status', isBatch ? `正在绘制第 ${state.activeBatch + 1} 批四格图，约 12–25 秒…` : '正在绘制全身立绘，约 10–20 秒…');
+  setStatus('ai-gen-status', isBatch ? `正在绘制「${curMeta.shortTitle}」四格图，约 12–25 秒…` : '正在绘制全身立绘，约 10–20 秒…');
   try {
     const refPng = isBatch ? await buildCurrentReferenceDataUrl(state.activeBatch) : (state.refPhotoUrl || undefined);
     const res = await postJson('/api/workshop/ai-generate', { ...cfg, prompt, referenceImageBase64: refPng });
@@ -611,12 +869,32 @@ async function commitMainAction() {
       await postJson('/api/workshop/import-cat', { name, packId: 'my-cats', packName: '我的猫咪', color, imageBase64: state.singleCat.dataUrl, activate: true });
       await syncState(); showToast(`「${name}」已跳上桌面陪伴你`); switchTab('gallery'); return;
     }
-    if (countTotalFilled() < 1) return;
+    const filledSlots = POSE_SLOTS.filter((s) => Boolean(state.cells[s.index]?.dataUrl));
+    if (filledSlots.length < 1) return;
     const edit = state.editingCat && !state.editingCat.isTemplate ? state.editingCat : null;
-    const [packId, packName, variantId] = [edit ? edit.packId : 'my-cats', edit ? edit.packName : '我的猫咪', edit ? edit.variantId : ''];
-    const poseList = state.cells.map((c) => c.dataUrl || ''), framesObj = {};
-    POSE_SLOTS.forEach((slot, i) => { if (poseList[i]) framesObj[slot.key] = poseList[i]; });
-    await postJson('/api/workshop/commit-batches', { packId, packName, variantId, name, variantName: name, color, frames: framesObj, poses: poseList, activate: true });
+    const baseReq = {
+      packId: edit ? edit.packId : 'my-cats',
+      packName: edit ? edit.packName : '我的猫咪',
+      variantId: edit ? edit.variantId : '',
+      name, variantName: name, color, activate: true,
+    };
+    const poseItems = filledSlots.map((s) => ({ key: s.key, imageBase64: state.cells[s.index].dataUrl }));
+    const framesObj = Object.fromEntries(poseItems.map((it) => [it.key, it.imageBase64]));
+    try {
+      await postJson('/api/workshop/commit-batches', { ...baseReq, frames: framesObj, poses: poseItems });
+    } catch (err) {
+      if (err.status !== 400) throw err;
+      try {
+        await postJson('/api/workshop/commit-batches', { ...baseReq, frames: poseItems, poses: poseItems });
+      } catch {
+        const compatFrames = { ...framesObj };
+        if (compatFrames.walk_right_0 && !compatFrames.walk_right) compatFrames.walk_right = compatFrames.walk_right_0;
+        if (compatFrames.walk_left_0 && !compatFrames.walk_left) compatFrames.walk_left = compatFrames.walk_left_0;
+        if (compatFrames.yarn_0 && !compatFrames.yarn) compatFrames.yarn = compatFrames.yarn_0;
+        if (compatFrames.gaze_up && !compatFrames.gaze) compatFrames.gaze = compatFrames.gaze_up;
+        await postJson('/api/workshop/commit-batches', { ...baseReq, frames: compatFrames });
+      }
+    }
     await syncState();
     showToast(edit ? `已保存「${name}」并同步更新到桌面` : `「${name}」已跳上桌面陪伴你`);
     switchTab('gallery');
@@ -625,7 +903,7 @@ async function commitMainAction() {
   } finally { btn.disabled = false; updateCommitBarAndStageHint(); }
 }
 
-// ── 右栏：活体动态试播舞台（7 种模式实时动画） ──────────────────────────────
+// ── 右栏：活体动态试播舞台（3x Retina 高清 · 10 模式 · 洋葱皮 · 实时鼠标转头） ──
 
 function triggerStageBounce() {
   state.bounceAt = performance.now();
@@ -633,35 +911,160 @@ function triggerStageBounce() {
   if (state.hearts.length > 6) state.hearts.shift();
 }
 
-function pickStageSprite(now, t) {
-  if (state.createMode === 'single') return state.singleCat.img ? { img: state.singleCat.img, bounds: state.singleCat.bounds, flip: false, isFallbackSingle: true } : null;
-  const has = (i) => (state.cells[i]?.img ? state.cells[i] : null);
-  const base = has(0) || state.cells.find((c) => Boolean(c.img));
+function pickGazeSprite(base, angleRad) {
+  const hasK = (k) => { const c = getCellByKey(k); return c?.img ? c : null; };
+  const tryKey = (k, mirrorKey = '') => {
+    const direct = hasK(k);
+    if (direct) return { img: direct.img, bounds: direct.bounds, flip: false, isFallbackSingle: false };
+    if (mirrorKey) {
+      const mir = hasK(mirrorKey);
+      if (mir) return { img: mir.img, bounds: mir.bounds, flip: true, isFallbackSingle: false };
+    }
+    return null;
+  };
+  const oct = ((Math.round(angleRad / (Math.PI / 4)) % 8) + 8) % 8;
+  // 0: 右, 1: 右下, 2: 下, 3: 左下, 4: 左, 5: 左上, 6: 上, 7: 右上
+  const plans = [
+    [['gaze_right', 'gaze_left'], ['gaze_ur', 'gaze_ul'], ['gaze_dr', 'gaze_dl']],
+    [['gaze_dr', 'gaze_dl'], ['gaze_right', 'gaze_left'], ['gaze_down', '']],
+    [['gaze_down', ''], ['gaze_dr', ''], ['gaze_dl', ''], ['read', '']],
+    [['gaze_dl', 'gaze_dr'], ['gaze_left', 'gaze_right'], ['gaze_down', '']],
+    [['gaze_left', 'gaze_right'], ['gaze_ul', 'gaze_ur'], ['gaze_dl', 'gaze_dr']],
+    [['gaze_ul', 'gaze_ur'], ['gaze_left', 'gaze_right'], ['gaze_up', '']],
+    [['gaze_up', ''], ['gaze_ur', ''], ['gaze_ul', '']],
+    [['gaze_ur', 'gaze_ul'], ['gaze_up', ''], ['gaze_right', 'gaze_left']],
+  ];
+  for (const [k, mk] of plans[oct]) {
+    const found = tryKey(k, mk);
+    if (found) return found;
+  }
+  const tiltC = hasK('tilt');
+  if (tiltC && (oct === 0 || oct === 4)) return { img: tiltC.img, bounds: tiltC.bounds, flip: oct === 4, isFallbackSingle: false };
+  return { img: base.img, bounds: base.bounds, flip: false, isFallbackSingle: true };
+}
+
+function pickStageSprite(now, t, W = 260) {
+  if (state.createMode === 'single') {
+    return state.singleCat.img ? { img: state.singleCat.img, bounds: state.singleCat.bounds, flip: false, isFallbackSingle: true } : null;
+  }
+  const hasK = (k) => { const c = getCellByKey(k); return c?.img ? c : null; };
+  const base = hasK('idle_open') || state.cells.find((c) => Boolean(c.img));
   if (!base) return null;
-  const pick = (i, alt = 0) => has(i) || has(alt) || base;
+
+  // 开启「叠放端坐参考」且点选了具体精修格时，定格展示当前选中格以便肉眼 1 秒对齐头身比
+  if (state.showOnionRef && state.pinSelectedOnStage && !$('cell-refiner').hidden && state.selectedCell >= 0) {
+    const sel = state.cells[state.selectedCell];
+    if (sel?.img) return { img: sel.img, bounds: sel.bounds, flip: false, isFallbackSingle: false, pinned: true };
+  }
+
+  const pickK = (k, altK = 'idle_open') => hasK(k) || hasK(altK) || base;
+
   switch (state.previewMode) {
     case 'walk':
     case 'run': {
-      const [freq, stepFreq] = state.previewMode === 'run' ? [2.4, 11.5] : [1.35, 6.8];
-      const [dirRight, stepAlt] = [Math.cos(t * freq) >= 0, Math.floor(t * stepFreq) % 2 === 0];
-      if (dirRight) { const c = stepAlt ? (has(2) || base) : (has(0) || has(2) || base); return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !has(2) }; }
-      if (has(3)) { const c = stepAlt ? has(3) : (has(0) || has(3)); return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: false }; }
-      const rb = stepAlt ? (has(2) || base) : base;
-      return { img: rb.img, bounds: rb.bounds, flip: true, isFallbackSingle: !has(2) };
+      const isRun = state.previewMode === 'run';
+      const [freq, fps] = isRun ? [2.15, 11.2] : [1.15, 6.2];
+      const dirRight = Math.cos(t * freq) >= 0;
+      const rightSeq = ['walk_right_0', 'walk_right_1', 'walk_right_2', 'walk_right_3'].map(hasK).filter(Boolean);
+      const leftSeq = ['walk_left_0', 'walk_left_1', 'walk_left_2', 'walk_left_3'].map(hasK).filter(Boolean);
+      const stepIdx = Math.floor(t * fps);
+      if (dirRight) {
+        if (rightSeq.length >= 2) {
+          const c = rightSeq[stepIdx % rightSeq.length];
+          return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: false, multiStep: true };
+        }
+        const c = (stepIdx % 2 === 0 && rightSeq[0]) ? rightSeq[0] : (rightSeq[0] || base);
+        return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: rightSeq.length === 0, multiStep: false };
+      }
+      if (leftSeq.length >= 2) {
+        const c = leftSeq[stepIdx % leftSeq.length];
+        return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: false, multiStep: true };
+      }
+      if (leftSeq.length === 1) return { img: leftSeq[0].img, bounds: leftSeq[0].bounds, flip: false, isFallbackSingle: false, multiStep: false };
+      if (rightSeq.length >= 2) {
+        const c = rightSeq[stepIdx % rightSeq.length];
+        return { img: c.img, bounds: c.bounds, flip: true, isFallbackSingle: false, multiStep: true };
+      }
+      const rb = rightSeq[0] || base;
+      return { img: rb.img, bounds: rb.bounds, flip: true, isFallbackSingle: rightSeq.length === 0, multiStep: false };
     }
-    case 'wave': { const c = Math.floor(t * 3.6) % 3 === 0 ? (has(0) || pick(4)) : pick(4); return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !has(4) }; }
-    case 'jump': { const phase = (t * 0.95) % 1, c = (phase > 0.18 && phase < 0.76) ? pick(5) : base; return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !has(5), jumpPhase: phase }; }
-    case 'hold': { const c = pick(6, 5); return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !has(6) }; }
-    case 'sleep': { const c = pick(8, 1); return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !has(8) }; }
-    case 'yarn': { const c = Math.floor(t * 3.2) % 2 === 0 ? pick(9, 10) : pick(10, 7); return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !has(9) && !has(10) }; }
+    case 'read': {
+      const c = pickK('read');
+      return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !hasK('read') };
+    }
+    case 'yarn': {
+      const yarnFrames = ['yarn_0', 'yarn_1', 'yarn_2', 'yarn_3'].map(hasK);
+      const hasAnyYarn = yarnFrames.some(Boolean);
+      // 非均匀节奏循环：抬爪瞄准(0.46s) → 拍击触球(0.18s) → 追扑滚球(0.34s) → 抱球回拉(0.42s)
+      const durations = [0.46, 0.18, 0.34, 0.42], totalDur = 1.40;
+      let rem = t % totalDur, phaseIdx = 0;
+      for (let i = 0; i < 4; i++) {
+        if (rem < durations[i]) { phaseIdx = i; break; }
+        rem -= durations[i];
+      }
+      if (hasAnyYarn) {
+        const avail = yarnFrames[phaseIdx] || yarnFrames.find(Boolean) || base;
+        return { img: avail.img, bounds: avail.bounds, flip: false, isFallbackSingle: false, hasRealYarn: true, yarnPhase: phaseIdx };
+      }
+      const fb = phaseIdx % 2 === 0 ? pickK('wave', 'read') : pickK('read', 'tilt');
+      return { img: fb.img, bounds: fb.bounds, flip: false, isFallbackSingle: true, hasRealYarn: false, yarnPhase: phaseIdx };
+    }
+    case 'gaze': {
+      const ptr = state.stagePointer;
+      const [tx, ty] = ptr.active ? [ptr.x, ptr.y] : [W / 2 + Math.cos(t * 1.25) * 76, 78 + Math.sin(t * 1.25) * 52];
+      const [dx, dy] = [tx - W / 2, ty - 86];
+      if (Math.hypot(dx, dy) < 10) return { img: base.img, bounds: base.bounds, flip: false, isFallbackSingle: false, gazeTarget: { x: tx, y: ty } };
+      return { ...pickGazeSprite(base, Math.atan2(dy, dx)), gazeTarget: { x: tx, y: ty } };
+    }
+    case 'wave': {
+      const c = Math.floor(t * 3.6) % 3 === 0 ? (hasK('idle_open') || pickK('wave')) : pickK('wave');
+      return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !hasK('wave') };
+    }
+    case 'jump': {
+      const phase = (t * 0.95) % 1, c = (phase > 0.18 && phase < 0.76) ? pickK('jump') : base;
+      return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !hasK('jump'), jumpPhase: phase };
+    }
+    case 'hold': {
+      const c = pickK('hold', 'jump');
+      return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !hasK('hold') };
+    }
+    case 'sleep': {
+      const c = pickK('sleep', 'idle_blink');
+      return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !hasK('sleep') };
+    }
     default: {
-      if (now < state.blinkUntil && has(1)) return { img: has(1).img, bounds: has(1).bounds, flip: false, isFallbackSingle: false };
+      if (now < state.blinkUntil && hasK('idle_blink')) {
+        const bl = hasK('idle_blink');
+        return { img: bl.img, bounds: bl.bounds, flip: false, isFallbackSingle: false };
+      }
       const cyc = Math.floor(t / 3.8) % 5;
-      if (cyc === 2 && has(7)) return { img: has(7).img, bounds: has(7).bounds, flip: false, isFallbackSingle: false };
-      if (cyc === 4 && has(11)) return { img: has(11).img, bounds: has(11).bounds, flip: false, isFallbackSingle: false };
-      return { img: base.img, bounds: base.bounds, flip: false, isFallbackSingle: !has(1) };
+      if (cyc === 2 && hasK('tilt')) { const tl = hasK('tilt'); return { img: tl.img, bounds: tl.bounds, flip: false, isFallbackSingle: false }; }
+      if (cyc === 4 && hasK('gaze_up')) { const gz = hasK('gaze_up'); return { img: gz.img, bounds: gz.bounds, flip: false, isFallbackSingle: false }; }
+      return { img: base.img, bounds: base.bounds, flip: false, isFallbackSingle: !hasK('idle_blink') };
     }
   }
+}
+
+function computeSpriteBox(img, bounds) {
+  const [nw, nh] = [img.naturalWidth || img.width || 1, img.naturalHeight || img.height || 1];
+  if (nw === 192 && nh === 208) {
+    const sc = 132 / 208;
+    return { isStdCell: true, sx: 0, sy: 0, sw: 192, sh: 208, dw: 192 * sc, dh: 208 * sc, footPad: 8 * sc };
+  }
+  const b = bounds || { sx: 0, sy: 0, sw: nw, sh: nh };
+  const fit = Math.min(118 / Math.max(1, b.sw), 122 / Math.max(1, b.sh));
+  return { isStdCell: false, sx: b.sx, sy: b.sy, sw: b.sw, sh: b.sh, dw: b.sw * fit, dh: b.sh * fit, footPad: 0 };
+}
+
+function drawStageCat(ctx, box, img, { cx, groundY, liftY = 0, scaleX = 1, scaleY = 1, tilt = 0, flip = false, isHold = false, alpha = 1 }) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(cx, isHold ? groundY - liftY - box.dh * 0.86 : groundY - liftY);
+  ctx.rotate(tilt);
+  ctx.scale((flip ? -1 : 1) * scaleX, scaleY);
+  const topY = isHold ? -box.dh * 0.14 : (-box.dh + box.footPad);
+  ctx.drawImage(img, box.sx, box.sy, box.sw, box.sh, -box.dw / 2, topY, box.dw, box.dh);
+  ctx.restore();
 }
 
 function startLiveStageLoop() {
@@ -683,53 +1086,85 @@ function startLiveStageLoop() {
     if ($('panel-create').hidden) return;
     syncCanvasDpr(); ctx.clearRect(0, 0, W, H);
     if (now >= state.blinkNextAt) { state.blinkUntil = now + 170; state.blinkNextAt = now + 2900 + Math.random() * 1700; }
-    const t = now / 1000, sp = pickStageSprite(now, t);
+    const t = now / 1000, sp = pickStageSprite(now, t, W);
     if (!sp) return;
     const rootTheme = document.documentElement.dataset.theme;
     const isDark = rootTheme === 'dark' || (!rootTheme && Boolean(darkMq?.matches));
     let [cx, groundY, liftY, scaleX, scaleY, tilt] = [W / 2, 156, 0, 1, 1, 0];
     const mode = state.previewMode;
-    if (mode === 'walk' || mode === 'run') {
-      const [freq, stepFreq, span, hop] = mode === 'run' ? [2.4, 11.5, 68, 11] : [1.35, 6.8, 52, 5.5];
-      cx = W / 2 + Math.sin(t * freq) * span; liftY = Math.abs(Math.sin(t * stepFreq)) * hop;
-      tilt = Math.sin(t * stepFreq) * (mode === 'run' ? 0.065 : 0.038);
-      if (sp.isFallbackSingle && Math.cos(t * freq) < 0) sp.flip = true;
-    } else if (mode === 'jump') {
-      const p = sp.jumpPhase ?? ((t * 0.95) % 1);
-      if (p <= 0.18) { const k = Math.sin((p / 0.18) * Math.PI); scaleX = 1 + k * 0.13; scaleY = 1 - k * 0.14; }
-      else if (p < 0.76) { liftY = Math.sin(((p - 0.18) / 0.58) * Math.PI) * 40; scaleX = 0.94; scaleY = 1.07; }
-      else { const k = Math.sin(((p - 0.76) / 0.24) * Math.PI) * Math.exp(-(p - 0.76) * 8); scaleX = 1 + k * 0.12; scaleY = 1 - k * 0.11; }
-    } else if (mode === 'hold') { liftY = 22; tilt = Math.sin(t * 3.1) * 0.13; scaleY = 1.03; scaleX = 0.97; }
-    else if (mode === 'wave') { scaleY = 1 + Math.sin(t * 5.2) * 0.035; tilt = Math.sin(t * 6.4) * 0.055; }
-    else if (mode === 'sleep') { const br = Math.sin(t * 1.6); scaleX = (sp.isFallbackSingle ? 1.05 : 1) + br * 0.022; scaleY = (sp.isFallbackSingle ? 0.92 : 1) - br * 0.02; }
-    else if (mode === 'yarn') { tilt = Math.sin(t * 4.8) * 0.045; liftY = Math.abs(Math.sin(t * 4.8)) * 3; }
-    else {
-      const br = Math.sin(t * 2.3); scaleY = 1 + br * 0.022; scaleX = 1 - br * 0.014;
-      if (now < state.blinkUntil && sp.isFallbackSingle) { scaleY *= 0.968; scaleX *= 1.02; }
+    if (!sp.pinned) {
+      if (mode === 'walk' || mode === 'run') {
+        const isRun = mode === 'run';
+        const [freq, stepFreq, span, hop] = isRun ? [2.15, 11.2, 66, sp.multiStep ? 5.5 : 10] : [1.15, 6.2, 52, sp.multiStep ? 1.8 : 5];
+        cx = W / 2 + Math.sin(t * freq) * span;
+        liftY = Math.abs(Math.sin(t * stepFreq)) * hop;
+        tilt = Math.sin(t * stepFreq) * (isRun ? 0.05 : (sp.multiStep ? 0.015 : 0.035));
+      } else if (mode === 'jump') {
+        const p = sp.jumpPhase ?? ((t * 0.95) % 1);
+        if (p <= 0.18) { const k = Math.sin((p / 0.18) * Math.PI); scaleX = 1 + k * 0.13; scaleY = 1 - k * 0.14; }
+        else if (p < 0.76) { liftY = Math.sin(((p - 0.18) / 0.58) * Math.PI) * 40; scaleX = 0.94; scaleY = 1.07; }
+        else { const k = Math.sin(((p - 0.76) / 0.24) * Math.PI) * Math.exp(-(p - 0.76) * 8); scaleX = 1 + k * 0.12; scaleY = 1 - k * 0.11; }
+      } else if (mode === 'hold') {
+        liftY = 22; tilt = Math.sin(t * 3.1) * 0.13; scaleY = 1.03; scaleX = 0.97;
+      } else if (mode === 'wave') {
+        scaleY = 1 + Math.sin(t * 5.2) * 0.032; tilt = Math.sin(t * 6.4) * 0.05;
+      } else if (mode === 'read') {
+        const br = Math.sin(t * 1.8); scaleX = 1 + br * 0.012; scaleY = 1 - br * 0.012;
+      } else if (mode === 'sleep') {
+        const br = Math.sin(t * 1.6); scaleX = (sp.isFallbackSingle ? 1.05 : 1) + br * 0.022; scaleY = (sp.isFallbackSingle ? 0.92 : 1) - br * 0.02;
+      } else if (mode === 'yarn') {
+        if (sp.hasRealYarn) {
+          if (sp.yarnPhase === 2) { cx += 5; liftY = 3.5; }
+          else if (sp.yarnPhase === 1) { scaleY = 0.985; scaleX = 1.015; }
+        } else {
+          tilt = Math.sin(t * 4.8) * 0.045; liftY = Math.abs(Math.sin(t * 4.8)) * 3;
+        }
+      } else if (mode === 'gaze') {
+        const br = Math.sin(t * 2.1); scaleY = 1 + br * 0.014; scaleX = 1 - br * 0.009;
+        if (sp.isFallbackSingle && sp.gazeTarget) tilt = Math.max(-0.08, Math.min(0.08, (sp.gazeTarget.x - cx) * 0.0009));
+      } else {
+        const br = Math.sin(t * 2.3); scaleY = 1 + br * 0.022; scaleX = 1 - br * 0.014;
+        if (now < state.blinkUntil && sp.isFallbackSingle) { scaleY *= 0.968; scaleX *= 1.02; }
+      }
     }
+
     const dt = (now - state.bounceAt) / 1000;
-    if (state.bounceAt > 0 && dt >= 0 && dt < 0.75) {
+    if (!sp.pinned && state.bounceAt > 0 && dt >= 0 && dt < 0.75) {
       const env = Math.exp(-6.2 * dt), wv = Math.sin(dt * 21);
       scaleY += wv * env * 0.15; scaleX -= wv * env * 0.11; liftY += Math.max(0, Math.sin(dt * 11)) * env * 13;
     }
-    const b = sp.bounds || { sx: 0, sy: 0, sw: sp.img.naturalWidth || 1, sh: sp.img.naturalHeight || 1 };
-    const fit = Math.min(118 / Math.max(1, b.sw), 122 / Math.max(1, b.sh));
-    const [dw, dh, shSc] = [b.sw * fit, b.sh * fit, Math.max(0.45, 1 - liftY / 95)];
+
+    const box = computeSpriteBox(sp.img, sp.bounds);
+    const shSc = Math.max(0.45, 1 - liftY / 95);
+    const shadowHalfW = Math.max(20, (box.isStdCell ? 36 : box.dw * 0.34) * shSc);
     ctx.fillStyle = isDark ? 'rgba(0, 0, 0, 0.30)' : 'rgba(20, 22, 20, 0.14)';
-    ctx.beginPath(); ctx.ellipse(cx, groundY + 2, Math.max(20, dw * 0.34 * shSc), 5.5 * shSc, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.save();
-    ctx.translate(cx, mode === 'hold' ? groundY - liftY - dh * 0.86 : groundY - liftY);
-    ctx.rotate(tilt); ctx.scale((sp.flip ? -1 : 1) * scaleX, scaleY);
-    ctx.drawImage(sp.img, b.sx, b.sy, b.sw, b.sh, -dw / 2, mode === 'hold' ? -dh * 0.14 : -dh, dw, dh);
-    ctx.restore();
-    if (mode === 'yarn') {
+    ctx.beginPath(); ctx.ellipse(cx, groundY + 2, shadowHalfW, 5.5 * shSc, 0, 0, Math.PI * 2); ctx.fill();
+
+    // 25% 半透明叠放端坐参考洋葱皮
+    const idleAnchor = state.cells[0];
+    if (state.createMode === 'batches' && state.showOnionRef && !$('cell-refiner').hidden && idleAnchor?.img) {
+      const refBox = computeSpriteBox(idleAnchor.img, idleAnchor.bounds);
+      drawStageCat(ctx, refBox, idleAnchor.img, { cx, groundY, alpha: 0.25 });
+    }
+
+    drawStageCat(ctx, box, sp.img, { cx, groundY, liftY, scaleX, scaleY, tilt, flip: sp.flip, isHold: !sp.pinned && mode === 'hold' });
+
+    if (!sp.pinned && mode === 'yarn' && !sp.hasRealYarn) {
       const [yx, yy] = [cx + 36 + Math.sin(t * 4.8) * 11, groundY - 7 - Math.abs(Math.cos(t * 4.8)) * 5];
       ctx.fillStyle = isDark ? '#D9896E' : '#C27358'; ctx.beginPath(); ctx.arc(yx, yy, 7.5, 0, Math.PI * 2); ctx.fill();
     }
-    if (mode === 'sleep') {
+    if (!sp.pinned && mode === 'gaze' && sp.gazeTarget) {
+      ctx.save();
+      ctx.strokeStyle = isDark ? 'rgba(189, 210, 191, 0.65)' : 'rgba(90, 107, 92, 0.55)';
+      ctx.fillStyle = isDark ? 'rgba(189, 210, 191, 0.22)' : 'rgba(90, 107, 92, 0.18)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(sp.gazeTarget.x, sp.gazeTarget.y, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+    if (!sp.pinned && mode === 'sleep') {
       const zp = (t * 0.7) % 1;
       ctx.fillStyle = isDark ? 'rgba(210, 224, 212, 0.88)' : 'rgba(80, 96, 83, 0.82)'; ctx.font = '600 12px -apple-system, system-ui, sans-serif';
-      ctx.globalAlpha = Math.sin(zp * Math.PI); ctx.fillText('z Z', cx + dw * 0.28 + zp * 10, groundY - dh * 0.78 - zp * 18); ctx.globalAlpha = 1;
+      ctx.globalAlpha = Math.sin(zp * Math.PI); ctx.fillText('z Z', cx + 32 + zp * 10, groundY - 96 - zp * 18); ctx.globalAlpha = 1;
     }
     state.hearts = state.hearts.filter((p) => now - p.born < 850);
     for (const p of state.hearts) {
@@ -875,7 +1310,7 @@ function initWorkshop() {
   $('sel-ai-provider').value = savedAi.provider; $('inp-ai-key').value = savedAi.apiKey;
   $('inp-ai-base').value = savedAi.baseUrl; $('inp-ai-model').value = savedAi.model;
 
-  renderStyleChips(); buildPoseGridDom(); syncAllPrompts(true); renderStudioState();
+  renderStyleChips(); buildCorePoseGridDom(); buildAdvPoseGridDom(); syncAllPrompts(true); renderStudioState();
   startLiveStageLoop(); ensureDemoThumbLoaded();
 
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
@@ -902,7 +1337,8 @@ function initWorkshop() {
 
   bindPromptRelay({
     copyBtn: 'btn-copy-batch-prompt', copyLbl: 'lbl-copy-batch-prompt', copyDefault: '一键复制本批指令',
-    getToast: () => `第 ${state.activeBatch + 1} 批绘画指令已复制`, messyBtn: 'btn-batch-messy-copy',
+    getToast: () => `「${BATCH_META[state.activeBatch]?.shortTitle || '本批'}」绘画指令已复制`,
+    messyBtn: 'btn-batch-messy-copy',
     toggleBtn: 'btn-toggle-batch-prompt', drawerId: 'batch-prompt-drawer', txtId: 'txt-batch-prompt',
     countId: 'batch-prompt-count', resetBtn: 'btn-reset-batch-prompt',
     onEdit: (v) => { state.batchPromptEdited[state.activeBatch] = true; state.batchPromptDrafts[state.activeBatch] = v; },
@@ -922,7 +1358,29 @@ function initWorkshop() {
   });
   $('btn-ai-generate').onclick = runDirectAiGenerate;
 
-  $('live-stage-pedestal').onclick = triggerStageBounce;
+  const pedestal = $('live-stage-pedestal');
+  pedestal.onclick = triggerStageBounce;
+  pedestal.addEventListener('pointermove', (e) => {
+    const cvRect = $('live-cat-canvas').getBoundingClientRect();
+    if (cvRect.width <= 0 || cvRect.height <= 0) return;
+    state.stagePointer = {
+      active: true,
+      x: Math.max(0, Math.min(260, ((e.clientX - cvRect.left) / cvRect.width) * 260)),
+      y: Math.max(0, Math.min(176, ((e.clientY - cvRect.top) / cvRect.height) * 176)),
+    };
+  });
+  pedestal.addEventListener('pointerleave', () => { state.stagePointer.active = false; });
+
+  $('btn-normalize-poses').onclick = normalizeAllFilledPoses;
+  $('btn-onion-ref').onclick = () => {
+    if (!state.cells[0]?.img) {
+      setStatus('refiner-status', '请先贴入第 1 批「正面端坐」作为叠放参考基准', 'err');
+      return;
+    }
+    state.showOnionRef = !state.showOnionRef;
+    state.pinSelectedOnStage = state.showOnionRef;
+    syncRefinerToolButtons();
+  };
   $('btn-close-refiner').onclick = () => selectPoseCell(-1, false);
   $('btn-cell-replace').onclick = () => $('inp-cell-replace').click();
   $('inp-cell-replace').onchange = (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f && state.selectedCell >= 0) replaceSingleCellWithFile(state.selectedCell, f); };

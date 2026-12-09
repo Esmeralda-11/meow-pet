@@ -566,31 +566,21 @@ func TestWorkshopBatchSliceRefineCommitAndCatPosesHTTP(t *testing.T) {
 
 	ctrl := NewAppController(17998, true)
 	defer ctrl.QuitApplication()
-	ts := httptest.NewServer(ctrl.bridge)
-	defer ts.Close()
-
 	doJSON := func(method, path string, payload any) (int, map[string]any) {
 		var body io.Reader
 		if payload != nil {
 			b, _ := json.Marshal(payload)
 			body = bytes.NewReader(b)
 		}
-		req, err := http.NewRequest(method, ts.URL+path, body)
-		if err != nil {
-			t.Fatalf("new request: %v", err)
-		}
+		req := httptest.NewRequest(method, path, body)
 		if payload != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("%s %s failed: %v", method, path, err)
-		}
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(resp.Body)
+		rr := httptest.NewRecorder()
+		ctrl.bridge.ServeHTTP(rr, req)
 		var out map[string]any
-		_ = json.Unmarshal(raw, &out)
-		return resp.StatusCode, out
+		_ = json.Unmarshal(rr.Body.Bytes(), &out)
+		return rr.Code, out
 	}
 
 	// 1. batch-slice：杂乱生活照返回 422 messy_photo
@@ -644,7 +634,7 @@ func TestWorkshopBatchSliceRefineCommitAndCatPosesHTTP(t *testing.T) {
 
 	// 2. refine-cell：单格缩放 + 翻转 + 偏移
 	cRef, rRef := doJSON(http.MethodPost, "/api/workshop/refine-cell", map[string]any{
-		"imageBase64": batch1Frames["walk_left"],
+		"imageBase64": batch1Frames["read"],
 		"dx":          8,
 		"dy":          -4,
 		"scale":       1.12,
@@ -658,9 +648,9 @@ func TestWorkshopBatchSliceRefineCommitAndCatPosesHTTP(t *testing.T) {
 	if !strings.HasPrefix(refinedPrev, "data:image/png;base64,") {
 		t.Fatalf("expected data:image/png;base64, prefix from refine-cell, got %q", refinedPrev)
 	}
-	batch1Frames["walk_left"] = refinedPrev
+	batch1Frames["read"] = refinedPrev
 
-	// 3. commit-batches：仅提交第 1 批（4 格）直接上桌，验证合成 1536×2288 codex-v2-8x11 全 11 行无空行
+	// 3. commit-batches：仅提交第 1 批（4 格）直接上桌，验证合成 1536×2288 codex-v2-8x11 全 11 行无空行且未提供张望帧时不强开假倾斜
 	cCom4, rCom4 := doJSON(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
 		"name":     "奶酪团",
 		"packId":   "my-cats",
@@ -680,8 +670,8 @@ func TestWorkshopBatchSliceRefineCommitAndCatPosesHTTP(t *testing.T) {
 		t.Fatalf("expected 1536x2288 codex-v2-8x11 sheet, got err=%v bounds=%v", err, sheetDec.Bounds())
 	}
 	atlas4 := NewSpriteAtlas(createdVar, sheetRaw)
-	if !atlas4.HasHoldCell || !atlas4.HasHoldSwayLeft || !atlas4.HasHoldSwayRight || !atlas4.HasGazeRows {
-		t.Fatalf("expected 4-frame commit to synthesize hold & gaze rows cleanly: %+v", atlas4)
+	if !atlas4.HasHoldCell || !atlas4.HasHoldSwayLeft || !atlas4.HasHoldSwayRight || atlas4.HasGazeRows {
+		t.Fatalf("expected 4-frame commit to synthesize hold cells without fake gaze tilt: %+v", atlas4)
 	}
 
 	// 4. commit-batches：补齐全部 12 格原地更新同一只猫，不产生重复角色
@@ -689,7 +679,7 @@ func TestWorkshopBatchSliceRefineCommitAndCatPosesHTTP(t *testing.T) {
 	for _, spec := range AllBatchPoseSpecs {
 		full12Frames[spec.Key] = batch1Frames["idle_open"]
 	}
-	full12Frames["walk_left"] = refinedPrev
+	full12Frames["walk_right_0"] = refinedPrev
 	cCom12, rCom12 := doJSON(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
 		"name":      "奶酪团完全体",
 		"packId":    catPackID,
@@ -717,7 +707,16 @@ func TestWorkshopBatchSliceRefineCommitAndCatPosesHTTP(t *testing.T) {
 			t.Fatalf("cat-poses(%s/%s) failed: %d %+v", tc.pid, tc.vid, cPoses, rPoses)
 		}
 		framesMap, _ := rPoses["frames"].(map[string]any)
-		if len(framesMap) != 12 {
+		if tc.pid == "dahei" {
+			if len(framesMap) < 24 {
+				t.Fatalf("cat-poses(%s/%s) expected >=24 frames (12 core + expansion), got %d", tc.pid, tc.vid, len(framesMap))
+			}
+			for _, expKey := range []string{"yarn_0", "gaze_up", "gaze_ur"} {
+				if val, _ := framesMap[expKey].(string); !strings.HasPrefix(val, "data:image/png;base64,") {
+					t.Fatalf("cat-poses(%s/%s) missing expansion frame %s", tc.pid, tc.vid, expKey)
+				}
+			}
+		} else if len(framesMap) != 12 {
 			t.Fatalf("cat-poses(%s/%s) expected 12 frames, got %d", tc.pid, tc.vid, len(framesMap))
 		}
 		for _, spec := range AllBatchPoseSpecs {
@@ -1654,12 +1653,12 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 		t.Fatal("expected opaque pixels in rendered pose.Frame")
 	}
 	actualFootScreenY := pose.DrawTop + float64(maxOpaqueRow+1)
-	if math.Abs(actualFootScreenY-300.0) > 2.0 {
-		t.Fatalf("expected lowest opaque foot pixel screen Y to touch TopY=300 within <=2pt, got %.2f (DrawTop=%.2f, DrawH=%d, maxOpaqueRow=%d)",
+	if math.Abs(actualFootScreenY-300.0) > 2.5 {
+		t.Fatalf("expected lowest opaque foot pixel screen Y to hug TopY=300 (with 1.8pt perchTuck, <=2.5pt), got %.2f (DrawTop=%.2f, DrawH=%d, maxOpaqueRow=%d)",
 			actualFootScreenY, pose.DrawTop, pose.DrawH, maxOpaqueRow)
 	}
-	if math.Abs(pose.ShadowY-300.0) > 0.01 {
-		t.Fatalf("expected perched ShadowY to hug ActiveTopBar.TopY (300.0), got %.2f", pose.ShadowY)
+	if math.Abs(pose.ShadowY-299.0) > 0.01 || math.Abs(pose.ShadowRY-1.6) > 0.01 {
+		t.Fatalf("expected perched ShadowY=299.0 (floor-1.0) and ShadowRY=1.6, got Y=%.2f RY=%.2f", pose.ShadowY, pose.ShadowRY)
 	}
 	// 验证 HitTest 精确覆盖下移后的猫身与脚底，且猫耳上方远端空白不再误命中
 	if !actor.HitTest(actor.X, pose.DrawTop+8) || !actor.HitTest(actor.X, 300.0) {
@@ -1742,4 +1741,410 @@ func (ps *PackStore) LoadTestDaheiAtlasHelper(t *testing.T) *SpriteAtlas {
 		t.Fatal("expected non-empty dahei template sprite bytes")
 	}
 	return NewSpriteAtlas(v, raw)
+}
+
+func makeSolidPoseFixture(bodyW, bodyH, tailLen int, col color.NRGBA) *image.NRGBA {
+	im := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+	x0 := (StandardCellW - bodyW) / 2
+	y1 := FootBaselineY
+	if y1+tailLen > StandardCellH {
+		y1 = StandardCellH - tailLen
+	}
+	y0 := maxInt(2, y1-bodyH)
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x0+bodyW; x++ {
+			im.SetNRGBA(x, y, col)
+		}
+	}
+	// 细尾巴（宽 3px）低于脚掌垂下，用于验证去尾巴核心掩码不被尾尖拉偏
+	for y := y1; y < minInt(StandardCellH, y1+tailLen); y++ {
+		for x := x0 + bodyW - 6; x < x0+bodyW-3; x++ {
+			if x >= 0 && x < StandardCellW {
+				im.SetNRGBA(x, y, col)
+			}
+		}
+	}
+	return im
+}
+
+func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17992, true)
+	defer ctrl.QuitApplication()
+
+	doRec := func(method, path string, payload any) (int, map[string]any) {
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req := httptest.NewRequest(method, path, body)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rr := httptest.NewRecorder()
+		ctrl.bridge.ServeHTTP(rr, req)
+		var out map[string]any
+		_ = json.Unmarshal(rr.Body.Bytes(), &out)
+		return rr.Code, out
+	}
+
+	// ── 1. 跨动作猫咪大小自动统一算法（NormalizeAcrossPoses + POST /api/workshop/normalize-poses）──
+	// 模拟实测问题：端坐 120×177 vs 高大侧面行走 172×166（走路原始等效体量比端坐大 ~17%，面积大 ~35%）
+	rawPoses := map[string]*image.NRGBA{
+		"idle_open":    makeSolidPoseFixture(84, 136, 0, color.NRGBA{40, 42, 48, 255}),
+		"walk_right_0": makeSolidPoseFixture(172, 166, 0, color.NRGBA{44, 46, 52, 255}),
+		"walk_right_1": makeSolidPoseFixture(170, 164, 0, color.NRGBA{44, 46, 52, 255}),
+		"walk_right_2": makeSolidPoseFixture(172, 166, 0, color.NRGBA{44, 46, 52, 255}),
+		"walk_right_3": makeSolidPoseFixture(168, 165, 0, color.NRGBA{44, 46, 52, 255}),
+		"read":         makeSolidPoseFixture(156, 142, 0, color.NRGBA{48, 50, 56, 255}),
+		"sleep":        makeSolidPoseFixture(152, 134, 0, color.NRGBA{52, 54, 60, 255}),
+		"jump":         makeSolidPoseFixture(140, 150, 0, color.NRGBA{56, 58, 64, 255}),
+	}
+	// 使用真实 120×177 与 172×166 对比组做专项精度断言
+	sit120 := makeSolidPoseFixture(120, 177, 0, color.NRGBA{40, 42, 48, 255})
+	walk172_0 := makeSolidPoseFixture(172, 166, 0, color.NRGBA{44, 46, 52, 255})
+	walk172_1 := makeSolidPoseFixture(170, 165, 0, color.NRGBA{44, 46, 52, 255})
+	walk172_2 := makeSolidPoseFixture(172, 167, 0, color.NRGBA{44, 46, 52, 255})
+	walk172_3 := makeSolidPoseFixture(169, 166, 0, color.NRGBA{44, 46, 52, 255})
+	normBench, benchScales := NormalizeAcrossPoses(map[string]*image.NRGBA{
+		"idle_open":    sit120,
+		"walk_right_0": walk172_0,
+		"walk_right_1": walk172_1,
+		"walk_right_2": walk172_2,
+		"walk_right_3": walk172_3,
+	})
+	s0 := benchScales["walk_right_0"]
+	for i := 1; i < 4; i++ {
+		sk := benchScales[fmt.Sprintf("walk_right_%d", i)]
+		if math.Abs(sk-s0) > 1e-9 {
+			t.Fatalf("expected all 4 walk_right gait frames to share identical scale %.6f, got walk_right_%d=%.6f", s0, i, sk)
+		}
+	}
+	mSitAfter := measurePoseCore(normBench["idle_open"])
+	for i := 0; i < 4; i++ {
+		mWalkAfter := measurePoseCore(normBench[fmt.Sprintf("walk_right_%d", i)])
+		relErr := math.Abs(mWalkAfter.coreSize-mSitAfter.coreSize) / mSitAfter.coreSize
+		if relErr >= 0.10 {
+			t.Fatalf("expected normalized 172x166 walk vs 120x177 sit coreSize error < 10%%, got %.2f%% (sit=%.2f walk=%.2f scale=%.3f)",
+				relErr*100.0, mSitAfter.coreSize, mWalkAfter.coreSize, s0)
+		}
+	}
+	normAll, _ := NormalizeAcrossPoses(rawPoses)
+	mAnchor := measurePoseCore(normAll["idle_open"])
+	mRead := measurePoseCore(normAll["read"])
+	mSleep := measurePoseCore(normAll["sleep"])
+	if mRead.coreH > 0.74*mAnchor.coreH+2.5 {
+		t.Fatalf("expected crouch read coreH <= 0.74*anchorH, got read=%.1f anchor=%.1f", mRead.coreH, mAnchor.coreH)
+	}
+	if mSleep.coreH > 0.62*mAnchor.coreH+2.5 {
+		t.Fatalf("expected curled sleep coreH <= 0.62*anchorH, got sleep=%.1f anchor=%.1f", mSleep.coreH, mAnchor.coreH)
+	}
+
+	codeNorm, respNorm := doRec(http.MethodPost, "/api/workshop/normalize-poses", map[string]any{
+		"poses": []map[string]any{
+			{"key": "idle_open", "imageBase64": encodeTestNRGBADataURL(t, sit120)},
+			{"key": "walk_right_0", "imageBase64": encodeTestNRGBADataURL(t, walk172_0)},
+		},
+	})
+	if codeNorm != 200 || respNorm["ok"] != true {
+		t.Fatalf("POST /api/workshop/normalize-poses failed: %d %+v", codeNorm, respNorm)
+	}
+	normList, _ := respNorm["poses"].([]any)
+	if len(normList) != 2 {
+		t.Fatalf("expected 2 normalized poses in response, got %d", len(normList))
+	}
+	p1Map, _ := normList[1].(map[string]any)
+	if scApp, _ := p1Map["scaleApplied"].(float64); scApp <= 0.64 || scApp >= 1.0 {
+		t.Fatalf("expected oversized walk_right_0 scaleApplied < 1.0, got %.4f", scApp)
+	}
+
+	// ── 2. 贴地接触阴影：去尾巴核心掩码、爪底内收 2.5pt、窗口顶边零下溢与离地收缩淡出 ──
+	tailCat := makeSolidPoseFixture(84, 120, 26, color.NRGBA{35, 37, 42, 255})
+	tailPNG, _ := encodePNGBytes(tailCat)
+	tailAtlas := NewSpriteAtlas(PetVariant{
+		ID: "tail-cat", Layout: "single-image", FrameWidth: StandardCellW, FrameHeight: StandardCellH, Cols: 1, Rows: 1,
+	}, tailPNG)
+	fyCore, flCore, frCore := tailAtlas.FootContactMetrics(0, 0, false)
+	// 身体底行在 y=174 (174/208 = 0.8365)，细尾巴垂到 y=200 (0.9615)；核心掩码必须锚定身体爪底而非尾尖
+	if fyCore > 0.88 {
+		t.Fatalf("expected tail-eroded footYRatio to ignore 26px drooping tail tip (<=0.88), got %.4f (fl=%.3f fr=%.3f)", fyCore, flCore, frCore)
+	}
+
+	shadowActor := NewCatActor("shadow-test", false, tailAtlas, 0, 0, 1440, 900, 1.0, 600, false)
+	floorPose := shadowActor.CurrentPoseMode(10.0, "daily", false)
+	if floorPose.ShadowY >= shadowActor.FloorY || math.Abs(floorPose.ShadowY-(shadowActor.FloorY-2.5)) > 0.01 {
+		t.Fatalf("expected desktop ShadowY == floor - 2.5 (%.2f), got %.2f", shadowActor.FloorY-2.5, floorPose.ShadowY)
+	}
+	floorAlpha := floorPose.ShadowAlpha
+	floorRX := floorPose.ShadowRX
+
+	perchBar := ActiveWindowTopBar{Valid: true, Left: 200, Right: 1000, TopY: 340.0}
+	shadowActor.SetActiveWindowTopBar(perchBar, true)
+	shadowActor.OnWindowPerch = true
+	shadowActor.Y = 340.0
+	shadowActor.State = StatePerched
+	perchPose := shadowActor.CurrentPoseMode(10.0, "daily", false)
+	if math.Abs(perchPose.ShadowY-339.0) > 0.01 || math.Abs(perchPose.ShadowRY-1.6) > 0.01 {
+		t.Fatalf("expected perched ShadowY=339.0 (floor-1.0) & ShadowRY=1.6, got Y=%.2f RY=%.2f", perchPose.ShadowY, perchPose.ShadowRY)
+	}
+	if perchPose.ShadowY+perchPose.ShadowRY > perchBar.TopY+0.65 {
+		t.Fatalf("expected window perch shadow not to overflow downward into title bar, bottom=%.2f topY=%.2f",
+			perchPose.ShadowY+perchPose.ShadowRY, perchBar.TopY)
+	}
+
+	// 起跳升空与高处拎起阴影收缩淡出
+	shadowActor.OnWindowPerch = false
+	shadowActor.State = StateAirborne
+	shadowActor.Y = shadowActor.FloorY - 90.0
+	airPose := shadowActor.CurrentPoseMode(10.5, "daily", false)
+	if airPose.ShadowRX >= floorRX || airPose.ShadowAlpha >= floorAlpha {
+		t.Fatalf("expected airborne shadow to shrink & fade (RX %.2f < %.2f, Alpha %.2f < %.2f)",
+			airPose.ShadowRX, floorRX, airPose.ShadowAlpha, floorAlpha)
+	}
+	shadowActor.State = StateHeld
+	shadowActor.HoldX, shadowActor.HoldY = 600, shadowActor.FloorY-340.0
+	heldHighPose := shadowActor.CurrentPoseMode(11.0, "daily", false)
+	if heldHighPose.ShadowAlpha > 0.02 {
+		t.Fatalf("expected high StateHeld shadow alpha to fade smoothly to ~0, got %.4f", heldHighPose.ShadowAlpha)
+	}
+
+	// ── 3. 窗口顶边停稳 1.5s 纯 IDLE 自动趴卧 Row 8 (read) + 桌面底部三段渐进放松 + 奔跑前倾 ──
+	daheiAtlas := ctrl.Store().LoadTestDaheiAtlasHelper(t)
+	if !daheiAtlas.HasGazeRows {
+		t.Fatal("expected built-in dahei template to auto-detect HasGazeRows == true")
+	}
+	liveCat := NewCatActor("state-machine-cat", false, daheiAtlas, 0, 0, 1440, 900, 1.0, 560, false)
+	liveCat.SetActiveWindowTopBar(perchBar, true)
+	liveCat.OnWindowPerch = true
+	liveCat.Y = perchBar.TopY
+	liveCat.State = StatePerched
+	liveCat.StateElapsed = 0.4
+	if pEarly := liveCat.CurrentPoseMode(20.0, "daily", false); pEarly.Row != 0 {
+		t.Fatalf("expected perched cat at 0.4s (<1.2s) to stay upright Row 0, got Row %d", pEarly.Row)
+	}
+	for i := 0; i < 24; i++ {
+		liveCat.Step(0.05, 20.05+float64(i)*0.05, "free", "daily")
+	}
+	// 此时 StateElapsed >= 1.5s，纯 IDLE 模式必须自动进入 Row 8 (read 趴卧陪伴)
+	if pPerched15 := liveCat.CurrentPoseMode(21.5, "daily", false); pPerched15.Row != 8 {
+		t.Fatalf("expected perched cat settled >=1.5s in IDLE mode to select Row 8 (read), got Row %d", pPerched15.Row)
+	}
+	// 鼠标移近猫附近时短暂抬头张望，移开 >3s 后自动重新趴回 Row 8
+	liveCat.UpdateCursor(liveCat.X+70, liveCat.Y-60, 22.0)
+	if pAlert := liveCat.CurrentPoseMode(22.1, "daily", false); pAlert.Row == 8 {
+		t.Fatalf("expected perched cat to lift head when cursor approaches nearby, still got Row 8")
+	}
+	if pReturn := liveCat.CurrentPoseMode(25.5, "daily", false); pReturn.Row != 8 {
+		t.Fatalf("expected perched cat to crouch back to Row 8 3s after cursor leaves, got Row %d", pReturn.Row)
+	}
+
+	// 桌面底部三段渐进放松：0..90s 端坐 -> 90..240s Row 8 (read) -> >240s Row 6 (sleep)
+	floorCat := NewCatActor("floor-relax-cat", false, daheiAtlas, 0, 0, 1440, 900, 1.0, 700, false)
+	floorCat.RelaxElapsed = 30.0
+	if pStage1 := floorCat.CurrentPoseMode(40.0, "daily", false); pStage1.Row != 0 {
+		t.Fatalf("expected desktop 30s IDLE to sit upright Row 0, got Row %d", pStage1.Row)
+	}
+	floorCat.RelaxElapsed = 120.0
+	if pStage2 := floorCat.CurrentPoseMode(130.0, "daily", false); pStage2.Row != 8 {
+		t.Fatalf("expected desktop 120s (90..240s) IDLE to enter Row 8 (read crouch), got Row %d", pStage2.Row)
+	}
+	floorCat.RelaxElapsed = 240.0
+	floorCat.Step(0.05, 255.0, "off", "daily")
+	if floorCat.State != StateNapping {
+		t.Fatalf("expected desktop >240s IDLE to enter StateNapping, got %v", floorCat.State)
+	}
+	if pStage3 := floorCat.CurrentPoseMode(255.1, "daily", false); pStage3.Row != 6 {
+		t.Fatalf("expected desktop >240s napping cat to render Row 6 (sleep), got Row %d", pStage3.Row)
+	}
+	floorCat.UpdateCursor(floorCat.X+50, floorCat.Y-40, 260.0)
+	if floorCat.State == StateNapping {
+		t.Fatal("expected napping cat to wake gently when user cursor approaches")
+	}
+
+	// 奔跑态 StateSprinting：12.5 fps + 3.5° 前倾
+	floorCat.State = StateSprinting
+	floorCat.Facing = 1
+	floorCat.ElapsedT = 0.08 // floor(0.08 * 12.5) = 1
+	pSprint := floorCat.CurrentPoseMode(262.0, "daily", false)
+	if pSprint.Row != 1 || pSprint.Col != 1 || math.Abs(pSprint.TiltDeg-3.5) > 0.01 {
+		t.Fatalf("expected StateSprinting at t=0.08 facing right to hit Row 1 Col 1 with TiltDeg=3.5, got r=%d c=%d tilt=%.2f",
+			pSprint.Row, pSprint.Col, pSprint.TiltDeg)
+	}
+
+	// ── 4. 4 帧步态、4 帧毛线、4/8 向张望写入 codex-v2-8x11 与 ReadCatPoses 完整往返 + 旧猫兼容 ──
+	makeMarkerPose := func(r, g, b uint8) string {
+		im := makeSolidPoseFixture(96, 128, 0, color.NRGBA{r, g, b, 255})
+		return encodeTestNRGBADataURL(t, im)
+	}
+	progFrames := map[string]string{
+		"idle_open":    makeMarkerPose(30, 40, 50),
+		"idle_blink":   makeMarkerPose(32, 42, 52),
+		"read":         makeMarkerPose(34, 44, 54),
+		"sleep":        makeMarkerPose(36, 46, 56),
+		"wave":         makeMarkerPose(38, 48, 58),
+		"jump":         makeMarkerPose(40, 50, 60),
+		"hold":         makeMarkerPose(42, 52, 62),
+		"tilt":         makeMarkerPose(44, 54, 64),
+		"walk_right_0": makeMarkerPose(210, 20, 10),
+		"walk_right_1": makeMarkerPose(20, 210, 10),
+		"walk_right_2": makeMarkerPose(20, 30, 210),
+		"walk_right_3": makeMarkerPose(210, 190, 10),
+		"yarn_0":       makeMarkerPose(180, 40, 140),
+		"yarn_1":       makeMarkerPose(140, 40, 180),
+		"yarn_2":       makeMarkerPose(40, 180, 140),
+		"yarn_3":       makeMarkerPose(190, 110, 40),
+		"gaze_up":      makeMarkerPose(240, 100, 100),
+		"gaze_right":   makeMarkerPose(100, 240, 100),
+		"gaze_down":    makeMarkerPose(100, 100, 240),
+		"gaze_left":    makeMarkerPose(240, 240, 100),
+	}
+	cP4, rP4 := doRec(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
+		"name":              "渐进四向橘",
+		"packId":            "prog-pack",
+		"variantId":         "prog-cat",
+		"skipAutoNormalize": true,
+		"frames":            progFrames,
+	})
+	if cP4 != 200 || rP4["ok"] != true {
+		t.Fatalf("progressive 4-dir commit failed: %d %+v", cP4, rP4)
+	}
+	_, var4, raw4 := ctrl.Store().ResolveVariant("prog-pack", "prog-cat")
+	if var4.WalkFrames != 4 || var4.YarnFrames != 4 || var4.GazeDirs != 4 || var4.Asymmetric {
+		t.Fatalf("expected WalkFrames=4 YarnFrames=4 GazeDirs=4 Asymmetric=false, got %+v", var4)
+	}
+	atlasProg4 := NewSpriteAtlas(var4, raw4)
+	if !atlasProg4.HasGazeRows || !atlasProg4.HasYarnRow || atlasProg4.Asymmetric {
+		t.Fatalf("expected atlasProg4 HasGazeRows=true HasYarnRow=true Asymmetric=false, got %+v", atlasProg4)
+	}
+	// 校验毛线非均匀节奏：220ms -> 130ms -> 180ms -> 260ms
+	if yarnPlayFrameMs[0]+yarnPlayFrameMs[1] != 220 ||
+		yarnPlayFrameMs[2]+yarnPlayFrameMs[3] != 130 ||
+		yarnPlayFrameMs[4]+yarnPlayFrameMs[5] != 180 ||
+		yarnPlayFrameMs[6]+yarnPlayFrameMs[7] != 260 {
+		t.Fatalf("unexpected yarnPlayFrameMs rhythm: %v", yarnPlayFrameMs)
+	}
+
+	// 升级追加斜向 4 格（8 向张望）+ 不对称左走 4 格，验证无损增量合并与 ReadCatPoses 全量 28 格往返
+	cP8, rP8 := doRec(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
+		"packId":            "prog-pack",
+		"variantId":         "prog-cat",
+		"skipAutoNormalize": true,
+		"frames": map[string]string{
+			"gaze_ur":     makeMarkerPose(250, 150, 80),
+			"gaze_dr":     makeMarkerPose(80, 250, 150),
+			"gaze_dl":     makeMarkerPose(150, 80, 250),
+			"gaze_ul":     makeMarkerPose(220, 160, 220),
+			"walk_left_0": makeMarkerPose(90, 190, 230),
+			"walk_left_1": makeMarkerPose(95, 185, 225),
+			"walk_left_2": makeMarkerPose(100, 180, 220),
+			"walk_left_3": makeMarkerPose(105, 175, 215),
+		},
+	})
+	if cP8 != 200 || rP8["ok"] != true {
+		t.Fatalf("progressive 8-dir + asymmetric upgrade failed: %d %+v", cP8, rP8)
+	}
+	_, var8, raw8 := ctrl.Store().ResolveVariant("prog-pack", "prog-cat")
+	if var8.WalkFrames != 4 || var8.YarnFrames != 4 || var8.GazeDirs != 8 || !var8.Asymmetric {
+		t.Fatalf("expected upgraded WalkFrames=4 YarnFrames=4 GazeDirs=8 Asymmetric=true, got %+v", var8)
+	}
+	sheet8Img, _, err := image.Decode(bytes.NewReader(raw8))
+	if err != nil {
+		t.Fatalf("decode upgraded sheet8: %v", err)
+	}
+	sheet8 := toNRGBA(sheet8Img)
+	// 验证 Row 1 步态 4 帧循环 [0,1,2,3,0,1,2,3] 与 Row 7 毛线 [0,0,1,1,2,2,3,3]
+	centerColor := func(row, col int) color.NRGBA {
+		return sheet8.NRGBAAt(col*StandardCellW+StandardCellW/2, row*StandardCellH+130)
+	}
+	if centerColor(1, 0).R < 190 || centerColor(1, 1).G < 190 || centerColor(1, 2).B < 190 || centerColor(1, 4).R < 190 {
+		t.Fatalf("expected Row 1 4-frame cycle [0,1,2,3,0,1,2,3], got c0=%v c1=%v c2=%v c4=%v",
+			centerColor(1, 0), centerColor(1, 1), centerColor(1, 2), centerColor(1, 4))
+	}
+	if centerColor(7, 0) != centerColor(7, 1) || centerColor(7, 2) != centerColor(7, 3) || centerColor(7, 0) == centerColor(7, 2) {
+		t.Fatalf("expected Row 7 yarn [0,0,1,1,2,2,3,3] pairing, got c0=%v c1=%v c2=%v", centerColor(7, 0), centerColor(7, 1), centerColor(7, 2))
+	}
+
+	cRead8, rRead8 := doRec(http.MethodGet, "/api/workshop/cat-poses?packId=prog-pack&variantId=prog-cat", nil)
+	if cRead8 != 200 || rRead8["ok"] != true {
+		t.Fatalf("ReadCatPoses prog-cat failed: %d %+v", cRead8, rRead8)
+	}
+	frames28, _ := rRead8["frames"].(map[string]any)
+	if len(frames28) != 28 {
+		t.Fatalf("expected ReadCatPoses to round-trip all 28 core + optional poses, got %d", len(frames28))
+	}
+
+	// 模拟已存在的旧版「测试」猫（cat-117556，磁盘存旧键 walk_right/walk_left/yarn/gaze 且无 WalkFrames 元数据）100% 向后兼容
+	legacyPackDir := filepath.Join(ctrl.Store().PacksDir, "my-cats")
+	legacyPosesDir := filepath.Join(legacyPackDir, "poses", "cat-117556")
+	_ = os.MkdirAll(filepath.Join(legacyPackDir, "cat-117556"), 0o755)
+	_ = os.MkdirAll(legacyPosesDir, 0o755)
+	legacyCellBytes, _ := encodePNGBytes(makeSolidPoseFixture(92, 128, 0, color.NRGBA{80, 90, 105, 255}))
+	for _, lk := range []string{"idle_open", "idle_blink", "walk_right", "walk_left", "wave", "jump", "hold", "tilt", "sleep", "yarn", "read", "gaze"} {
+		_ = os.WriteFile(filepath.Join(legacyPosesDir, lk+".png"), legacyCellBytes, 0o644)
+	}
+	_ = os.WriteFile(filepath.Join(legacyPackDir, "cat-117556", "spritesheet.png"), raw4, 0o644)
+	_ = os.WriteFile(filepath.Join(legacyPackDir, "pack.json"), []byte(`{"id":"my-cats","name":"我的猫咪","type":"sprite","defaultVariant":"cat-117556","variants":[{"id":"cat-117556","name":"测试","color":"#505a69","asset":"cat-117556/spritesheet.png","layout":"codex-v2-8x11","frameWidth":192,"frameHeight":208,"cols":8,"rows":11}]}`), 0o644)
+	ctrl.ReloadPacksFromDisk()
+	legacyResp, err := ctrl.Store().ReadCatPoses("my-cats", "cat-117556")
+	if err != nil || !legacyResp.OK || legacyResp.Name != "测试" || len(legacyResp.Poses) != 12 || legacyResp.Frames["walk_right_0"] == "" {
+		t.Fatalf("expected legacy cat-117556 backward compatibility in ReadCatPoses, err=%v resp=%+v", err, legacyResp)
+	}
+
+	// ── 5. 诚实会话遥测（3A）：自动会话计时、工具计数、Codex JSONL 4KB 尾部极速解析与测试子代理预览遥测 ──
+	ctrl.ReceiveEvent(PetEvent{Source: "codex", Event: "PreInvocation", Status: "WORKING"})
+	ctrl.ReceiveEvent(PetEvent{Source: "codex", Event: "PreToolUse", Status: "CODING", ToolName: "edit_file"})
+	ctrl.ReceiveEvent(PetEvent{Source: "codex", Event: "PreToolUse", Status: "READING", ToolName: "grep_search"})
+	snapWork := ctrl.StateSnapshot()
+	if snapWork.Telemetry.ToolCalls != 2 || snapWork.Telemetry.SessionDurationSec < 1 {
+		t.Fatalf("expected honest session telemetry ToolCalls=2 & SessionDurationSec>=1, got %+v", snapWork.Telemetry)
+	}
+	if got := FormatCapsuleTelemetry(TelemetryInfo{SessionDurationSec: 72, ToolCalls: 7}, true); got != "1m12s · 7 工具" {
+		t.Fatalf("expected '1m12s · 7 工具', got %q", got)
+	}
+	if got := FormatCapsuleTelemetry(TelemetryInfo{SessionDurationSec: 18, ToolCalls: 3}, true); got != "18s · 3 工具" {
+		t.Fatalf("expected '18s · 3 工具', got %q", got)
+	}
+	if got := FormatCapsuleTelemetry(TelemetryInfo{ContextUsed: 54000, ContextLimit: 128000, OverallTokPerSec: 64.5}, true); got != "上下文 42% · 65 t/s" {
+		t.Fatalf("expected '上下文 42%% · 65 t/s', got %q", got)
+	}
+
+	// 验证 Codex JSONL 日志末尾 4KB 解析耗时 < 30ms
+	transcriptPath := filepath.Join(tmp, "codex-rollout.jsonl")
+	padding := strings.Repeat(`{"type":"event","msg":"padding_line_for_tail_seek_verification"}`+"\n", 320)
+	tailLine := `{"type":"turn.completed","usage":{"input_tokens":42000,"output_tokens":1800,"context_limit":100000,"tok_per_sec":71.8}}` + "\n"
+	_ = os.WriteFile(transcriptPath, []byte(padding+tailLine), 0o644)
+	t0 := time.Now()
+	hookPatch := extractHookTelemetryPatch(map[string]any{"transcript_path": transcriptPath}, "codex", t0.Add(25*time.Millisecond))
+	elapsedHook := time.Since(t0)
+	if hookPatch == nil || hookPatch["contextUsed"] != 43800 || hookPatch["contextLimit"] != 100000 {
+		t.Fatalf("expected 4KB tail JSONL usage parsed accurately, got %+v", hookPatch)
+	}
+	if elapsedHook >= 30*time.Millisecond {
+		t.Fatalf("expected JSONL 4KB tail parse < 30ms, took %v", elapsedHook)
+	}
+
+	// 验证 POST /api/subagents/test 注入完整预览遥测，POST /api/subagents/clear 一并清除
+	cSubTest, _ := doRec(http.MethodPost, "/api/subagents/test", nil)
+	if cSubTest != 200 {
+		t.Fatalf("POST /api/subagents/test failed: %d", cSubTest)
+	}
+	snapTest := ctrl.StateSnapshot()
+	if len(snapTest.Subagents) != 3 || snapTest.Telemetry.ContextUsed != 54000 || snapTest.Telemetry.ContextLimit != 128000 || snapTest.Telemetry.ToolCalls != 6 {
+		t.Fatalf("expected preview telemetry injected on /api/subagents/test, got subs=%d tel=%+v", len(snapTest.Subagents), snapTest.Telemetry)
+	}
+	if pillTele := FormatCapsuleTelemetry(snapTest.Telemetry, true); pillTele != "上下文 42% · 65 t/s" {
+		t.Fatalf("expected test preview capsule telemetry '上下文 42%% · 65 t/s', got %q", pillTele)
+	}
+	cSubClear, _ := doRec(http.MethodPost, "/api/subagents/clear", nil)
+	if cSubClear != 200 {
+		t.Fatalf("POST /api/subagents/clear failed: %d", cSubClear)
+	}
+	snapCleared := ctrl.StateSnapshot()
+	if len(snapCleared.Subagents) != 0 || snapCleared.Telemetry.ContextUsed != 0 || snapCleared.Telemetry.ToolCalls != 0 {
+		t.Fatalf("expected /api/subagents/clear to clear both subagents & test telemetry, got subs=%d tel=%+v",
+			len(snapCleared.Subagents), snapCleared.Telemetry)
+	}
 }

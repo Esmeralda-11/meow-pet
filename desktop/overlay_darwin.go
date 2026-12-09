@@ -814,34 +814,17 @@ func (o *OverlayHost) renderFrame() {
 	if st.ShowStatusPill {
 		badge = firstNonEmpty(rs.Badge, defaultBadgeForStatus(rs.Status))
 	}
-	hasCtx := rs.Telemetry.ContextLimit > 0 && (rs.Telemetry.ContextUsed > 0 || rs.Telemetry.Compacted)
-	hasTok := rs.Telemetry.OverallTokPerSec > 0 || rs.Telemetry.StreamTokPerSec > 0
-	if st.ShowTelemetryBar && (hasCtx || hasTok) {
-		var parts []string
-		if hasCtx {
-			parts = append(parts, fmt.Sprintf("CTX %.0f%%", clampFloat(rs.Telemetry.ContextPercent, 0, 100)))
-		}
-		if hasTok {
-			spd := rs.Telemetry.OverallTokPerSec
-			if spd <= 0 {
-				spd = rs.Telemetry.StreamTokPerSec
-			}
-			if spd > 0 {
-				parts = append(parts, fmt.Sprintf("%.1f tok/s", spd))
-			}
-		}
-		tele = strings.Join(parts, " · ")
-	}
+	tele = FormatCapsuleTelemetry(rs.Telemetry, st.ShowTelemetryBar)
 
 	// 计算紧凑内容包围盒（用于 NSPanel 窗口滞回稳定）
-	cMinX := math.Min(mp.DrawLeft-16, mp.ShadowX-mp.ShadowRX-8)
-	cMaxX := math.Max(mp.DrawLeft+float64(mp.DrawW)+16, mp.ShadowX+mp.ShadowRX+8)
-	cMinY := math.Min(mp.DrawTop-14, mp.ShadowY-mp.ShadowRY-8)
-	cMaxY := math.Max(mp.DrawTop+float64(mp.DrawH)+14, mp.ShadowY+mp.ShadowRY+10)
+	cMinX := math.Min(mp.DrawLeft-18, mp.ShadowX-mp.ShadowRX-10)
+	cMaxX := math.Max(mp.DrawLeft+float64(mp.DrawW)+18, mp.ShadowX+mp.ShadowRX+10)
+	cMinY := math.Min(mp.DrawTop-16, mp.ShadowY-mp.ShadowRY-10)
+	cMaxY := math.Max(mp.DrawTop+float64(mp.DrawH)+16, mp.ShadowY+mp.ShadowRY+12)
 	if speech != "" || badge != "" || tele != "" {
-		cMinX = math.Min(cMinX, mp.HeadX-136)
-		cMaxX = math.Max(cMaxX, mp.HeadX+136)
-		cMinY = math.Min(cMinY, mp.HeadTopY-92)
+		cMinX = math.Min(cMinX, mp.HeadX-156)
+		cMaxX = math.Max(cMaxX, mp.HeadX+156)
+		cMinY = math.Min(cMinY, mp.HeadTopY-116)
 	}
 	for _, p := range o.mainBody.Particles {
 		cMinX, cMaxX = math.Min(cMinX, p.X-p.Size-4), math.Max(cMaxX, p.X+p.Size+4)

@@ -26,6 +26,7 @@ var (
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 	shell32  = windows.NewLazySystemDLL("shell32.dll")
 	shcore   = windows.NewLazySystemDLL("shcore.dll")
+	advapi32 = windows.NewLazySystemDLL("advapi32.dll")
 
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
@@ -88,6 +89,7 @@ var (
 	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
 	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
 	procShellExecuteW    = shell32.NewProc("ShellExecuteW")
+	procRegGetValueW     = advapi32.NewProc("RegGetValueW")
 )
 
 const (
@@ -131,11 +133,16 @@ const (
 	biRGB                   = 0
 
 	dtLeft        = 0x00000000
+	dtCenter      = 0x00000001
 	dtVCenter     = 0x00000004
+	dtWordBreak   = 0x00000010
 	dtSingleLine  = 0x00000020
 	dtCalcRect    = 0x00000400
 	dtNoPrefix    = 0x00000800
 	dtEndEllipsis = 0x00008000
+
+	hkeyCurrentUser = uintptr(0x80000001)
+	rrfRtRegDword   = uintptr(0x00000010)
 
 	modAlt      = 0x0001
 	modShift    = 0x0004
@@ -296,9 +303,11 @@ type OverlayHost struct {
 	isHidden      bool
 	isLocked      bool
 	stopped       bool
-	speechText    string
-	speechClearAt float64
-	lastStateHash string
+	speechText     string
+	speechClearAt  float64
+	lastStateHash  string
+	themeCheckedAt float64
+	isDarkTheme    bool
 
 	topBarMu     sync.RWMutex
 	cachedTopBar ActiveWindowTopBar
@@ -372,13 +381,76 @@ func (o *OverlayHost) rebuildDpiFonts() {
 	if o.textBuf != nil {
 		o.textBuf.destroy()
 	}
-	tbW := maxInt(440, int(math.Round(440.0*o.dpiScale)))
-	tbH := maxInt(36, int(math.Round(38.0*o.dpiScale)))
+	tbW := maxInt(460, int(math.Round(460.0*o.dpiScale)))
+	tbH := maxInt(84, int(math.Round(88.0*o.dpiScale)))
 	o.textBuf = newDIBSurface(tbW, tbH)
-	o.fontMain = createUIFont(maxInt(12, int(math.Round(13.0*o.dpiScale))), 600)
-	o.fontSm = createUIFont(maxInt(10, int(math.Round(11.0*o.dpiScale))), 600)
+	o.fontMain = createUIFont(maxInt(12, int(math.Round(12.5*o.dpiScale))), 500)
+	o.fontSm = createUIFont(maxInt(11, int(math.Round(11.5*o.dpiScale))), 600)
 	procSetBkMode.Call(o.textBuf.dc, 1)
 	procSetTextColor.Call(o.textBuf.dc, 0x00FFFFFF)
+}
+
+type winGlassPalette struct {
+	isDark                         bool
+	fillR, fillG, fillB, fillA     uint8
+	borderR, borderG, borderB      uint8
+	borderA                        uint8
+	divR, divG, divB, divA         uint8
+	textR, textG, textB            uint8
+	subR, subG, subB, subA         uint8
+	trackR, trackG, trackB, trackA uint8
+	shadowOffY, shadowSpread       int
+	shadowAlpha                    uint8
+}
+
+func (o *OverlayHost) currentGlassPalette(nowSec float64) winGlassPalette {
+	if o.themeCheckedAt == 0 || nowSec-o.themeCheckedAt >= 2.0 {
+		o.themeCheckedAt = nowSec
+		if procRegGetValueW.Find() == nil {
+			subKey, _ := syscall.UTF16PtrFromString(`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`)
+			valName, _ := syscall.UTF16PtrFromString("AppsUseLightTheme")
+			var lightVal uint32 = 1
+			var cbData uint32 = 4
+			ret, _, _ := procRegGetValueW.Call(
+				hkeyCurrentUser,
+				uintptr(unsafe.Pointer(subKey)),
+				uintptr(unsafe.Pointer(valName)),
+				rrfRtRegDword,
+				0,
+				uintptr(unsafe.Pointer(&lightVal)),
+				uintptr(unsafe.Pointer(&cbData)),
+			)
+			if ret == 0 {
+				o.isDarkTheme = (lightVal == 0)
+			}
+		}
+	}
+	if o.isDarkTheme {
+		return winGlassPalette{
+			isDark:       true,
+			fillR:        28, fillG: 29, fillB: 27, fillA: 224,
+			borderR:      255, borderG: 255, borderB: 255, borderA: 36,
+			divR:         255, divG: 255, divB: 255, divA: 41,
+			textR:        245, textG: 246, textB: 243,
+			subR:         245, subG: 246, subB: 243, subA: 173,
+			trackR:       255, trackG: 255, trackB: 255, trackA: 41,
+			shadowOffY:   maxInt(2, int(math.Round(3.0*o.dpiScale))),
+			shadowSpread: maxInt(4, int(math.Round(5.0*o.dpiScale))),
+			shadowAlpha:  68,
+		}
+	}
+	return winGlassPalette{
+		isDark:       false,
+		fillR:        252, fillG: 251, fillB: 248, fillA: 230,
+		borderR:      28, borderG: 28, borderB: 30, borderA: 31,
+		divR:         28, divG: 28, divB: 30, divA: 36,
+		textR:        28, textG: 28, textB: 30,
+		subR:         28, subG: 28, subB: 30, subA: 158,
+		trackR:       28, trackG: 28, trackB: 30, trackA: 26,
+		shadowOffY:   maxInt(2, int(math.Round(2.0*o.dpiScale))),
+		shadowSpread: maxInt(3, int(math.Round(4.0*o.dpiScale))),
+		shadowAlpha:  26,
+	}
 }
 
 func (o *OverlayHost) pollActiveWindowLoop() {
@@ -1029,11 +1101,13 @@ func (o *OverlayHost) renderFrame(force bool) {
 		winY = maxInt(int(vt), int(vb)-needH)
 	}
 
-	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%s|%s|%d|%d",
+	pal := o.currentGlassPalette(nowSec)
+	teleText := FormatCapsuleTelemetry(snap.Telemetry, st.ShowTelemetryBar)
+	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%s|%s|%s|%s|%v|%d|%d",
 		winX, winY, needW, needH,
 		mainPose.Row, mainPose.Col, mainPose.Mirrored, mainPose.TiltDeg,
 		mainPose.DrawW, mainPose.DrawH, int(math.Round(mainPose.DrawLeft)), int(math.Round(mainPose.DrawTop)),
-		snap.Status, o.speechText, len(o.mainBody.Particles), len(o.subActors),
+		snap.Status, snap.Badge, teleText, o.speechText, pal.isDark, len(o.mainBody.Particles), len(o.subActors),
 	)
 	if !force && len(o.subActors) == 0 && len(o.mainBody.Particles) == 0 && stateHash == o.lastStateHash {
 		return
@@ -1053,13 +1127,13 @@ func (o *OverlayHost) renderFrame(force bool) {
 		o.drawShadow(winX, winY, sp)
 		o.blitNRGBA(sp.Frame, int(math.Round(sp.DrawLeft))-winX, int(math.Round(sp.DrawTop))-winY)
 		o.drawParticles(winX, winY, sa.body.Particles)
-		o.drawSubagentHUD(winX, winY, sa, sp, st)
+		o.drawSubagentHUD(winX, winY, sa, sp, st, pal)
 	}
 
 	o.drawShadow(winX, winY, mainPose)
 	o.blitNRGBA(mainPose.Frame, int(math.Round(mainPose.DrawLeft))-winX, int(math.Round(mainPose.DrawTop))-winY)
 	o.drawParticles(winX, winY, o.mainBody.Particles)
-	o.drawMainHUD(winX, winY, mainPose, snap)
+	o.drawMainHUD(winX, winY, mainPose, snap, teleText, pal)
 
 	screenDC, _, _ := procGetDC.Call(0)
 	ptDst := winPoint{X: int32(winX), Y: int32(winY)}
@@ -1073,74 +1147,157 @@ func (o *OverlayHost) renderFrame(force bool) {
 	procReleaseDC.Call(0, screenDC)
 }
 
-func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnapshot) {
-	st := snap.Settings
-	cx := int(math.Round(pose.HeadX)) - winX
-	curBottom := int(math.Round(pose.HeadTopY)) - winY - 6
+func (o *OverlayHost) scPx(pt float64) int {
+	return maxInt(1, int(math.Round(pt*o.dpiScale)))
+}
 
-	hasCtx := snap.Telemetry.ContextLimit > 0 && (snap.Telemetry.ContextUsed > 0 || snap.Telemetry.Compacted)
-	hasTok := snap.Telemetry.OverallTokPerSec > 0 || snap.Telemetry.StreamTokPerSec > 0 || snap.Telemetry.OutputTokens > 0
-	if st.ShowTelemetryBar && (hasCtx || hasTok) {
-		var parts []string
-		if hasCtx {
-			parts = append(parts, fmt.Sprintf("CTX %.0f%%", clampFloat(snap.Telemetry.ContextPercent, 0, 100)))
-		}
-		if hasTok {
-			spd := snap.Telemetry.OverallTokPerSec
-			if spd <= 0 {
-				spd = snap.Telemetry.StreamTokPerSec
-			}
-			if spd > 0 {
-				parts = append(parts, fmt.Sprintf("%.1f tok/s", spd))
-			}
-		}
-		if len(parts) > 0 {
-			text := strings.Join(parts, " · ")
-			pw, ph := clampInt(o.measureText(o.fontSm, text)+18, 56, 220), 20
-			px, py := clampInt(cx-pw/2, 6, o.canvas.w-pw-6), curBottom-20
-			if py >= 4 {
-				o.fillRoundedRect(px, py, pw, ph, 10, 20, 23, 30, 214)
-				o.drawTextCentered(o.fontSm, text, px+9, py, pw-18, ph, 235, 240, 248)
-				curBottom = py - 4
+func (o *OverlayHost) drawGlassCapsule(x, y, w, h, radius int, pal winGlassPalette, tailH, tailCX int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	rad := float64(minInt(radius, minInt(w/2, h/2)))
+	// 柔和外投影
+	sp := pal.shadowSpread
+	if sp > 0 && pal.shadowAlpha > 0 {
+		sx0, sy0 := maxInt(0, x-sp), maxInt(0, y+pal.shadowOffY-sp)
+		sx1, sy1 := minInt(o.canvas.w, x+w+sp), minInt(o.canvas.h, y+pal.shadowOffY+h+tailH+sp)
+		for py := sy0; py < sy1; py++ {
+			ly := float64(py-(y+pal.shadowOffY)) + 0.5
+			for px := sx0; px < sx1; px++ {
+				lx := float64(px-x) + 0.5
+				dx := math.Max(0, math.Max(rad-lx, lx-(float64(w)-rad)))
+				dy := math.Max(0, math.Max(rad-ly, ly-(float64(h)-rad)))
+				dist := math.Hypot(dx, dy) - rad
+				if dist > 0 && dist < float64(sp) {
+					t := 1.0 - dist/float64(sp)
+					o.blendPixel(px, py, 10, 12, 16, uint8(math.Round(t*t*float64(pal.shadowAlpha))))
+				}
 			}
 		}
 	}
 
+	// 暖磨砂轻玻璃底色 + 1px 抗锯齿细描边（含底部可选 5pt 小指向尾尖）
+	halfBase := float64(maxInt(4, o.scPx(5.0)))
+	x0, y0 := maxInt(0, x), maxInt(0, y)
+	x1, y1 := minInt(o.canvas.w, x+w), minInt(o.canvas.h, y+h+tailH)
+	for py := y0; py < y1; py++ {
+		ly := float64(py-y) + 0.5
+		for px := x0; px < x1; px++ {
+			lx := float64(px-x) + 0.5
+			dx := math.Max(0, math.Max(rad-lx, lx-(float64(w)-rad)))
+			dy := math.Max(0, math.Max(rad-ly, ly-(float64(h)-rad)))
+			sdf := math.Hypot(dx, dy) - rad
+			if tailH > 0 && ly >= float64(h)-1.0 {
+				tProg := clampFloat((ly-float64(h))/float64(maxInt(1, tailH)), 0, 1)
+				halfW := halfBase * (1.0 - tProg)
+				tailSDF := math.Max(math.Abs(float64(px)-float64(tailCX))-halfW, ly-float64(h+tailH))
+				sdf = math.Min(sdf, tailSDF)
+			}
+			if fillCov := clampFloat(0.5-sdf, 0, 1); fillCov > 0 {
+				o.blendPixel(px, py, pal.fillR, pal.fillG, pal.fillB, uint8(math.Round(fillCov*float64(pal.fillA))))
+				bCov := clampFloat(1.0-math.Abs(sdf+0.5), 0, 1)
+				if bCov > 0 {
+					o.blendPixel(px, py, pal.borderR, pal.borderG, pal.borderB, uint8(math.Round(bCov*float64(pal.borderA))))
+				}
+			}
+		}
+	}
+}
+
+func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnapshot, teleText string, pal winGlassPalette) {
+	st := snap.Settings
+	cx := int(math.Round(pose.HeadX)) - winX
+	curBottom := int(math.Round(pose.HeadTopY)) - winY - o.scPx(6)
+
+	badge := ""
 	if st.ShowStatusPill {
-		badge := snap.Badge
-		if strings.TrimSpace(badge) == "" {
+		badge = strings.TrimSpace(snap.Badge)
+		if badge == "" {
 			badge = defaultBadgeForStatus(snap.Status)
 		}
 		badge = truncateRunes(badge, 18)
-		pw, ph := clampInt(o.measureText(o.fontSm, badge)+28, 56, 210), 21
-		px, py := clampInt(cx-pw/2, 6, o.canvas.w-pw-6), curBottom-21
+	}
+	tele := strings.TrimSpace(teleText)
+
+	// 主猫状态 + 遥测合二为一轻玻璃胶囊（24pt 高、12pt 圆角、左右 10pt 内边距）
+	if badge != "" || tele != "" {
+		pillH := maxInt(22, o.scPx(24))
+		padX := o.scPx(10)
+		dotD := maxInt(6, o.scPx(6.5))
+		gapDot := o.scPx(5.5)
+		gapDiv := o.scPx(6)
+		badgeW := 0
+		if badge != "" {
+			badgeW = minInt(o.scPx(136), o.measureText(o.fontSm, badge))
+		}
+		teleW := 0
+		if tele != "" {
+			teleW = minInt(o.scPx(150), o.measureText(o.fontSm, tele))
+		}
+		totalW := padX * 2
+		if badge != "" {
+			totalW += dotD + gapDot + badgeW
+		}
+		if badge != "" && tele != "" {
+			totalW += gapDiv*2 + 1
+		}
+		if tele != "" {
+			totalW += teleW
+		}
+		pw := clampInt(totalW, o.scPx(54), o.scPx(284))
+		px := clampInt(cx-pw/2, 6, o.canvas.w-pw-6)
+		py := curBottom - pillH
 		if py >= 4 {
-			o.fillRoundedRect(px, py, pw, ph, 10, 22, 25, 34, 220)
-			dr, dg, db := statusDotRGB(snap.Status)
-			o.fillCircle(px+11, py+ph/2, 3.5, dr, dg, db, 255)
-			o.drawTextLeft(o.fontSm, badge, px+20, py, pw-26, ph, 244, 247, 252)
-			curBottom = py - 4
+			o.drawGlassCapsule(px, py, pw, pillH, o.scPx(12), pal, 0, 0)
+			curX := px + padX
+			if badge != "" {
+				dr, dg, db := statusDotRGB(snap.Status)
+				o.fillCircle(curX+dotD/2, py+pillH/2, float64(dotD)*0.5, dr, dg, db, 255)
+				curX += dotD + gapDot
+				o.drawTextLeftAlpha(o.fontSm, badge, curX, py, badgeW+4, pillH, pal.textR, pal.textG, pal.textB, 255)
+				curX += badgeW
+			}
+			if badge != "" && tele != "" {
+				curX += gapDiv
+				divH := maxInt(8, o.scPx(10))
+				divY := py + (pillH-divH)/2
+				for yy := divY; yy < divY+divH; yy++ {
+					o.blendPixel(curX, yy, pal.divR, pal.divG, pal.divB, pal.divA)
+				}
+				curX += 1 + gapDiv
+			}
+			if tele != "" {
+				o.drawTextLeftAlpha(o.fontSm, tele, curX, py, maxInt(8, px+pw-padX-curX+2), pillH, pal.subR, pal.subG, pal.subB, pal.subA)
+			}
+			curBottom = py - o.scPx(6)
 		}
 	}
 
+	// 头顶对话气泡（同款暖玻璃、11pt 圆角、11pt/6pt 内边距、最大宽 210pt、最多 2 行折行、底部 5pt 小指向尾尖）
 	if st.ShowSpeechBubble {
 		msg := strings.TrimSpace(o.speechText)
 		if msg == "" && snap.ThinkingText != "" && isActiveWork(snap.Status) {
 			msg = "思考：" + strings.TrimSpace(snap.ThinkingText)
 		}
 		if msg != "" {
-			msg = truncateRunes(msg, 28)
-			pw, ph := clampInt(o.measureText(o.fontMain, msg)+22, 64, 248), 26
-			px, py := clampInt(cx-pw/2, 6, o.canvas.w-pw-6), curBottom-26
+			msg = truncateRunes(msg, 64)
+			maxW := o.scPx(210)
+			padX, padY, tailH := o.scPx(11), o.scPx(6), o.scPx(5)
+			tw, th := o.measureMultilineText(o.fontMain, msg, maxW-padX*2)
+			bw := clampInt(tw+padX*2, o.scPx(54), maxW)
+			bh := maxInt(o.scPx(26), th+padY*2)
+			px := clampInt(cx-bw/2, 6, o.canvas.w-bw-6)
+			py := curBottom - (bh + tailH)
 			if py >= 4 {
-				o.fillRoundedRect(px, py, pw, ph, 12, 248, 249, 252, 236)
-				o.drawTextCentered(o.fontMain, msg, px+10, py, pw-20, ph, 24, 28, 36)
+				tailCX := clampInt(cx, px+o.scPx(16), px+bw-o.scPx(16))
+				o.drawGlassCapsule(px, py, bw, bh, o.scPx(11), pal, tailH, tailCX)
+				o.renderMultilineCenteredText(o.fontMain, msg, px+(bw-tw)/2, py+(bh-th)/2, tw+2, th+2, pal.textR, pal.textG, pal.textB, 255)
 			}
 		}
 	}
 }
 
-func (o *OverlayHost) drawSubagentHUD(winX, winY int, sa *subagentActor, pose PetPose, st PetSettings) {
+func (o *OverlayHost) drawSubagentHUD(winX, winY int, sa *subagentActor, pose PetPose, st PetSettings, pal winGlassPalette) {
 	visible := st.ShowSubagentHud
 	if sa.localOverride != nil {
 		visible = *sa.localOverride
@@ -1149,54 +1306,82 @@ func (o *OverlayHost) drawSubagentHUD(winX, winY int, sa *subagentActor, pose Pe
 		return
 	}
 	showName := st.ShowSubagentName
-	showProg := st.ShowSubagentProgress && strings.TrimSpace(sa.item.ProgressText) != ""
+	prog := truncateRunes(strings.TrimSpace(sa.item.ProgressText), 18)
+	showProg := st.ShowSubagentProgress && prog != ""
 	showBar := st.ShowSubagentBar && sa.item.ProgressPercent != nil
 	if !showName && !showProg && !showBar {
 		return
 	}
 	cx := int(math.Round(pose.HeadX)) - winX
-	name := firstNonEmpty(sa.item.Name, sa.item.Role, sa.item.ID)
-	name = truncateRunes(name, 16)
-	prog := truncateRunes(strings.TrimSpace(sa.item.ProgressText), 18)
+	name := truncateRunes(firstNonEmpty(sa.item.Name, sa.item.Role, sa.item.ID), 16)
+	padX := o.scPx(9)
+	dotD := maxInt(5, o.scPx(6))
 
-	contentW := 60
+	contentW := o.scPx(60)
 	if showName {
-		contentW = maxInt(contentW, o.measureText(o.fontSm, name)+24)
+		contentW = maxInt(contentW, padX*2+dotD+o.scPx(5)+o.measureText(o.fontSm, name))
 	}
 	if showProg {
-		contentW = maxInt(contentW, o.measureText(o.fontSm, prog)+18)
-	}
-	pw, ph := clampInt(contentW, 74, 186), 10
-	if showName {
-		ph += 17
-	}
-	if showProg {
-		ph += 16
+		contentW = maxInt(contentW, padX*2+o.measureText(o.fontSm, prog))
 	}
 	if showBar {
-		ph += 9
+		contentW = maxInt(contentW, o.scPx(88))
+	}
+	pw := clampInt(contentW, o.scPx(68), o.scPx(196))
+	singleRow := (showName && !showProg && !showBar) || (!showName && showProg && !showBar)
+	rowH := o.scPx(15)
+	ph := o.scPx(22)
+	if !singleRow {
+		ph = o.scPx(10)
+		if showName {
+			ph += rowH
+		}
+		if showName && showProg {
+			ph += o.scPx(2)
+		}
+		if showProg {
+			ph += rowH
+		}
+		if showBar {
+			ph += o.scPx(8)
+		}
 	}
 
 	px := clampInt(cx-pw/2, 4, o.canvas.w-pw-4)
-	py := maxInt(4, int(math.Round(pose.HeadTopY))-winY-ph-6)
-	o.fillRoundedRect(px, py, pw, ph, 9, 20, 24, 33, 218)
+	py := maxInt(4, int(math.Round(pose.HeadTopY))-winY-ph-o.scPx(6))
+	o.drawGlassCapsule(px, py, pw, ph, o.scPx(11), pal, 0, 0)
 
-	cy := py + 5
+	if singleRow {
+		if showName {
+			dr, dg, db := statusDotRGB(sa.item.Status)
+			o.fillCircle(px+padX+dotD/2, py+ph/2, float64(dotD)*0.5, dr, dg, db, 255)
+			nx := px + padX + dotD + o.scPx(5)
+			o.drawTextLeftAlpha(o.fontSm, name, nx, py, pw-(nx-px)-padX+2, ph, pal.textR, pal.textG, pal.textB, 255)
+		} else {
+			o.drawTextLeftAlpha(o.fontSm, prog, px+padX, py, pw-padX*2+2, ph, pal.subR, pal.subG, pal.subB, pal.subA)
+		}
+		return
+	}
+
+	cy := py + o.scPx(5)
 	if showName {
 		dr, dg, db := statusDotRGB(sa.item.Status)
-		o.fillCircle(px+10, cy+8, 3.2, dr, dg, db, 255)
-		o.drawTextLeft(o.fontSm, name, px+18, cy, pw-24, 16, 244, 247, 252)
-		cy += 17
+		o.fillCircle(px+padX+dotD/2, cy+rowH/2, float64(dotD)*0.5, dr, dg, db, 255)
+		nx := px + padX + dotD + o.scPx(5)
+		o.drawTextLeftAlpha(o.fontSm, name, nx, cy, pw-(nx-px)-padX+2, rowH, pal.textR, pal.textG, pal.textB, 255)
+		cy += rowH + o.scPx(2)
 	}
 	if showProg {
-		o.drawTextLeft(o.fontSm, prog, px+9, cy, pw-18, 15, 198, 208, 222)
-		cy += 16
+		o.drawTextLeftAlpha(o.fontSm, prog, px+padX, cy, pw-padX*2+2, rowH, pal.subR, pal.subG, pal.subB, pal.subA)
+		cy += rowH
 	}
 	if showBar && sa.item.ProgressPercent != nil {
 		pct := clampFloat(float64(*sa.item.ProgressPercent), 0, 100) / 100.0
-		barW := pw - 18
-		o.fillRoundedRect(px+9, cy+2, barW, 4, 2, 255, 255, 255, 42)
-		o.fillRoundedRect(px+9, cy+2, maxInt(4, int(math.Round(float64(barW)*pct))), 4, 2, 16, 185, 129, 235)
+		barW := pw - padX*2
+		barH := maxInt(3, o.scPx(3.5))
+		by := cy + o.scPx(3)
+		o.fillRoundedRect(px+padX, by, barW, barH, 2, pal.trackR, pal.trackG, pal.trackB, pal.trackA)
+		o.fillRoundedRect(px+padX, by, maxInt(4, int(math.Round(float64(barW)*pct))), barH, 2, 16, 185, 129, 240)
 	}
 }
 
@@ -1253,17 +1438,26 @@ func (o *OverlayHost) blitNRGBA(src *image.NRGBA, dstX, dstY int) {
 
 func (o *OverlayHost) drawShadow(winX, winY int, pose PetPose) {
 	cx, cy, rx, ry := pose.ShadowX-float64(winX), pose.ShadowY-float64(winY), pose.ShadowRX, pose.ShadowRY
-	if rx < 2 || ry < 2 {
+	if rx < 1.4 || ry < 1.4 || pose.ShadowAlpha <= 0.01 {
 		return
 	}
 	x0, x1 := maxInt(0, int(math.Floor(cx-rx))), minInt(o.canvas.w-1, int(math.Ceil(cx+rx)))
 	y0, y1 := maxInt(0, int(math.Floor(cy-ry))), minInt(o.canvas.h-1, int(math.Ceil(cy+ry)))
 	for y := y0; y <= y1; y++ {
-		dy := (float64(y) - cy) / ry
+		dy := (float64(y) + 0.5 - cy) / ry
 		for x := x0; x <= x1; x++ {
-			dx := (float64(x) - cx) / rx
-			if d2 := dx*dx + dy*dy; d2 < 1.0 {
-				o.blendPixel(x, y, 10, 12, 18, uint8(math.Round((1.0-d2)*pose.ShadowAlpha*255.0)))
+			dx := (float64(x) + 0.5 - cx) / rx
+			if d := math.Hypot(dx, dy); d < 1.0 {
+				var falloff float64
+				if d <= 0.62 {
+					t := d / 0.62
+					falloff = 1.0 - 0.22*t*t
+				} else {
+					u := (d - 0.62) / 0.38
+					h := 1.0 - u
+					falloff = 0.78 * h * h * (3.0 - 2.0*h)
+				}
+				o.blendPixel(x, y, 10, 12, 18, uint8(math.Round(falloff*pose.ShadowAlpha*255.0)))
 			}
 		}
 	}
@@ -1333,16 +1527,36 @@ func (o *OverlayHost) measureText(font uintptr, text string) int {
 	return int(rc.Right - rc.Left)
 }
 
-func (o *OverlayHost) drawTextLeft(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b uint8) {
-	o.renderTextBlit(font, text, dstX, dstY, maxW, maxH, r, g, b, false)
+func (o *OverlayHost) measureMultilineText(font uintptr, text string, maxTextW int) (int, int) {
+	if o.textBuf == nil || text == "" || maxTextW <= 8 {
+		return 0, 0
+	}
+	old, _, _ := procSelectObject.Call(o.textBuf.dc, font)
+	defer procSelectObject.Call(o.textBuf.dc, old)
+	u16, _ := syscall.UTF16FromString(text)
+	if len(u16) <= 1 {
+		return 0, 0
+	}
+	rc := winRect{Right: int32(minInt(maxTextW, o.textBuf.w)), Bottom: int32(o.textBuf.h)}
+	procDrawTextW.Call(o.textBuf.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtCalcRect|dtWordBreak|dtNoPrefix)
+	maxH := o.scPx(38)
+	return clampInt(int(rc.Right-rc.Left), 8, maxTextW), clampInt(int(rc.Bottom-rc.Top), o.scPx(16), maxH)
+}
+
+func (o *OverlayHost) drawTextLeftAlpha(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b, a uint8) {
+	o.renderTextBlitAlpha(font, text, dstX, dstY, maxW, maxH, r, g, b, a, false, false)
 }
 
 func (o *OverlayHost) drawTextCentered(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b uint8) {
-	o.renderTextBlit(font, text, dstX, dstY, maxW, maxH, r, g, b, true)
+	o.renderTextBlitAlpha(font, text, dstX, dstY, maxW, maxH, r, g, b, 255, true, false)
 }
 
-func (o *OverlayHost) renderTextBlit(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b uint8, centered bool) {
-	if o.textBuf == nil || o.canvas == nil || text == "" || maxW <= 2 || maxH <= 2 {
+func (o *OverlayHost) renderMultilineCenteredText(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b, a uint8) {
+	o.renderTextBlitAlpha(font, text, dstX, dstY, maxW, maxH, r, g, b, a, true, true)
+}
+
+func (o *OverlayHost) renderTextBlitAlpha(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b, a uint8, centered, multiline bool) {
+	if o.textBuf == nil || o.canvas == nil || text == "" || maxW <= 2 || maxH <= 2 || a == 0 {
 		return
 	}
 	bw, bh := minInt(maxW, o.textBuf.w), minInt(maxH, o.textBuf.h)
@@ -1353,9 +1567,14 @@ func (o *OverlayHost) renderTextBlit(font uintptr, text string, dstX, dstY, maxW
 	if len(u16) <= 1 {
 		return
 	}
-	flags := uintptr(dtSingleLine | dtVCenter | dtNoPrefix | dtEndEllipsis)
+	var flags uintptr = dtNoPrefix | dtEndEllipsis
+	if multiline {
+		flags |= dtWordBreak
+	} else {
+		flags |= dtSingleLine | dtVCenter
+	}
 	if centered {
-		flags |= 0x00000001
+		flags |= dtCenter
 	} else {
 		flags |= dtLeft
 	}
@@ -1379,7 +1598,8 @@ func (o *OverlayHost) renderTextBlit(font uintptr, text string, dstX, dstY, maxW
 				cov = o.textBuf.pixels[si+2]
 			}
 			if cov > 0 {
-				o.blendPixel(tx, ty, r, g, b, cov)
+				effA := uint8((uint32(cov)*uint32(a) + 127) / 255)
+				o.blendPixel(tx, ty, r, g, b, effA)
 			}
 		}
 	}

@@ -76,10 +76,14 @@ type SpriteAtlas struct {
 	Variant                                        PetVariant
 	Cols, Rows, CellW, CellH                       int
 	Asymmetric, HasHoldCell                        bool
-	HasHoldSwayLeft, HasHoldSwayRight, HasGazeRows bool
+	HasHoldSwayLeft, HasHoldSwayRight              bool
+	HasGazeRows, HasYarnRow                        bool
 	sheet                                          *image.NRGBA
 	topYRatios                                     []float64
 	bottomYRatios                                  []float64
+	footYRatios                                    []float64
+	footLeftRatios                                 []float64
+	footRightRatios                                []float64
 	restBottomYRatio                               float64
 	frameCache                                     map[uint64]*image.NRGBA
 	gpuPremul                                      []byte
@@ -88,10 +92,13 @@ type SpriteAtlas struct {
 
 func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
 	cols, rows := maxInt(1, v.Cols), maxInt(1, v.Rows)
+	asym := v.Asymmetric || (v.Layout == "codex-v2-8x11" && v.WalkFrames == 0)
 	a := &SpriteAtlas{
-		AtlasID: atomic.AddUint64(&nextSpriteAtlasID, 1),
-		Variant: v, Cols: cols, Rows: rows,
-		Asymmetric: v.Asymmetric || v.Layout == "codex-v2-8x11",
+		AtlasID:    atomic.AddUint64(&nextSpriteAtlasID, 1),
+		Variant:    v,
+		Cols:       cols,
+		Rows:       rows,
+		Asymmetric: asym,
 		frameCache: make(map[uint64]*image.NRGBA, 48),
 	}
 	var decoded image.Image
@@ -109,9 +116,18 @@ func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
 	} else {
 		a.CellW, a.CellH = maxInt(1, b.Dx()/a.Cols), maxInt(1, b.Dy()/a.Rows)
 	}
-	a.topYRatios = make([]float64, a.Rows*a.Cols)
-	for i := range a.topYRatios { a.topYRatios[i] = 0.14 }
-	a.bottomYRatios = make([]float64, a.Rows*a.Cols)
+	totalCells := a.Rows * a.Cols
+	a.topYRatios = make([]float64, totalCells)
+	a.bottomYRatios = make([]float64, totalCells)
+	a.footYRatios = make([]float64, totalCells)
+	a.footLeftRatios = make([]float64, totalCells)
+	a.footRightRatios = make([]float64, totalCells)
+	for i := 0; i < totalCells; i++ {
+		a.topYRatios[i] = 0.14
+		a.footYRatios[i] = 0.94
+		a.footLeftRatios[i] = 0.28
+		a.footRightRatios[i] = 0.72
+	}
 	a.restBottomYRatio = 0.94
 	a.scanMetrics()
 	return a
@@ -219,38 +235,106 @@ func makeFallbackCatImage() *image.NRGBA {
 	return img
 }
 
+func quantileIndexFromHist(hist []int, total int, p float64) int {
+	if len(hist) == 0 || total <= 0 { return 0 }
+	target := clampInt(int(math.Ceil(float64(total)*p)), 1, total)
+	acc := 0
+	for i, c := range hist {
+		acc += c
+		if acc >= target { return i }
+	}
+	return len(hist) - 1
+}
+
+func (a *SpriteAtlas) cellsHaveVisualDiff(r1, c1, r2, c2 int) bool {
+	if a.sheet == nil || r1 < 0 || r1 >= a.Rows || r2 < 0 || r2 >= a.Rows || c1 < 0 || c1 >= a.Cols || c2 < 0 || c2 >= a.Cols {
+		return false
+	}
+	b := a.sheet.Bounds()
+	cw, ch := minInt(a.CellW, b.Dx()-maxInt(c1, c2)*a.CellW), minInt(a.CellH, b.Dy()-maxInt(r1, r2)*a.CellH)
+	if cw <= 2 || ch <= 2 { return false }
+	diffCnt, samples := 0, 0
+	for y := 0; y < ch; y += 2 {
+		row1 := (b.Min.Y + r1*a.CellH + y) * a.sheet.Stride
+		row2 := (b.Min.Y + r2*a.CellH + y) * a.sheet.Stride
+		for x := 0; x < cw; x += 2 {
+			p1 := row1 + (b.Min.X+c1*a.CellW+x)*4
+			p2 := row2 + (b.Min.X+c2*a.CellW+x)*4
+			a1, a2 := int(a.sheet.Pix[p1+3]), int(a.sheet.Pix[p2+3])
+			if a1 < 16 && a2 < 16 { continue }
+			samples++
+			d := absInt(int(a.sheet.Pix[p1])-int(a.sheet.Pix[p2])) +
+				absInt(int(a.sheet.Pix[p1+1])-int(a.sheet.Pix[p2+1])) +
+				absInt(int(a.sheet.Pix[p1+2])-int(a.sheet.Pix[p2+2])) +
+				absInt(a1-a2)
+			if d > 32 { diffCnt++ }
+		}
+	}
+	return samples > 0 && diffCnt > maxInt(10, samples/45)
+}
+
+func absInt(v int) int {
+	if v < 0 { return -v }
+	return v
+}
+
 func (a *SpriteAtlas) scanMetrics() {
 	if a.sheet == nil { return }
 	b := a.sheet.Bounds()
 	w, h := b.Dx(), b.Dy()
 	rawBottom := make([]float64, a.Rows*a.Cols)
-	for i := range rawBottom {
-		rawBottom[i] = -1
-	}
+	for i := range rawBottom { rawBottom[i] = -1 }
+
+	maxCellPixels := maxInt(1, a.CellW*a.CellH)
+	hPass := make([]bool, maxCellPixels)
+	coreMask := make([]bool, maxCellPixels)
+	rowHist := make([]int, maxInt(1, a.CellH))
+	colHist := make([]int, maxInt(1, a.CellW))
+
 	for r := 0; r < a.Rows; r++ {
 		y0, y1 := r*a.CellH, minInt(h, (r+1)*a.CellH)
 		cellH := y1 - y0
-		if cellH <= 0 {
-			continue
-		}
+		if cellH <= 0 { continue }
 		for c := 0; c < a.Cols; c++ {
 			x0, x1 := c*a.CellW, minInt(w, (c+1)*a.CellW)
+			cellW := x1 - x0
+			if cellW <= 0 { continue }
+
 			firstY, maxLocalY, opaque := -1, -1, 0
-			for y := y0; y < y1; y++ {
-				rowOff := (b.Min.Y + y) * a.sheet.Stride
-				for x := x0; x < x1; x++ {
-					alpha := a.sheet.Pix[rowOff+(b.Min.X+x)*4+3]
+			er := maxInt(2, minInt(cellW, cellH)/32)
+			winLen := 2*er + 1
+			clear(hPass[:cellW*cellH])
+			clear(coreMask[:cellW*cellH])
+
+			for ly := 0; ly < cellH; ly++ {
+				rowOff := (b.Min.Y + y0 + ly) * a.sheet.Stride
+				run := 0
+				for lx := 0; lx < cellW; lx++ {
+					alpha := a.sheet.Pix[rowOff+(b.Min.X+x0+lx)*4+3]
 					if alpha > 20 {
 						opaque++
-						if firstY < 0 {
-							firstY = y
-						}
+						if firstY < 0 { firstY = y0 + ly }
 					}
-					if alpha > 24 {
-						maxLocalY = y - y0
+					if alpha > 24 { maxLocalY = ly }
+					if alpha >= 128 { run++ } else { run = 0 }
+					if lx >= er && run >= winLen {
+						hPass[ly*cellW+(lx-er)] = true
 					}
 				}
 			}
+
+			coreCnt := 0
+			for lx := 0; lx < cellW; lx++ {
+				run := 0
+				for ly := 0; ly < cellH; ly++ {
+					if hPass[ly*cellW+lx] { run++ } else { run = 0 }
+					if ly >= er && run >= winLen {
+						coreMask[(ly-er)*cellW+lx] = true
+						coreCnt++
+					}
+				}
+			}
+
 			idx := r*a.Cols + c
 			if firstY >= 0 {
 				a.topYRatios[idx] = float64(firstY-y0) / float64(cellH)
@@ -258,6 +342,82 @@ func (a *SpriteAtlas) scanMetrics() {
 			if maxLocalY >= 0 && a.CellH > 0 {
 				rawBottom[idx] = float64(maxLocalY+1) / float64(a.CellH)
 			}
+
+			// 去尾巴核心掩码测量（若核心为空则回退整格非透明像素）
+			useCore := coreCnt >= 8
+			clear(rowHist[:cellH])
+			activeTotal := 0
+			if useCore {
+				for ly := 0; ly < cellH; ly++ {
+					base := ly * cellW
+					for lx := 0; lx < cellW; lx++ {
+						if coreMask[base+lx] {
+							rowHist[ly]++
+							activeTotal++
+						}
+					}
+				}
+			} else if opaque > 0 {
+				for ly := 0; ly < cellH; ly++ {
+					rowOff := (b.Min.Y + y0 + ly) * a.sheet.Stride
+					for lx := 0; lx < cellW; lx++ {
+						if a.sheet.Pix[rowOff+(b.Min.X+x0+lx)*4+3] > 20 {
+							rowHist[ly]++
+							activeTotal++
+						}
+					}
+				}
+			}
+
+			if activeTotal > 0 {
+				yTop := quantileIndexFromHist(rowHist[:cellH], activeTotal, 0.02)
+				y98 := quantileIndexFromHist(rowHist[:cellH], activeTotal, 0.98)
+				if a.CellH > 0 {
+					a.footYRatios[idx] = clampFloat(float64(y98+1)/float64(a.CellH), 0.50, 1.00)
+				}
+				coreSpan := maxInt(1, y98-yTop+1)
+				bandH := maxInt(2, int(math.Ceil(float64(coreSpan)*0.15)))
+				bandStart := maxInt(0, y98+1-bandH)
+
+				clear(colHist[:cellW])
+				bandTotal := 0
+				accumulateBand := func(yLo, yHi int) {
+					for ly := yLo; ly <= yHi && ly < cellH; ly++ {
+						if useCore {
+							base := ly * cellW
+							for lx := 0; lx < cellW; lx++ {
+								if coreMask[base+lx] {
+									colHist[lx]++
+									bandTotal++
+								}
+							}
+						} else {
+							rowOff := (b.Min.Y + y0 + ly) * a.sheet.Stride
+							for lx := 0; lx < cellW; lx++ {
+								if a.sheet.Pix[rowOff+(b.Min.X+x0+lx)*4+3] > 20 {
+									colHist[lx]++
+									bandTotal++
+								}
+							}
+						}
+					}
+				}
+				accumulateBand(bandStart, y98)
+				if bandTotal < 4 {
+					clear(colHist[:cellW])
+					bandTotal = 0
+					accumulateBand(0, cellH-1)
+				}
+				if bandTotal > 0 {
+					x05 := quantileIndexFromHist(colHist[:cellW], bandTotal, 0.05)
+					x95 := quantileIndexFromHist(colHist[:cellW], bandTotal, 0.95)
+					fl := clampFloat(float64(x05)/float64(cellW), 0.02, 0.90)
+					fr := clampFloat(float64(x95+1)/float64(cellW), fl+0.06, 0.98)
+					a.footLeftRatios[idx] = fl
+					a.footRightRatios[idx] = fr
+				}
+			}
+
 			if a.Variant.Layout == "codex-v2-8x11" && r == 4 && opaque >= 24 {
 				if c == 5 {
 					a.HasHoldCell = true
@@ -281,7 +441,23 @@ func (a *SpriteAtlas) scanMetrics() {
 			a.bottomYRatios[i] = rest
 		}
 	}
-	a.HasGazeRows = a.Variant.Layout == "codex-v2-8x11" && a.Rows >= 11
+
+	if a.Variant.Layout == "codex-v2-8x11" && a.Rows >= 11 {
+		if a.Variant.GazeDirs >= 4 {
+			a.HasGazeRows = true
+		} else if a.Variant.GazeDirs == 0 {
+			a.HasGazeRows = a.cellsHaveVisualDiff(9, 0, 9, 4) ||
+				a.cellsHaveVisualDiff(9, 0, 10, 0) ||
+				a.cellsHaveVisualDiff(9, 4, 10, 4)
+		}
+	}
+	if a.Variant.Layout == "codex-v2-8x11" && a.Rows >= 8 {
+		if a.Variant.YarnFrames > 0 {
+			a.HasYarnRow = true
+		} else if a.Variant.WalkFrames == 0 {
+			a.HasYarnRow = a.cellsHaveVisualDiff(7, 0, 0, 0)
+		}
+	}
 }
 
 func (a *SpriteAtlas) AspectRatio() float64 {
@@ -294,6 +470,25 @@ func (a *SpriteAtlas) TopYRatio(row, col int) float64 {
 		return a.topYRatios[idx]
 	}
 	return 0.14
+}
+
+func (a *SpriteAtlas) FootContactMetrics(row, col int, mirrored bool) (footY, footL, footR float64) {
+	if a == nil || a.Rows <= 0 || a.Cols <= 0 {
+		return 0.94, 0.28, 0.72
+	}
+	r, c := 0, 0
+	if a.Variant.Layout != "single-image" {
+		r, c = clampInt(row, 0, a.Rows-1), clampInt(col, 0, a.Cols-1)
+	}
+	idx := r*a.Cols + c
+	if idx < 0 || idx >= len(a.footYRatios) {
+		return 0.94, 0.28, 0.72
+	}
+	fy, fl, fr := a.footYRatios[idx], a.footLeftRatios[idx], a.footRightRatios[idx]
+	if mirrored {
+		fl, fr = 1.0-fr, 1.0-fl
+	}
+	return fy, fl, fr
 }
 
 func (a *SpriteAtlas) FootBottomRatio(row, col int) float64 {
@@ -421,13 +616,14 @@ const (
 )
 
 var (
-	blinkFrameMs   = []int{300, 95, 105, 125, 130, 310}
-	pawWaveFrameMs = []int{135, 130, 145, 260}
-	dazedFrameMs   = []int{200, 160, 160, 165, 165, 165, 165, 340}
-	napFrameMs     = []int{280, 240, 230, 230, 240, 440}
-	playFrameMs    = []int{180, 155, 155, 170, 160, 230}
-	focusFrameMs   = []int{420, 200, 205, 225, 205, 490}
-	calmLookDirs   = []int{1, 2, 3, 4, 12, 13, 14, 15}
+	blinkFrameMs    = []int{300, 95, 105, 125, 130, 310}
+	pawWaveFrameMs  = []int{135, 130, 145, 260}
+	dazedFrameMs    = []int{200, 160, 160, 165, 165, 165, 165, 340}
+	napFrameMs      = []int{280, 240, 230, 230, 240, 440}
+	// 非均匀玩毛线节奏：慢蓄力 220ms -> 快拍 130ms -> 扑抓 180ms -> 搂回 260ms（适配 [0,0,1,1,2,2,3,3] 8 列）
+	yarnPlayFrameMs = []int{110, 110, 65, 65, 90, 90, 130, 130}
+	focusFrameMs    = []int{420, 200, 205, 225, 205, 490}
+	calmLookDirs    = []int{1, 2, 3, 4, 12, 13, 14, 15}
 )
 
 type workActivityKind int
@@ -583,6 +779,11 @@ type CatActor struct {
 	ExternalStatus                              string
 	StatusElapsed, ElapsedT                     float64
 
+	RelaxElapsed                                float64
+	LastInteractAt, LastNearCursorAt            float64
+	IdlePlayUntil, IdleTiltUntil                float64
+	NextMicroEventAt                            float64
+
 	Squash, SquashVel, SmoothedHeadY            float64
 	HasInitHeadY                                bool
 
@@ -615,6 +816,9 @@ func NewCatActor(actorID string, isSub bool, atlas *SpriteAtlas, workL, workT, w
 		X: startX, Facing: -1, PerchAllowed: true, ExternalStatus: "IDLE",
 		PrevGazeSector: -1, BlinkStartAt: -1, BlinkNextAt: 3.2 + rand.Float64()*1.8,
 		NextDecisionAt: 14.0 + rand.Float64()*16.0, NextSleepZAt: 0.8, NextDustAt: 0.12,
+		NextMicroEventAt: 45.0 + rand.Float64()*75.0,
+		IdlePlayUntil: -1, IdleTiltUntil: -1,
+		LastInteractAt: -999, LastNearCursorAt: -999,
 		CursorUpdatedAt: -999, LastPurrAt: -99, PettingUntil: -99, dirtyFlag: true,
 	}
 	if skyDrop {
@@ -625,8 +829,8 @@ func NewCatActor(actorID string, isSub bool, atlas *SpriteAtlas, workL, workT, w
 	return b
 }
 
-func (b *CatActor) MarkDirty()             { b.dirtyFlag, b.settledFrames = true, 0 }
-func (b *CatActor) IsVisuallyDirty() bool  { return b.dirtyFlag }
+func (b *CatActor) MarkDirty()            { b.dirtyFlag, b.settledFrames = true, 0 }
+func (b *CatActor) IsVisuallyDirty() bool { return b.dirtyFlag }
 func (b *CatActor) ActiveFloorY() float64 {
 	if b.OnWindowPerch && b.PerchAllowed && b.ActiveTopBar.Valid { return b.ActiveTopBar.TopY }
 	return b.FloorY
@@ -654,7 +858,6 @@ func (b *CatActor) SetActiveWindowTopBar(bar ActiveWindowTopBar, allowed bool) {
 		b.MarkDirty()
 	}
 }
-
 
 func (b *CatActor) SetWorkArea(l, t, r, bot float64) {
 	b.WorkLeft, b.WorkTop, b.WorkRight, b.WorkBottom, b.FloorY = l, t, r, bot, bot-2.0
@@ -690,7 +893,7 @@ func (b *CatActor) BoundsRect() (left, top, right, bottom float64) {
 	}
 	perchTuck := 0.0
 	if b.OnWindowPerch && b.State != StateAirborne {
-		perchTuck = 1.5
+		perchTuck = 1.8
 	}
 	drawTop := b.Y - h*footRatio + perchTuck
 	return b.X - w*0.5, drawTop - 3.0, b.X + w*0.5, math.Max(b.Y+perchTuck+2.0, drawTop+h*footRatio)
@@ -706,6 +909,7 @@ func (b *CatActor) ResetToBottomRight() {
 	b.OnWindowPerch = false
 	b.X = clampFloat(b.WorkRight-w*0.5-64, b.WorkLeft+w*0.5+20, b.WorkRight-w*0.5-20)
 	b.Y, b.VX, b.VY, b.Facing, b.Pressing = b.FloorY, 0, 0, -1, false
+	b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = 0, -1, -1
 	b.transition(StateResting)
 	b.SquashVel += 1.5
 	b.TriggerGesture(GesturePawWave)
@@ -714,7 +918,13 @@ func (b *CatActor) ResetToBottomRight() {
 
 func (b *CatActor) SetExternalStatus(raw string) {
 	norm := normalizeStatus(raw)
-	if norm != b.ExternalStatus { b.ExternalStatus, b.StatusElapsed = norm, 0; b.MarkDirty() }
+	if norm != b.ExternalStatus {
+		b.ExternalStatus, b.StatusElapsed = norm, 0
+		if isActiveWork(norm) {
+			b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = 0, -1, -1
+		}
+		b.MarkDirty()
+	}
 	if norm == "WAITING" || norm == "SLEEP" {
 		if b.State != StateHeld && b.State != StateAirborne { b.transition(StateNapping) }
 	} else if b.State == StateNapping && isActiveWork(norm) {
@@ -770,6 +980,20 @@ func (b *CatActor) UpdateCursor(px, py, now float64) {
 	if moved {
 		b.CursorUpdatedAt = now
 		if b.Atlas != nil && b.Atlas.HasGazeRows { b.MarkDirty() }
+		_, h := b.DisplaySize()
+		nearDist := math.Hypot(px-b.X, py-(b.Y-h*0.5))
+		if nearDist <= 185.0 {
+			b.LastNearCursorAt = now
+			b.LastInteractAt = now
+			if b.State == StateNapping && b.ExternalStatus == "IDLE" {
+				// 从 >240s 日常熟睡中因鼠标靠近温和醒来进入趴卧陪伴态
+				b.transition(StateResting)
+				b.RelaxElapsed = 105.0
+				b.MarkDirty()
+			} else if b.OnWindowPerch || b.RelaxElapsed >= 90.0 {
+				b.MarkDirty()
+			}
+		}
 	}
 	if b.State == StateHeld || b.State == StateAirborne { b.HasLastHover = false; return }
 	if b.HitTest(px, py) {
@@ -778,6 +1002,8 @@ func (b *CatActor) UpdateCursor(px, py, now float64) {
 				b.PetStrokePx += dist
 				if b.PetStrokePx >= 76 && (now-b.LastPurrAt) >= 0.75 {
 					b.PetStrokePx, b.LastPurrAt, b.PettingUntil = 0, now, now+1.5
+					b.LastInteractAt, b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = now, 0, -1, -1
+					if b.State == StateNapping && b.ExternalStatus == "IDLE" { b.transition(StateResting) }
 					b.SquashVel += 0.9
 					b.SpawnParticles(ParticleHeart, 2)
 				}
@@ -792,6 +1018,7 @@ func (b *CatActor) UpdateCursor(px, py, now float64) {
 
 func (b *CatActor) PointerDown(px, py, now float64) {
 	b.Pressing, b.PressStartAt, b.PressX, b.PressY = true, now, px, py
+	b.LastInteractAt, b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = now, 0, -1, -1
 	b.holdSamples = append(b.holdSamples[:0], holdSample{t: now, x: px, y: py})
 	if b.State == StateAirborne { b.engageHold(px, py) }
 	b.MarkDirty()
@@ -799,6 +1026,7 @@ func (b *CatActor) PointerDown(px, py, now float64) {
 
 func (b *CatActor) PointerMove(px, py, now float64) {
 	if !b.Pressing { b.UpdateCursor(px, py, now); return }
+	b.LastInteractAt, b.RelaxElapsed = now, 0
 	if b.State != StateHeld {
 		if math.Hypot(px-b.PressX, py-b.PressY) < 4.0 { return }
 		b.engageHold(px, py)
@@ -823,6 +1051,7 @@ func (b *CatActor) PointerMove(px, py, now float64) {
 
 func (b *CatActor) engageHold(px, py float64) {
 	b.OnWindowPerch = false
+	b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = 0, -1, -1
 	b.transition(StateHeld)
 	b.HoldX, b.HoldY, b.HoldTargetX, b.HoldTargetY = px, py, px, py
 	b.HoldVX, b.HoldVY, b.HoldSmoothVX, b.PendingClickAt, b.ClickCount = 0, 0, 0, 0, 0
@@ -832,6 +1061,7 @@ func (b *CatActor) engageHold(px, py float64) {
 func (b *CatActor) PointerUp(px, py, now float64) bool {
 	wasHeld := b.State == StateHeld
 	b.Pressing = false
+	b.LastInteractAt, b.RelaxElapsed = now, 0
 	b.MarkDirty()
 	if wasHeld {
 		vx, vy := 0.0, 0.0
@@ -870,7 +1100,6 @@ func (b *CatActor) PointerUp(px, py, now float64) bool {
 	return true
 }
 
-
 func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicked, doubleClicked bool) {
 	if dt <= 0 { return false, false }
 	dt = clampFloat(dt, 0.001, 0.05)
@@ -881,6 +1110,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 	if b.PendingClickAt > 0 && now >= b.PendingClickAt {
 		cnt := b.ClickCount
 		b.PendingClickAt, b.ClickCount = 0, 0
+		b.LastInteractAt, b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = now, 0, -1, -1
 		b.MarkDirty()
 		if cnt >= 2 {
 			doubleClicked = true
@@ -907,6 +1137,51 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		if pMin, pMax := math.Max(minX, b.ActiveTopBar.Left+w*0.4), math.Min(maxX, b.ActiveTopBar.Right-w*0.4); pMax >= pMin {
 			minX, maxX = pMin, pMax
 		}
+	}
+
+	// 桌面底部三段渐进放松计时（0..90s 端坐+微事件 -> 90..240s 趴卧陪伴 -> >240s 熟睡）
+	if b.ExternalStatus == "IDLE" && !b.OnWindowPerch && !b.Pressing &&
+		b.State != StateHeld && b.State != StateAirborne && now >= b.PettingUntil {
+		if (now - b.LastNearCursorAt) >= 3.0 {
+			prevRelax := b.RelaxElapsed
+			b.RelaxElapsed += dt
+			if (prevRelax < 90.0 && b.RelaxElapsed >= 90.0) || (prevRelax <= 240.0 && b.RelaxElapsed > 240.0) {
+				b.MarkDirty()
+			}
+		}
+		if b.RelaxElapsed > 240.0 && b.State == StateResting {
+			b.transition(StateNapping)
+		}
+		if !b.IsSubagent && b.RelaxElapsed < 90.0 && b.State == StateResting && b.Gesture == GestureNone && b.ElapsedT >= b.NextMicroEventAt {
+			b.NextMicroEventAt = b.ElapsedT + 45.0 + rand.Float64()*75.0
+			if (now-b.LastInteractAt) >= 15.0 && temperament != "quiet" {
+				u := rand.Float64()
+				hasYarn := b.Atlas != nil && b.Atlas.HasYarnRow
+				if hasYarn && u < 0.25 {
+					b.IdlePlayUntil = b.ElapsedT + 6.0 + rand.Float64()*3.0
+					b.MarkDirty()
+				} else if roam == "free" && ((hasYarn && u >= 0.25 && u < 0.40) || (!hasYarn && u < 0.15)) {
+					dir := 1.0
+					if rand.Intn(2) == 0 { dir = -1.0 }
+					dist := 75.0 + rand.Float64()*115.0
+					target := clampFloat(b.X+dir*dist, minX+10, maxX-10)
+					if math.Abs(target-b.X) < 28 {
+						if b.X > (minX+maxX)*0.5 { target = math.Max(minX+10, b.X-90) } else { target = math.Min(maxX-10, b.X+90) }
+					}
+					b.DestinationX = target
+					b.transition(StateSprinting)
+				} else {
+					if rand.Intn(2) == 0 {
+						b.IdleTiltUntil = b.ElapsedT + 1.35
+					} else if b.BlinkStartAt < 0 {
+						b.BlinkStartAt = b.ElapsedT
+					}
+					b.MarkDirty()
+				}
+			}
+		}
+	} else if isActiveWork(b.ExternalStatus) || b.State == StateHeld {
+		b.RelaxElapsed = 0
 	}
 
 	floor := b.ActiveFloorY()
@@ -1004,7 +1279,8 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 	case StateResting, StatePerched:
 		b.Y = floor
 		if b.State == StatePerched && !b.OnWindowPerch && b.StateElapsed >= 5.5 { b.transition(StateResting) }
-		if !b.IsSubagent && roam == "free" && temperament != "quiet" && b.ElapsedT >= b.NextDecisionAt {
+		if !b.IsSubagent && !b.OnWindowPerch && b.RelaxElapsed < 90.0 && b.ElapsedT >= b.IdlePlayUntil &&
+			roam == "free" && temperament != "quiet" && b.ElapsedT >= b.NextDecisionAt {
 			b.decideRoam(temperament, minX, maxX)
 		}
 	}
@@ -1021,7 +1297,8 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		b.MarkDirty()
 	}
 
-	if (b.State == StateResting || b.State == StatePerched) && b.Gesture == GestureNone {
+	inCrouchCompanion := b.isCompanionCrouchActive(now)
+	if (b.State == StateResting || b.State == StatePerched) && b.Gesture == GestureNone && !inCrouchCompanion {
 		if b.BlinkStartAt < 0 && b.ElapsedT >= b.BlinkNextAt { b.BlinkStartAt = b.ElapsedT; b.MarkDirty() }
 		if b.BlinkStartAt >= 0 {
 			b.MarkDirty()
@@ -1044,9 +1321,16 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		b.Particles = kept
 	}
 
-	if b.Atlas != nil && b.Atlas.Variant.Layout == "single-image" && (b.State == StateResting || b.State == StatePerched) {
-		sig := uint64(math.Floor(b.ElapsedT*5.0))<<16 | uint64(b.State)
-		if b.BlinkStartAt >= 0 { sig |= 1 << 15 }
+	if b.Atlas != nil && (b.State == StateResting || b.State == StatePerched) {
+		var sig uint64
+		if b.Atlas.Variant.Layout == "single-image" {
+			sig = uint64(math.Floor(b.ElapsedT*5.0))<<16 | uint64(b.State)
+			if b.BlinkStartAt >= 0 { sig |= 1 << 15 }
+		} else {
+			r, c, m := b.selectCell(now, temperament)
+			sig = uint64(r)<<16 | uint64(c)<<8 | uint64(b.State)
+			if m { sig |= 1 << 24 }
+		}
 		if sig != b.lastPoseSig { b.lastPoseSig, b.dirtyFlag = sig, true }
 	}
 	if !b.IsHighFreqActive(now) {
@@ -1058,6 +1342,23 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		b.settledFrames, b.dirtyFlag = 0, true
 	}
 	return singleClicked, doubleClicked
+}
+
+func (b *CatActor) isCompanionCrouchActive(now float64) bool {
+	if b == nil || b.Pressing || b.Gesture != GestureNone || now < b.PettingUntil {
+		return false
+	}
+	if (now - b.LastNearCursorAt) < 3.0 {
+		return false
+	}
+	if b.OnWindowPerch && (b.State == StatePerched || b.State == StateResting) && b.StateElapsed >= 1.2 {
+		return true
+	}
+	if !b.OnWindowPerch && b.ExternalStatus == "IDLE" && b.State == StateResting &&
+		b.RelaxElapsed >= 90.0 && b.RelaxElapsed <= 240.0 {
+		return true
+	}
+	return false
 }
 
 func (b *CatActor) beginCoilLeap(jumpVy, vx float64) {
@@ -1127,6 +1428,9 @@ func (b *CatActor) IsHighFreqActive(now float64) bool {
 	if b.Gesture != GestureNone || len(b.Particles) > 0 || math.Abs(b.Squash) > 0.004 || math.Abs(b.SquashVel) > 0.01 || math.Abs(b.SwayAngle) > 0.2 {
 		return true
 	}
+	if (b.IdlePlayUntil > 0 && b.ElapsedT < b.IdlePlayUntil) || (b.IdleTiltUntil > 0 && b.ElapsedT < b.IdleTiltUntil) {
+		return true
+	}
 	return now < b.PettingUntil || b.PendingClickAt > 0 || b.BlinkStartAt >= 0 || isActiveWork(b.ExternalStatus) || b.State == StateNapping
 }
 
@@ -1167,6 +1471,14 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 	} else if !softwareFrame && b.State == StateHeld {
 		tilt = clampFloat(b.SwayAngle*0.28, -5.0, 5.0)
 	}
+	if b.State == StateSprinting {
+		if b.Facing < 0 {
+			tilt -= 3.5
+		} else {
+			tilt += 3.5
+		}
+	}
+
 	blinkHint := isSingle && (b.BlinkStartAt >= 0 || b.State == StateNapping)
 	gpuRow, gpuCol := row, col
 	if isSingle {
@@ -1175,11 +1487,13 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 	}
 	drawW, drawH := maxInt(16, int(math.Round(baseW*sx))), maxInt(16, int(math.Round(baseH*sy)))
 
+	footYCore, footL, footR := b.Atlas.FootContactMetrics(row, col, mirrored)
+
 	var drawLeft, drawTop, spriteBottomY, centerX float64
 	if b.State == StateHeld {
 		centerX, drawLeft = b.HoldX, b.HoldX-float64(drawW)*0.5
 		drawTop = b.HoldY - float64(drawH)*holdAnchorTopRatio
-		spriteBottomY = drawTop + float64(drawH)
+		spriteBottomY = drawTop + float64(drawH)*footYCore
 	} else {
 		centerX = b.X
 		if b.Gesture == GestureTremble { centerX += math.Sin(b.GestureElapsed*45.0) * 3.0 }
@@ -1189,21 +1503,38 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 		}
 		perchTuck := 0.0
 		if b.OnWindowPerch && b.State != StateAirborne && b.State != StateHeld {
-			perchTuck = 1.5
+			perchTuck = 1.8
 		}
 		drawLeft = centerX - float64(drawW)*0.5
 		drawTop = b.Y - hopLift - float64(drawH)*footRatio + perchTuck
-		spriteBottomY = b.Y - hopLift + perchTuck
+		spriteBottomY = b.Y - hopLift
 	}
 
 	rawHeadY := drawTop + float64(drawH)*b.Atlas.TopYRatio(row, col)
 	if !b.HasInitHeadY { b.SmoothedHeadY, b.HasInitHeadY = rawHeadY, true } else { b.SmoothedHeadY += (rawHeadY - b.SmoothedHeadY) * 0.28 }
 
+	// 贴地接触阴影：跟随当帧去尾巴着地跨度、向爪底内收、窗口顶边零下溢、离地平滑收缩淡出
 	floor := b.ActiveFloorY()
-	shadowRatio := clampFloat(1.0-math.Max(0, floor-spriteBottomY)/400.0, 0.25, 1.0)
-	shadowY := floor - 1.0
-	if b.OnWindowPerch {
-		shadowY = floor
+	shadowX := drawLeft + float64(drawW)*(footL+footR)*0.5
+	shadowRX := clampFloat((footR-footL)*float64(drawW)*0.54, float64(drawW)*0.16, float64(drawW)*0.39)
+	shadowRY := clampFloat(baseH*0.024, 2.4, 3.8)
+	shadowY := floor - 2.5
+	shadowAlpha := 0.34
+	if b.OnWindowPerch && b.State != StateHeld {
+		shadowRY = 1.6
+		shadowY = floor - 1.0
+		shadowAlpha *= 0.72
+	}
+	liftH := math.Max(0.0, floor-spriteBottomY)
+	if liftH > 0 {
+		t := clampFloat(liftH/(baseH*0.85), 0.0, 1.0)
+		shadowRX *= (1.0 - 0.42*t)
+		shadowAlpha *= (1.0 - 0.72*t)
+		if b.State == StateHeld && liftH > baseH*0.85 {
+			highFade := clampFloat(1.0-(liftH-baseH*0.85)/(baseH*0.65), 0.0, 1.0)
+			shadowAlpha *= highFade
+			shadowRX *= (0.5 + 0.5*highFade)
+		}
 	}
 
 	var frame *image.NRGBA
@@ -1215,28 +1546,32 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 		Row: row, Col: col, GPURow: gpuRow, GPUCol: gpuCol, Mirrored: mirrored, TiltDeg: tilt,
 		DrawLeft: drawLeft, DrawTop: drawTop, DrawW: drawW, DrawH: drawH,
 		HeadX: centerX, HeadTopY: b.SmoothedHeadY,
-		ShadowX: centerX, ShadowY: shadowY,
-		ShadowRX: baseW * 0.30 * shadowRatio, ShadowRY: math.Max(3.5, baseH*0.048*shadowRatio), ShadowAlpha: 0.24 * shadowRatio,
+		ShadowX: shadowX, ShadowY: shadowY,
+		ShadowRX: shadowRX, ShadowRY: shadowRY, ShadowAlpha: shadowAlpha,
 	}
 }
 
 func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) {
 	switch b.Atlas.Variant.Layout {
 	case "single-image": return 0, 0, b.Facing > 0
-	case "compact-4x3": return b.selectCompact4x3()
+	case "compact-4x3": return b.selectCompact4x3(now)
 	default: return b.selectCodex8x11(now, temperament)
 	}
 }
 
-func (b *CatActor) selectCompact4x3() (int, int, bool) {
+func (b *CatActor) selectCompact4x3(now float64) (int, int, bool) {
 	switch b.State {
-	case StateStrolling, StateSprinting: return 1, int(math.Floor(b.ElapsedT*8.0)) % 4, b.Facing < 0
+	case StateStrolling, StateSprinting:
+		fps := 8.0
+		if b.State == StateSprinting { fps = 12.5 }
+		return 1, int(math.Floor(b.ElapsedT*fps)) % 4, b.Facing < 0
 	case StateHeld: return 0, 3, b.HoldVX < 0
 	case StateAirborne, StateCoiling, StateTouchdown, StateCelebrating: return 0, 2, b.Facing < 0
 	case StateNapping: return 2, 2 + (int(math.Floor(b.ElapsedT*2.5)) % 2), false
 	case StateDazed: return 0, 3, false
 	default:
 		if isActiveWork(b.ExternalStatus) { return 2, int(math.Floor(b.ElapsedT*4.5)) % 2, false }
+		if b.isCompanionCrouchActive(now) { return 2, 1, false }
 		if b.BlinkStartAt >= 0 { return 0, 1, false }
 		return 0, 0, false
 	}
@@ -1269,7 +1604,7 @@ func (b *CatActor) selectCodex8x11(now float64, temperament string) (int, int, b
 	}
 	if b.State == StateStrolling || b.State == StateSprinting {
 		fps := 8.2
-		if b.State == StateSprinting { fps = 10.8 }
+		if b.State == StateSprinting { fps = 12.5 }
 		col := int(math.Floor(b.ElapsedT*fps)) % 8
 		if b.Facing < 0 {
 			if b.Atlas.Asymmetric { return 2, col, false }
@@ -1286,7 +1621,7 @@ func (b *CatActor) selectCodex8x11(now float64, temperament string) (int, int, b
 	if isActiveWork(b.ExternalStatus) && b.State == StateResting && b.Gesture == GestureNone {
 		planned := planWorkActivity(b.ExternalStatus, temperament, b.StatusElapsed, b.ActorSeed)
 		switch planned.kind {
-		case workPlay: return 7, pickTimedFrame(playFrameMs, planned.localElapsed), false
+		case workPlay: return 7, pickTimedFrame(yarnPlayFrameMs, planned.localElapsed), false
 		case workFocus: return 8, pickTimedFrame(focusFrameMs, planned.localElapsed), false
 		case workRest: return 6, pickTimedFrame(napFrameMs, planned.localElapsed), false
 		case workGreet: return 3, pickTimedFrame(pawWaveFrameMs, planned.localElapsed), false
@@ -1299,6 +1634,25 @@ func (b *CatActor) selectCodex8x11(now float64, temperament string) (int, int, b
 		}
 	}
 	if now < b.PettingUntil && b.State != StateNapping { return 3, pickTimedFrame(pawWaveFrameMs, now-b.LastPurrAt), false }
+
+	// 桌面底部 0..90s 自主微事件（自玩毛线 Row 7 / 轻歪头 Row 5）
+	if !b.OnWindowPerch && b.ExternalStatus == "IDLE" && b.State == StateResting && b.Gesture == GestureNone {
+		if b.IdlePlayUntil > 0 && b.ElapsedT < b.IdlePlayUntil && b.Atlas.HasYarnRow {
+			return 7, pickTimedFrame(yarnPlayFrameMs, b.ElapsedT), false
+		}
+		if b.IdleTiltUntil > 0 && b.ElapsedT < b.IdleTiltUntil {
+			return 5, pickTimedFrame(dazedFrameMs, b.ElapsedT), false
+		}
+	}
+
+	// 窗口顶边停稳 >= 1.2s 自动趴卧陪伴 Row 8 (read)，以及桌面底部 90..240s 自动趴卧陪伴 Row 8 (read)
+	if b.isCompanionCrouchActive(now) {
+		tCrouch := b.StateElapsed - 1.2
+		if !b.OnWindowPerch {
+			tCrouch = b.RelaxElapsed - 90.0
+		}
+		return 8, pickTimedFrame(focusFrameMs, math.Max(0, tCrouch)), false
+	}
 
 	isCalm := (b.State == StateResting || b.State == StatePerched) && b.Gesture == GestureNone
 	if isCalm && b.Atlas.HasGazeRows && !b.HitTest(b.CursorX, b.CursorY) && (now-b.LastPurrAt) >= 1.8 && (now-b.CursorUpdatedAt) <= 2.2 {
@@ -1401,7 +1755,7 @@ func FrameIntervalMsForFps(fps int, active bool) int {
 	return FrameIntervalMsForMotion(fps, false, active)
 }
 
-func clampInt(v, lo, hi int) int       { if v < lo { return lo }; if v > hi { return hi }; return v }
+func clampInt(v, lo, hi int) int           { if v < lo { return lo }; if v > hi { return hi }; return v }
 func clampFloat(v, lo, hi float64) float64 { if v < lo { return lo }; if v > hi { return hi }; return v }
-func minInt(a, b int) int              { if a < b { return a }; return b }
-func maxInt(a, b int) int              { if a > b { return a }; return b }
+func minInt(a, b int) int                  { if a < b { return a }; return b }
+func maxInt(a, b int) int                  { if a > b { return a }; return b }

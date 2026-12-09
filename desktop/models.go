@@ -1,6 +1,10 @@
 package main
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+)
 
 const (
 	AppVersion       = "2.0.0"
@@ -223,6 +227,9 @@ type PetVariant struct {
 	Cols        int    `json:"cols"`
 	Rows        int    `json:"rows"`
 	Asymmetric  bool   `json:"asymmetric,omitempty"`
+	WalkFrames  int    `json:"walkFrames,omitempty"`
+	YarnFrames  int    `json:"yarnFrames,omitempty"`
+	GazeDirs    int    `json:"gazeDirs,omitempty"`
 	ThumbURL    string `json:"thumbUrl,omitempty"`
 	AssetURL    string `json:"assetUrl,omitempty"`
 }
@@ -272,29 +279,35 @@ func (p PetPack) StrippedForDisk() PetPack {
 }
 
 type TelemetryInfo struct {
-	ContextUsed      int     `json:"contextUsed"`
-	ContextLimit     int     `json:"contextLimit"`
-	ContextPercent   float64 `json:"contextPercent"`
-	Compacted        bool    `json:"compacted"`
-	StreamTokPerSec  float64 `json:"streamTokPerSec"`
-	OverallTokPerSec float64 `json:"overallTokPerSec"`
-	OutputTokens     int     `json:"outputTokens"`
-	InputTokens      int     `json:"inputTokens"`
-	CacheReadTokens  int     `json:"cacheReadTokens"`
-	TtftSec          float64 `json:"ttftSec"`
+	ContextUsed        int     `json:"contextUsed"`
+	ContextLimit       int     `json:"contextLimit"`
+	ContextPercent     float64 `json:"contextPercent"`
+	Compacted          bool    `json:"compacted"`
+	StreamTokPerSec    float64 `json:"streamTokPerSec"`
+	OverallTokPerSec   float64 `json:"overallTokPerSec"`
+	OutputTokens       int     `json:"outputTokens"`
+	InputTokens        int     `json:"inputTokens"`
+	CacheReadTokens    int     `json:"cacheReadTokens"`
+	TtftSec            float64 `json:"ttftSec"`
+	SessionDurationSec int     `json:"sessionDurationSec"`
+	ToolCalls          int     `json:"toolCalls"`
+	SourceLabel        string  `json:"sourceLabel,omitempty"`
 }
 
 type TelemetryPatch struct {
-	ContextUsed      *int     `json:"contextUsed"`
-	ContextLimit     *int     `json:"contextLimit"`
-	ContextPercent   *float64 `json:"contextPercent"`
-	Compacted        *bool    `json:"compacted"`
-	StreamTokPerSec  *float64 `json:"streamTokPerSec"`
-	OverallTokPerSec *float64 `json:"overallTokPerSec"`
-	OutputTokens     *int     `json:"outputTokens"`
-	InputTokens      *int     `json:"inputTokens"`
-	CacheReadTokens  *int     `json:"cacheReadTokens"`
-	TtftSec          *float64 `json:"ttftSec"`
+	ContextUsed        *int     `json:"contextUsed"`
+	ContextLimit       *int     `json:"contextLimit"`
+	ContextPercent     *float64 `json:"contextPercent"`
+	Compacted          *bool    `json:"compacted"`
+	StreamTokPerSec    *float64 `json:"streamTokPerSec"`
+	OverallTokPerSec   *float64 `json:"overallTokPerSec"`
+	OutputTokens       *int     `json:"outputTokens"`
+	InputTokens        *int     `json:"inputTokens"`
+	CacheReadTokens    *int     `json:"cacheReadTokens"`
+	TtftSec            *float64 `json:"ttftSec"`
+	SessionDurationSec *int     `json:"sessionDurationSec"`
+	ToolCalls          *int     `json:"toolCalls"`
+	SourceLabel        *string  `json:"sourceLabel"`
 }
 
 func (p TelemetryPatch) Apply(t *TelemetryInfo) {
@@ -330,6 +343,62 @@ func (p TelemetryPatch) Apply(t *TelemetryInfo) {
 	if p.TtftSec != nil {
 		t.TtftSec = *p.TtftSec
 	}
+	if p.SessionDurationSec != nil {
+		t.SessionDurationSec = *p.SessionDurationSec
+	}
+	if p.ToolCalls != nil {
+		t.ToolCalls = *p.ToolCalls
+	}
+	if p.SourceLabel != nil {
+		t.SourceLabel = trimStr(*p.SourceLabel)
+	}
+}
+
+func FormatCapsuleTelemetry(t TelemetryInfo, show bool) string {
+	if !show {
+		return ""
+	}
+	hasCtx := t.ContextLimit > 0 && (t.ContextUsed > 0 || t.ContextPercent > 0 || t.Compacted)
+	pct := t.ContextPercent
+	if pct <= 0 && t.ContextLimit > 0 && t.ContextUsed > 0 {
+		pct = float64(t.ContextUsed) / float64(t.ContextLimit) * 100.0
+	}
+	spd := t.OverallTokPerSec
+	if spd <= 0 {
+		spd = t.StreamTokPerSec
+	}
+	tokTotal := t.InputTokens + t.OutputTokens
+	if hasCtx || spd > 0 || tokTotal > 0 {
+		if hasCtx && spd > 0 {
+			return fmt.Sprintf("上下文 %.0f%% · %.0f t/s", clampFloat(pct, 0, 100), math.Round(spd))
+		}
+		if hasCtx {
+			return fmt.Sprintf("上下文 %.0f%%", clampFloat(pct, 0, 100))
+		}
+		if spd > 0 {
+			return fmt.Sprintf("%.0f t/s", math.Round(spd))
+		}
+		if tokTotal >= 1000 {
+			return fmt.Sprintf("%.1fk tok", float64(tokTotal)/1000.0)
+		}
+		return fmt.Sprintf("%d tok", tokTotal)
+	}
+	if t.SessionDurationSec > 0 || t.ToolCalls > 0 {
+		var dur string
+		if t.SessionDurationSec >= 60 {
+			dur = fmt.Sprintf("%dm%02ds", t.SessionDurationSec/60, t.SessionDurationSec%60)
+		} else if t.SessionDurationSec > 0 {
+			dur = fmt.Sprintf("%ds", t.SessionDurationSec)
+		}
+		if dur != "" && t.ToolCalls > 0 {
+			return fmt.Sprintf("%s · %d 工具", dur, t.ToolCalls)
+		}
+		if t.ToolCalls > 0 {
+			return fmt.Sprintf("%d 工具", t.ToolCalls)
+		}
+		return dur
+	}
+	return ""
 }
 
 type SubagentItem struct {
@@ -498,39 +567,84 @@ type BatchPoseSpec struct {
 var AllBatchPoseSpecs = [12]BatchPoseSpec{
 	{BatchIndex: 1, Slot: "左上", Key: "idle_open", Label: "正面端坐待机（睁眼）"},
 	{BatchIndex: 1, Slot: "右上", Key: "idle_blink", Label: "正面温柔眨眼（闭眼/半眯）"},
-	{BatchIndex: 1, Slot: "左下", Key: "walk_right", Label: "向右走侧身"},
-	{BatchIndex: 1, Slot: "右下", Key: "walk_left", Label: "向左走侧身"},
+	{BatchIndex: 1, Slot: "左下", Key: "read", Label: "安静趴卧专注陪伴"},
+	{BatchIndex: 1, Slot: "右下", Key: "sleep", Label: "蜷缩安静熟睡（闭眼）"},
 	{BatchIndex: 2, Slot: "左上", Key: "wave", Label: "举爪招手打招呼"},
 	{BatchIndex: 2, Slot: "右上", Key: "jump", Label: "蓄力跃起腾空跳"},
 	{BatchIndex: 2, Slot: "左下", Key: "hold", Label: "被拎起后颈自然垂挂"},
 	{BatchIndex: 2, Slot: "右下", Key: "tilt", Label: "晕眩/困惑歪头"},
-	{BatchIndex: 3, Slot: "左上", Key: "sleep", Label: "蜷缩安静趴睡（闭眼）"},
-	{BatchIndex: 3, Slot: "右上", Key: "yarn", Label: "开心扑玩毛线球"},
-	{BatchIndex: 3, Slot: "左下", Key: "read", Label: "低头专注审阅"},
-	{BatchIndex: 3, Slot: "右下", Key: "gaze", Label: "抬头/侧望好奇"},
+	{BatchIndex: 3, Slot: "左上", Key: "walk_right_0", Label: "向右走步态 1"},
+	{BatchIndex: 3, Slot: "右上", Key: "walk_right_1", Label: "向右走步态 2"},
+	{BatchIndex: 3, Slot: "左下", Key: "walk_right_2", Label: "向右走步态 3"},
+	{BatchIndex: 3, Slot: "右下", Key: "walk_right_3", Label: "向右走步态 4"},
+}
+
+var OptionalBatchPoseSpecs = [16]BatchPoseSpec{
+	{BatchIndex: 4, Slot: "左上", Key: "yarn_0", Label: "玩毛线蓄力"},
+	{BatchIndex: 4, Slot: "右上", Key: "yarn_1", Label: "玩毛线快拍"},
+	{BatchIndex: 4, Slot: "左下", Key: "yarn_2", Label: "玩毛线扑抓"},
+	{BatchIndex: 4, Slot: "右下", Key: "yarn_3", Label: "玩毛线搂回"},
+	{BatchIndex: 5, Slot: "左上", Key: "gaze_up", Label: "向上好奇张望"},
+	{BatchIndex: 5, Slot: "右上", Key: "gaze_right", Label: "向右好奇张望"},
+	{BatchIndex: 5, Slot: "左下", Key: "gaze_down", Label: "向下好奇张望"},
+	{BatchIndex: 5, Slot: "右下", Key: "gaze_left", Label: "向左好奇张望"},
+	{BatchIndex: 6, Slot: "左上", Key: "gaze_ur", Label: "向右上斜望"},
+	{BatchIndex: 6, Slot: "右上", Key: "gaze_dr", Label: "向右下斜望"},
+	{BatchIndex: 6, Slot: "左下", Key: "gaze_dl", Label: "向左下斜望"},
+	{BatchIndex: 6, Slot: "右下", Key: "gaze_ul", Label: "向左上斜望"},
+	{BatchIndex: 7, Slot: "左上", Key: "walk_left_0", Label: "向左走步态 1"},
+	{BatchIndex: 7, Slot: "右上", Key: "walk_left_1", Label: "向左走步态 2"},
+	{BatchIndex: 7, Slot: "左下", Key: "walk_left_2", Label: "向左走步态 3"},
+	{BatchIndex: 7, Slot: "右下", Key: "walk_left_3", Label: "向左走步态 4"},
+}
+
+var LegacyPoseKeyAliases = map[string]string{
+	"walk_right": "walk_right_0",
+	"walk_left":  "walk_left_0",
+	"yarn":       "yarn_0",
+	"gaze":       "gaze_up",
+}
+
+func CanonicalPoseKey(key string) string {
+	k := trimStr(key)
+	if mapped, ok := LegacyPoseKeyAliases[k]; ok {
+		return mapped
+	}
+	return k
 }
 
 func NormalizeBatchIndex(idx int) int {
 	if idx <= 1 {
 		return 1
 	}
-	if idx >= 3 {
-		return 3
+	if idx >= 7 {
+		return 7
 	}
-	return 2
+	return idx
 }
 
 func BatchPoseSpecsForIndex(batchIndex int) ([4]BatchPoseSpec, int) {
 	norm := NormalizeBatchIndex(batchIndex)
-	base := (norm - 1) * 4
 	var out [4]BatchPoseSpec
-	copy(out[:], AllBatchPoseSpecs[base:base+4])
+	if norm <= 3 {
+		base := (norm - 1) * 4
+		copy(out[:], AllBatchPoseSpecs[base:base+4])
+	} else {
+		base := (norm - 4) * 4
+		copy(out[:], OptionalBatchPoseSpecs[base:base+4])
+	}
 	return out, norm
 }
 
 func IsKnownPoseKey(key string) bool {
+	ck := CanonicalPoseKey(key)
 	for _, spec := range AllBatchPoseSpecs {
-		if spec.Key == key {
+		if spec.Key == ck {
+			return true
+		}
+	}
+	for _, spec := range OptionalBatchPoseSpecs {
+		if spec.Key == ck {
 			return true
 		}
 	}
@@ -545,15 +659,16 @@ type BatchSliceCell struct {
 }
 
 type CommitBatchesRequest struct {
-	Name        string            `json:"name"`
-	VariantName string            `json:"variantName,omitempty"`
-	PackID      string            `json:"packId"`
-	PackName    string            `json:"packName"`
-	VariantID   string            `json:"variantId"`
-	Color       string            `json:"color"`
-	Activate    bool              `json:"activate"`
-	Frames      map[string]string `json:"frames"`
-	Poses       []string          `json:"poses,omitempty"`
+	Name              string            `json:"name"`
+	VariantName       string            `json:"variantName,omitempty"`
+	PackID            string            `json:"packId"`
+	PackName          string            `json:"packName"`
+	VariantID         string            `json:"variantId"`
+	Color             string            `json:"color"`
+	Activate          bool              `json:"activate"`
+	SkipAutoNormalize bool              `json:"skipAutoNormalize,omitempty"`
+	Frames            map[string]string `json:"frames"`
+	Poses             []string          `json:"poses,omitempty"`
 }
 
 type CatPosesResponse struct {

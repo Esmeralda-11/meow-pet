@@ -265,57 +265,147 @@ func poseTransformCell(src *image.NRGBA, dx, dy int, sx, sy, deg, pivotYRatio fl
 	return out
 }
 
-func resolveTwelvePoses(provided map[string]*image.NRGBA) map[string]*image.NRGBA {
-	out := make(map[string]*image.NRGBA, 12)
-	baseIdle := provided["idle_open"]
+type progressiveSheetMeta struct {
+	walkFrames int
+	yarnFrames int
+	gazeDirs   int
+	asymmetric bool
+}
+
+func canonicalizePoseMap(in map[string]*image.NRGBA) map[string]*image.NRGBA {
+	out := make(map[string]*image.NRGBA, len(in))
+	for k, im := range in {
+		if im == nil { continue }
+		ck := CanonicalPoseKey(k)
+		if k == ck {
+			out[ck] = im
+		} else if _, exists := out[ck]; !exists {
+			out[ck] = im
+		}
+	}
+	return out
+}
+
+func resolveProgressivePoses(provided map[string]*image.NRGBA) (map[string]*image.NRGBA, progressiveSheetMeta) {
+	canon := canonicalizePoseMap(provided)
+	out := make(map[string]*image.NRGBA, len(canon)+12)
+	baseIdle := canon["idle_open"]
 	if baseIdle == nil {
 		for _, spec := range AllBatchPoseSpecs {
-			if im := provided[spec.Key]; im != nil { baseIdle = im; break }
+			if im := canon[spec.Key]; im != nil { baseIdle = im; break }
+		}
+	}
+	if baseIdle == nil {
+		for _, spec := range OptionalBatchPoseSpecs {
+			if im := canon[spec.Key]; im != nil { baseIdle = im; break }
 		}
 	}
 	if baseIdle == nil { baseIdle = makeFallbackCatImage() }
 
 	out["idle_open"] = cloneNRGBACell(baseIdle)
-	if im := provided["idle_blink"]; im != nil {
+	if im := canon["idle_blink"]; im != nil {
 		out["idle_blink"] = cloneNRGBACell(im)
 	} else {
 		bl := poseTransformCell(out["idle_open"], 0, 0, 1.01, 0.985, 0, 0.95)
 		applyProceduralBlinkHint(bl)
 		out["idle_blink"] = bl
 	}
-	if im := provided["walk_right"]; im != nil {
-		out["walk_right"] = cloneNRGBACell(im)
-	} else if imL := provided["walk_left"]; imL != nil {
-		out["walk_right"] = mirrorNRGBACell(imL)
-	} else {
-		out["walk_right"] = poseTransformCell(out["idle_open"], 2, -2, 1.01, 0.99, -2.5, 0.92)
-	}
-	if im := provided["walk_left"]; im != nil {
-		out["walk_left"] = cloneNRGBACell(im)
-	} else {
-		out["walk_left"] = mirrorNRGBACell(out["walk_right"])
-	}
+
 	pickOr := func(key string, fallback *image.NRGBA) {
-		if im := provided[key]; im != nil { out[key] = cloneNRGBACell(im) } else { out[key] = fallback }
+		if im := canon[key]; im != nil { out[key] = cloneNRGBACell(im) } else { out[key] = fallback }
 	}
+	pickOr("read", poseTransformCell(out["idle_open"], 0, 0, 1.03, 0.86, 0, 0.96))
+	pickOr("sleep", poseTransformCell(out["idle_blink"], 0, 0, 1.07, 0.80, 0, 0.96))
 	pickOr("wave", poseTransformCell(out["idle_open"], 0, -2, 1.0, 1.01, -3.5, 0.85))
 	pickOr("jump", poseTransformCell(out["idle_open"], 0, -8, 0.96, 1.05, 0, 0.78))
 	pickOr("hold", poseTransformCell(out["idle_open"], 0, -4, 0.91, 1.08, 0, 0.22))
 	pickOr("tilt", poseTransformCell(out["idle_open"], 0, 0, 1.0, 1.0, 6.0, 0.82))
-	pickOr("sleep", poseTransformCell(out["idle_blink"], 0, 0, 1.07, 0.89, 0, 0.96))
-	if im := provided["yarn"]; im != nil {
-		out["yarn"] = cloneNRGBACell(im)
-	} else if imW := provided["wave"]; imW != nil {
-		out["yarn"] = poseTransformCell(imW, 0, -1, 1.02, 0.98, 2.5, 0.88)
-	} else {
-		out["yarn"] = poseTransformCell(out["walk_right"], 0, -1, 1.02, 0.98, 2.0, 0.88)
+
+	walkRightKeys := [4]string{"walk_right_0", "walk_right_1", "walk_right_2", "walk_right_3"}
+	walkLeftKeys := [4]string{"walk_left_0", "walk_left_1", "walk_left_2", "walk_left_3"}
+	var wrProvided, wlProvided []*image.NRGBA
+	for _, k := range walkRightKeys {
+		if canon[k] != nil { wrProvided = append(wrProvided, canon[k]) }
 	}
-	pickOr("read", poseTransformCell(out["idle_open"], 0, 0, 1.01, 0.97, 0, 0.95))
-	pickOr("gaze", poseTransformCell(out["idle_open"], 0, -1, 1.0, 1.01, 2.5, 0.82))
-	return out
+	for _, k := range walkLeftKeys {
+		if canon[k] != nil { wlProvided = append(wlProvided, canon[k]) }
+	}
+
+	var meta progressiveSheetMeta
+	if len(wrProvided) >= 2 {
+		meta.walkFrames = len(wrProvided)
+		for i, k := range walkRightKeys {
+			if im := canon[k]; im != nil {
+				out[k] = cloneNRGBACell(im)
+			} else {
+				out[k] = cloneNRGBACell(wrProvided[i%len(wrProvided)])
+			}
+		}
+	} else {
+		meta.walkFrames = 1
+		var baseWR *image.NRGBA
+		if len(wrProvided) == 1 {
+			baseWR = cloneNRGBACell(wrProvided[0])
+		} else if len(wlProvided) >= 1 {
+			baseWR = mirrorNRGBACell(wlProvided[0])
+		} else {
+			baseWR = poseTransformCell(out["idle_open"], 2, -2, 1.01, 0.99, -2.5, 0.92)
+		}
+		out["walk_right_0"] = baseWR
+		out["walk_right_1"] = poseTransformCell(baseWR, 1, -3, 0.99, 1.02, -1.8, 0.90)
+		out["walk_right_2"] = poseTransformCell(baseWR, 0, -1, 1.01, 0.99, 0.8, 0.90)
+		out["walk_right_3"] = poseTransformCell(baseWR, -1, -3, 0.99, 1.02, 1.6, 0.90)
+	}
+
+	if len(wlProvided) >= 2 {
+		meta.asymmetric = true
+		for i, k := range walkLeftKeys {
+			if im := canon[k]; im != nil {
+				out[k] = cloneNRGBACell(im)
+			} else {
+				out[k] = cloneNRGBACell(wlProvided[i%len(wlProvided)])
+			}
+		}
+	} else {
+		meta.asymmetric = false
+		if im := canon["walk_left_0"]; im != nil {
+			out["walk_left_0"] = cloneNRGBACell(im)
+		}
+	}
+
+	for _, k := range [4]string{"yarn_0", "yarn_1", "yarn_2", "yarn_3"} {
+		if im := canon[k]; im != nil {
+			out[k] = cloneNRGBACell(im)
+			meta.yarnFrames++
+		}
+	}
+
+	cardKeys := [4]string{"gaze_up", "gaze_right", "gaze_down", "gaze_left"}
+	diagKeys := [4]string{"gaze_ur", "gaze_dr", "gaze_dl", "gaze_ul"}
+	cardCnt, diagCnt := 0, 0
+	for _, k := range cardKeys {
+		if im := canon[k]; im != nil {
+			out[k] = cloneNRGBACell(im)
+			cardCnt++
+		}
+	}
+	for _, k := range diagKeys {
+		if im := canon[k]; im != nil {
+			out[k] = cloneNRGBACell(im)
+			diagCnt++
+		}
+	}
+	if diagCnt > 0 && (cardCnt+diagCnt) >= 2 {
+		meta.gazeDirs = 8
+	} else if cardCnt >= 2 {
+		meta.gazeDirs = 4
+	} else {
+		meta.gazeDirs = 0
+	}
+	return out, meta
 }
 
-func composeCodex8x11Sheet(poses map[string]*image.NRGBA) *image.NRGBA {
+func composeCodex8x11Sheet(poses map[string]*image.NRGBA, meta progressiveSheetMeta) *image.NRGBA {
 	const cols, rows = 8, 11
 	sheet := image.NewNRGBA(image.Rect(0, 0, cols*StandardCellW, rows*StandardCellH))
 	put := func(row, col int, cell *image.NRGBA) {
@@ -325,9 +415,8 @@ func composeCodex8x11Sheet(poses map[string]*image.NRGBA) *image.NRGBA {
 	}
 
 	idleOpen, idleBlink := poses["idle_open"], poses["idle_blink"]
-	walkR, walkL := poses["walk_right"], poses["walk_left"]
 	wave, jump, hold, tilt := poses["wave"], poses["jump"], poses["hold"], poses["tilt"]
-	sleep, yarn, read, gaze := poses["sleep"], poses["yarn"], poses["read"], poses["gaze"]
+	sleep, read := poses["sleep"], poses["read"]
 
 	put(0, 0, idleOpen)
 	put(0, 1, poseTransformCell(idleOpen, 0, 0, 1.006, 0.992, 0, 0.96))
@@ -338,17 +427,53 @@ func composeCodex8x11Sheet(poses map[string]*image.NRGBA) *image.NRGBA {
 	put(0, 6, idleOpen)
 	put(0, 7, poseTransformCell(idleOpen, 0, 0, 1.004, 0.995, 0, 0.96))
 
-	runDX := [8]int{0, 1, 2, 1, 0, -1, -2, -1}
-	runDY := [8]int{0, -3, -5, -2, 0, -3, -5, -2}
-	runSX := [8]float64{1.0, 0.985, 0.975, 1.01, 1.02, 0.985, 0.975, 1.01}
-	runSY := [8]float64{1.0, 1.02, 1.03, 0.99, 0.975, 1.02, 1.03, 0.99}
-	runDeg := [8]float64{0, -2.2, -1.0, 1.8, 0, 2.0, 1.0, -1.6}
-	for c := 0; c < 8; c++ {
-		if c == 0 {
-			put(1, 0, walkR); put(2, 0, walkL)
-		} else {
-			put(1, c, poseTransformCell(walkR, runDX[c], runDY[c], runSX[c], runSY[c], runDeg[c], 0.90))
-			put(2, c, poseTransformCell(walkL, -runDX[c], runDY[c], runSX[c], runSY[c], -runDeg[c], 0.90))
+	var row1Cells [8]*image.NRGBA
+	gaitBounceDY := [8]int{0, -2, 0, -2, 0, -2, 0, -2}
+	if meta.walkFrames >= 2 {
+		wr := [4]*image.NRGBA{poses["walk_right_0"], poses["walk_right_1"], poses["walk_right_2"], poses["walk_right_3"]}
+		for c := 0; c < 8; c++ {
+			base := wr[c%4]
+			if base == nil { base = wr[0] }
+			cell := base
+			if gaitBounceDY[c] != 0 {
+				cell = poseTransformCell(base, 0, gaitBounceDY[c], 1.0, 1.0, 0, 0.92)
+			}
+			row1Cells[c] = cell
+			put(1, c, cell)
+		}
+	} else {
+		walkR := poses["walk_right_0"]
+		runDX := [8]int{0, 1, 2, 1, 0, -1, -2, -1}
+		runDY := [8]int{0, -3, -5, -2, 0, -3, -5, -2}
+		runSX := [8]float64{1.0, 0.985, 0.975, 1.01, 1.02, 0.985, 0.975, 1.01}
+		runSY := [8]float64{1.0, 1.02, 1.03, 0.99, 0.975, 1.02, 1.03, 0.99}
+		runDeg := [8]float64{0, -2.2, -1.0, 1.8, 0, 2.0, 1.0, -1.6}
+		for c := 0; c < 8; c++ {
+			var cell *image.NRGBA
+			if c == 0 {
+				cell = walkR
+			} else {
+				cell = poseTransformCell(walkR, runDX[c], runDY[c], runSX[c], runSY[c], runDeg[c], 0.90)
+			}
+			row1Cells[c] = cell
+			put(1, c, cell)
+		}
+	}
+
+	if meta.asymmetric {
+		wl := [4]*image.NRGBA{poses["walk_left_0"], poses["walk_left_1"], poses["walk_left_2"], poses["walk_left_3"]}
+		for c := 0; c < 8; c++ {
+			base := wl[c%4]
+			if base == nil { base = wl[0] }
+			cell := base
+			if gaitBounceDY[c] != 0 {
+				cell = poseTransformCell(base, 0, gaitBounceDY[c], 1.0, 1.0, 0, 0.92)
+			}
+			put(2, c, cell)
+		}
+	} else {
+		for c := 0; c < 8; c++ {
+			put(2, c, mirrorNRGBACell(row1Cells[c]))
 		}
 	}
 
@@ -378,10 +503,33 @@ func composeCodex8x11Sheet(poses map[string]*image.NRGBA) *image.NRGBA {
 		if c == 0 { put(6, 0, sleep) } else { put(6, c, poseTransformCell(sleep, 0, 0, sleepSX[c], sleepSY[c], 0, 0.96)) }
 	}
 
-	yarnDY := [8]int{0, 0, -2, -3, -1, 0, -2, -1}
-	yarnDeg := [8]float64{-1.5, 0, 2.5, 3.5, 1.0, -2.0, -3.0, -1.0}
-	for c := 0; c < 8; c++ {
-		if c == 1 { put(7, c, yarn) } else { put(7, c, poseTransformCell(yarn, 0, yarnDY[c], 1.0, 1.0, yarnDeg[c], 0.90)) }
+	if meta.yarnFrames >= 2 {
+		var avail []*image.NRGBA
+		for _, k := range [4]string{"yarn_0", "yarn_1", "yarn_2", "yarn_3"} {
+			if poses[k] != nil { avail = append(avail, poses[k]) }
+		}
+		var yn [4]*image.NRGBA
+		for i, k := range [4]string{"yarn_0", "yarn_1", "yarn_2", "yarn_3"} {
+			if poses[k] != nil { yn[i] = poses[k] } else { yn[i] = avail[i%len(avail)] }
+		}
+		yarnMap := [8]int{0, 0, 1, 1, 2, 2, 3, 3}
+		for c := 0; c < 8; c++ {
+			put(7, c, yn[yarnMap[c]])
+		}
+	} else {
+		yarnBase := poses["yarn_0"]
+		if yarnBase == nil {
+			if wave != nil {
+				yarnBase = poseTransformCell(wave, 0, -1, 1.02, 0.98, 2.5, 0.88)
+			} else {
+				yarnBase = poseTransformCell(idleOpen, 0, -1, 1.02, 0.98, 2.0, 0.88)
+			}
+		}
+		yarnDY := [8]int{0, 0, -2, -3, -1, 0, -2, -1}
+		yarnDeg := [8]float64{-1.5, 0, 2.5, 3.5, 1.0, -2.0, -3.0, -1.0}
+		for c := 0; c < 8; c++ {
+			if c == 1 { put(7, c, yarnBase) } else { put(7, c, poseTransformCell(yarnBase, 0, yarnDY[c], 1.0, 1.0, yarnDeg[c], 0.90)) }
+		}
 	}
 
 	readDX := [8]int{-1, 0, 1, 1, 0, -1, -1, 0}
@@ -390,20 +538,83 @@ func composeCodex8x11Sheet(poses map[string]*image.NRGBA) *image.NRGBA {
 		if c == 1 { put(8, c, read) } else { put(8, c, poseTransformCell(read, readDX[c], 0, 1.0, readSY[c], 0, 0.95)) }
 	}
 
-	gaze9DX := [8]int{0, 0, 2, 3, 3, 2, 1, 0}
-	gaze9DY := [8]int{-2, 0, -1, 0, 1, 1, 1, 1}
-	gaze9Deg := [8]float64{0, 0, -2.0, -3.0, -2.5, -1.5, -1.0, 0}
-	gaze10DX := [8]int{0, -1, -2, -3, -3, -2, -1, 0}
-	gaze10DY := [8]int{1, 1, 1, 0, -1, -1, -2, -2}
-	gaze10Deg := [8]float64{0, 1.0, 1.8, 2.8, 3.0, 2.2, 1.2, 0.5}
-	for c := 0; c < 8; c++ {
-		if c == 1 { put(9, c, gaze) } else { put(9, c, poseTransformCell(gaze, gaze9DX[c], gaze9DY[c], 1.0, 1.0, gaze9Deg[c], 0.86)) }
-		put(10, c, poseTransformCell(gaze, gaze10DX[c], gaze10DY[c], 1.0, 1.0, gaze10Deg[c], 0.86))
+	putSector := func(sec int, cell *image.NRGBA) {
+		sec = ((sec % 16) + 16) % 16
+		if sec < 8 { put(9, sec, cell) } else { put(10, sec-8, cell) }
+	}
+	firstCell := func(cands ...*image.NRGBA) *image.NRGBA {
+		for _, c := range cands {
+			if c != nil { return c }
+		}
+		return idleOpen
+	}
+
+	if meta.gazeDirs >= 8 {
+		gUp := firstCell(poses["gaze_up"], idleOpen)
+		gRight := firstCell(poses["gaze_right"])
+		gLeft := poses["gaze_left"]
+		if gLeft == nil && poses["gaze_right"] != nil { gLeft = mirrorNRGBACell(poses["gaze_right"]) }
+		if poses["gaze_right"] == nil && gLeft != nil { gRight = mirrorNRGBACell(gLeft) }
+		gLeft = firstCell(gLeft, idleOpen)
+		gDown := firstCell(poses["gaze_down"], idleOpen)
+		gUR := firstCell(poses["gaze_ur"], gRight, gUp)
+		gDR := firstCell(poses["gaze_dr"], gRight, gDown)
+		gDL := firstCell(poses["gaze_dl"], gLeft, gDown)
+		gUL := firstCell(poses["gaze_ul"], gLeft, gUp)
+		dirs8 := [8]*image.NRGBA{gUp, gUR, gRight, gDR, gDown, gDL, gLeft, gUL}
+		for sec := 0; sec < 16; sec++ {
+			dirIdx := ((sec + 1) / 2) % 8
+			putSector(sec, dirs8[dirIdx])
+		}
+	} else if meta.gazeDirs >= 4 {
+		gUp := firstCell(poses["gaze_up"], idleOpen)
+		gRight := poses["gaze_right"]
+		gLeft := poses["gaze_left"]
+		if gLeft == nil && gRight != nil { gLeft = mirrorNRGBACell(gRight) }
+		if gRight == nil && gLeft != nil { gRight = mirrorNRGBACell(gLeft) }
+		gRight = firstCell(gRight, idleOpen)
+		gLeft = firstCell(gLeft, idleOpen)
+		gDown := firstCell(poses["gaze_down"], idleOpen)
+		for _, s := range []int{0, 15, 1} { putSector(s, gUp) }
+		for _, s := range []int{2, 3, 4, 5} { putSector(s, gRight) }
+		for _, s := range []int{6, 7, 8, 9} { putSector(s, gDown) }
+		for _, s := range []int{10, 11, 12, 13, 14} { putSector(s, gLeft) }
+	} else {
+		gBase := firstCell(poses["gaze_up"], idleOpen)
+		for sec := 0; sec < 16; sec++ {
+			putSector(sec, gBase)
+		}
 	}
 	return sheet
 }
 
-// CommitBatchesCat 支持传入 1~3 批（4~12 格）标准动作槽位，同步无损备份 poses/<variantId>/<key>.png 并合成 codex-v2-8x11 (1536×2288) 精灵表。
+func loadSavedVariantPosesFromDisk(packDir, varID string) map[string]*image.NRGBA {
+	out := make(map[string]*image.NRGBA, 28)
+	tryLoad := func(diskKey, dstKey string) {
+		if _, exists := out[dstKey]; exists { return }
+		if pPath, ok := ResolveSafeChild(packDir, path.Join("poses", varID, diskKey+".png")); ok {
+			if raw, err := os.ReadFile(pPath); err == nil {
+				if im, _, derr := image.Decode(bytes.NewReader(raw)); derr == nil {
+					if norm, nerr := normalizePoseCell192x208(toNRGBA(im)); nerr == nil {
+						out[dstKey] = norm
+					}
+				}
+			}
+		}
+	}
+	for _, spec := range AllBatchPoseSpecs {
+		tryLoad(spec.Key, spec.Key)
+	}
+	for _, spec := range OptionalBatchPoseSpecs {
+		tryLoad(spec.Key, spec.Key)
+	}
+	for legacyKey, canonKey := range LegacyPoseKeyAliases {
+		tryLoad(legacyKey, canonKey)
+	}
+	return out
+}
+
+// CommitBatchesCat 支持渐进式核心 12 格 + 可选进阶格（毛线 4 格、张望 4/8 向、不对称左走 4 格），自动跨动作体量归一化并合成 codex-v2-8x11 (1536×2288) 精灵表。
 func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVariant, error) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
@@ -438,28 +649,30 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 	varID := rawVarID
 	if !IsValidIdentifier(varID) { varID = MakeSafeSlug(varName, "cat") }
 
-	mergedPoses := make(map[string]*image.NRGBA, 12)
-	for _, spec := range AllBatchPoseSpecs {
-		if pPath, ok := ResolveSafeChild(packDir, path.Join("poses", varID, spec.Key+".png")); ok {
-			if raw, err := os.ReadFile(pPath); err == nil {
-				if im, _, derr := image.Decode(bytes.NewReader(raw)); derr == nil {
-					if norm, nerr := normalizePoseCell192x208(toNRGBA(im)); nerr == nil { mergedPoses[spec.Key] = norm }
-				}
+	mergedPoses := loadSavedVariantPosesFromDisk(packDir, varID)
+
+	frameInputs := make(map[string]string, 16)
+	hasExplicitFrames := false
+	for k, rawB64 := range req.Frames {
+		if strings.TrimSpace(rawB64) != "" {
+			hasExplicitFrames = true
+			ck := CanonicalPoseKey(k)
+			if k == ck || frameInputs[ck] == "" {
+				frameInputs[ck] = rawB64
+			}
+		}
+	}
+	if !hasExplicitFrames {
+		for i, rawB64 := range req.Poses {
+			if i < len(AllBatchPoseSpecs) && strings.TrimSpace(rawB64) != "" {
+				frameInputs[AllBatchPoseSpecs[i].Key] = rawB64
 			}
 		}
 	}
 
-	frameInputs := make(map[string]string, 12)
-	for i, rawB64 := range req.Poses {
-		if i < len(AllBatchPoseSpecs) && strings.TrimSpace(rawB64) != "" { frameInputs[AllBatchPoseSpecs[i].Key] = rawB64 }
-	}
-	for k, rawB64 := range req.Frames {
-		if strings.TrimSpace(rawB64) != "" { frameInputs[strings.TrimSpace(k)] = rawB64 }
-	}
-
 	incomingCount := 0
 	for k, rawB64 := range frameInputs {
-		key := strings.TrimSpace(k)
+		key := CanonicalPoseKey(k)
 		if !IsKnownPoseKey(key) || strings.TrimSpace(rawB64) == "" { continue }
 		im, err := decodeNRGBAFromBase64(rawB64)
 		if err != nil {
@@ -474,16 +687,33 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 		return PetPack{}, PetVariant{}, newWorkshopErr(400, "missing_frames", "请至少传入 1 张有效动作帧")
 	}
 
-	resolved := resolveTwelvePoses(mergedPoses)
-	for _, spec := range AllBatchPoseSpecs {
-		poseDst, ok := ResolveSafeChild(packDir, path.Join("poses", varID, spec.Key+".png"))
-		if !ok { return PetPack{}, PetVariant{}, errors.New("动作帧备份路径无效") }
-		pngBytes, err := encodePNGBytes(resolved[spec.Key])
-		if err != nil { return PetPack{}, PetVariant{}, err }
-		if err := atomicWriteFile(poseDst, pngBytes); err != nil { return PetPack{}, PetVariant{}, err }
+	if !req.SkipAutoNormalize {
+		mergedPoses, _ = NormalizeAcrossPoses(mergedPoses)
 	}
 
-	sheetBytes, err := encodePNGBytes(composeCodex8x11Sheet(resolved))
+	resolved, meta := resolveProgressivePoses(mergedPoses)
+	savePosePNG := func(key string, cell *image.NRGBA) error {
+		if cell == nil { return nil }
+		poseDst, ok := ResolveSafeChild(packDir, path.Join("poses", varID, key+".png"))
+		if !ok { return errors.New("动作帧备份路径无效") }
+		pngBytes, err := encodePNGBytes(cell)
+		if err != nil { return err }
+		return atomicWriteFile(poseDst, pngBytes)
+	}
+	for _, spec := range AllBatchPoseSpecs {
+		if err := savePosePNG(spec.Key, resolved[spec.Key]); err != nil {
+			return PetPack{}, PetVariant{}, err
+		}
+	}
+	for _, spec := range OptionalBatchPoseSpecs {
+		if im := resolved[spec.Key]; im != nil {
+			if err := savePosePNG(spec.Key, im); err != nil {
+				return PetPack{}, PetVariant{}, err
+			}
+		}
+	}
+
+	sheetBytes, err := encodePNGBytes(composeCodex8x11Sheet(resolved, meta))
 	if err != nil { return PetPack{}, PetVariant{}, err }
 	assetRel := varID + "/spritesheet.png"
 	assetDst, ok := ResolveSafeChild(packDir, assetRel)
@@ -503,7 +733,8 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 	newVar := PetVariant{
 		ID: varID, Name: varName, Color: colHex, Thumb: thumbRel, Asset: assetRel,
 		Layout: "codex-v2-8x11", FrameWidth: StandardCellW, FrameHeight: StandardCellH,
-		Cols: 8, Rows: 11, Asymmetric: true,
+		Cols: 8, Rows: 11, Asymmetric: meta.asymmetric,
+		WalkFrames: meta.walkFrames, YarnFrames: meta.yarnFrames, GazeDirs: meta.gazeDirs,
 	}
 
 	var pack PetPack
@@ -565,8 +796,8 @@ func extractNormalizedSheetCell(sheet *image.NRGBA, cols, rows, row, col int, fl
 	return dst
 }
 
-func extractTwelvePosesFromSheet(sheet *image.NRGBA, v PetVariant) map[string]*image.NRGBA {
-	out := make(map[string]*image.NRGBA, 12)
+func extractPosesFromSheet(sheet *image.NRGBA, v PetVariant) map[string]*image.NRGBA {
+	out := make(map[string]*image.NRGBA, 28)
 	layout := strings.TrimSpace(v.Layout)
 	cols, rows := maxInt(1, v.Cols), maxInt(1, v.Rows)
 	if layout == "single-image" || (cols == 1 && rows == 1) {
@@ -574,11 +805,10 @@ func extractTwelvePosesFromSheet(sheet *image.NRGBA, v PetVariant) map[string]*i
 		blink := cloneNRGBACell(base)
 		applyProceduralBlinkHint(blink)
 		out["idle_open"], out["idle_blink"] = base, blink
-		out["walk_right"], out["walk_left"] = cloneNRGBACell(base), mirrorNRGBACell(base)
-		for _, k := range []string{"wave", "jump", "hold", "tilt", "yarn", "read", "gaze"} {
+		out["read"], out["sleep"] = cloneNRGBACell(base), cloneNRGBACell(blink)
+		for _, k := range []string{"wave", "jump", "hold", "tilt", "walk_right_0", "walk_right_1", "walk_right_2", "walk_right_3"} {
 			out[k] = cloneNRGBACell(base)
 		}
-		out["sleep"] = cloneNRGBACell(blink)
 		return out
 	}
 
@@ -592,11 +822,12 @@ func extractTwelvePosesFromSheet(sheet *image.NRGBA, v PetVariant) map[string]*i
 			return cloneNRGBACell(idle)
 		}
 		out["idle_open"], out["idle_blink"] = idle, pickOrIdle(0, 1, false)
-		out["walk_right"], out["walk_left"] = pickOrIdle(1, 0, false), pickOrIdle(1, 0, true)
+		out["read"], out["sleep"] = pickOrIdle(2, 1, false), pickOrIdle(2, 2, false)
 		out["wave"], out["jump"] = pickOrIdle(0, 2, false), pickOrIdle(0, 2, false)
 		out["hold"], out["tilt"] = pickOrIdle(0, 3, false), pickOrIdle(0, 3, false)
-		out["sleep"], out["yarn"], out["read"] = pickOrIdle(2, 2, false), pickOrIdle(2, 0, false), pickOrIdle(2, 1, false)
-		out["gaze"] = cloneNRGBACell(idle)
+		for i := 0; i < 4; i++ {
+			out[fmt.Sprintf("walk_right_%d", i)] = pickOrIdle(1, i, false)
+		}
 		return out
 	}
 
@@ -615,28 +846,42 @@ func extractTwelvePosesFromSheet(sheet *image.NRGBA, v PetVariant) map[string]*i
 
 	out["idle_open"] = idle
 	out["idle_blink"] = pick([][2]int{{0, 2}, {0, 1}, {0, 0}}, false)
-	out["walk_right"] = pick([][2]int{{1, 0}, {1, 1}}, false)
-	if (v.Asymmetric || layout == "codex-v2-8x11") && rows >= 3 {
-		if wl := extractNormalizedSheetCell(sheet, cols, rows, 2, 0, false); countCellOpaquePixels(wl) >= 6 {
-			out["walk_left"] = wl
-		} else {
-			out["walk_left"] = mirrorNRGBACell(out["walk_right"])
-		}
-	} else {
-		out["walk_left"] = mirrorNRGBACell(out["walk_right"])
-	}
+	out["read"] = pick([][2]int{{8, 1}, {8, 0}}, false)
+	out["sleep"] = pick([][2]int{{6, 0}, {6, 1}}, false)
 	out["wave"] = pick([][2]int{{3, 1}, {3, 0}}, false)
 	out["jump"] = pick([][2]int{{4, 2}, {4, 1}, {4, 0}}, false)
 	out["hold"] = pick([][2]int{{4, 5}, {4, 6}, {4, 2}}, false)
 	out["tilt"] = pick([][2]int{{5, 1}, {5, 0}}, false)
-	out["sleep"] = pick([][2]int{{6, 0}, {6, 1}}, false)
-	out["yarn"] = pick([][2]int{{7, 1}, {7, 0}}, false)
-	out["read"] = pick([][2]int{{8, 1}, {8, 0}}, false)
-	out["gaze"] = pick([][2]int{{9, 1}, {9, 0}, {10, 1}}, false)
+	for i := 0; i < 4; i++ {
+		out[fmt.Sprintf("walk_right_%d", i)] = pick([][2]int{{1, i}, {1, 0}}, false)
+	}
+	legacyFull8x11 := (v.Layout == "codex-v2-8x11" || v.Layout == "") && v.WalkFrames == 0 && v.YarnFrames == 0 && v.GazeDirs == 0 && rows >= 11
+	if v.Asymmetric && (v.WalkFrames >= 2 || legacyFull8x11) && rows >= 3 {
+		for i := 0; i < 4; i++ {
+			out[fmt.Sprintf("walk_left_%d", i)] = pick([][2]int{{2, i}, {2, 0}}, false)
+		}
+	}
+	if (v.YarnFrames >= 2 || legacyFull8x11) && rows >= 8 {
+		for i := 0; i < 4; i++ {
+			out[fmt.Sprintf("yarn_%d", i)] = pick([][2]int{{7, i * 2}, {7, 0}}, false)
+		}
+	}
+	if (v.GazeDirs >= 4 || legacyFull8x11) && rows >= 11 {
+		out["gaze_up"] = pick([][2]int{{9, 0}}, false)
+		out["gaze_right"] = pick([][2]int{{9, 4}}, false)
+		out["gaze_down"] = pick([][2]int{{10, 0}}, false)
+		out["gaze_left"] = pick([][2]int{{10, 4}}, false)
+		if v.GazeDirs >= 8 || legacyFull8x11 {
+			out["gaze_ur"] = pick([][2]int{{9, 2}}, false)
+			out["gaze_dr"] = pick([][2]int{{9, 6}}, false)
+			out["gaze_dl"] = pick([][2]int{{10, 2}}, false)
+			out["gaze_ul"] = pick([][2]int{{10, 6}}, false)
+		}
+	}
 	return out
 }
 
-// ReadCatPoses 读取任意猫咪（含大黑、8x11、4x3、单图老猫及 2.0 分批精修猫）的 12 个精修动作槽位 PNG Base64 DataURL。
+// ReadCatPoses 读取任意猫咪（含大黑、8x11、4x3、单图老猫、旧 12 格猫及 2.0 渐进多帧猫）的所有核心 12 格与已存进阶格 PNG Base64 DataURL。
 func (ps *PackStore) ReadCatPoses(packID, variantID string) (CatPosesResponse, error) {
 	reqPackID, reqVarID := strings.TrimSpace(packID), strings.TrimSpace(variantID)
 	if reqPackID == "" && reqVarID == "" {
@@ -671,19 +916,33 @@ func (ps *PackStore) ReadCatPoses(packID, variantID string) (CatPosesResponse, e
 	}
 	if chosenVar == nil { return CatPosesResponse{}, newWorkshopErr(404, "variant_not_found", "未找到指定猫咪角色") }
 
-	frames := make(map[string]string, 12)
+	frames := make(map[string]string, 28)
 	if !chosenPack.IsTemplate {
 		packDir := filepath.Join(ps.PacksDir, chosenPack.ID)
-		for _, spec := range AllBatchPoseSpecs {
-			if pPath, ok := ResolveSafeChild(packDir, path.Join("poses", chosenVar.ID, spec.Key+".png")); ok {
+		tryReadFile := func(diskKey, dstKey string) {
+			if _, exists := frames[dstKey]; exists { return }
+			if pPath, ok := ResolveSafeChild(packDir, path.Join("poses", chosenVar.ID, diskKey+".png")); ok {
 				if raw, err := os.ReadFile(pPath); err == nil && len(raw) > 0 {
-					frames[spec.Key] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)
+					frames[dstKey] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)
 				}
 			}
 		}
+		for _, spec := range AllBatchPoseSpecs {
+			tryReadFile(spec.Key, spec.Key)
+		}
+		for _, spec := range OptionalBatchPoseSpecs {
+			tryReadFile(spec.Key, spec.Key)
+		}
+		for legacyKey, canonKey := range LegacyPoseKeyAliases {
+			tryReadFile(legacyKey, canonKey)
+		}
 	}
 
-	if len(frames) < len(AllBatchPoseSpecs) {
+	needExtract := false
+	for _, spec := range AllBatchPoseSpecs {
+		if _, ok := frames[spec.Key]; !ok { needExtract = true; break }
+	}
+	if needExtract {
 		var rawAsset []byte
 		if chosenPack.IsTemplate {
 			rawAsset, _ = ps.ReadTemplateBytes(chosenPack.ID, chosenVar.Asset)
@@ -695,7 +954,7 @@ func (ps *PackStore) ReadCatPoses(packID, variantID string) (CatPosesResponse, e
 			if im, _, err := image.Decode(bytes.NewReader(rawAsset)); err == nil { sheet = toNRGBA(im) }
 		}
 		if sheet == nil { sheet = makeFallbackCatImage() }
-		extracted := extractTwelvePosesFromSheet(sheet, *chosenVar)
+		extracted := extractPosesFromSheet(sheet, *chosenVar)
 		for _, spec := range AllBatchPoseSpecs {
 			if _, exists := frames[spec.Key]; exists { continue }
 			cell := extracted[spec.Key]
@@ -703,6 +962,14 @@ func (ps *PackStore) ReadCatPoses(packID, variantID string) (CatPosesResponse, e
 			durl, err := encodePNGDataURL(cell)
 			if err != nil { return CatPosesResponse{}, err }
 			frames[spec.Key] = durl
+		}
+		for _, spec := range OptionalBatchPoseSpecs {
+			if _, exists := frames[spec.Key]; exists { continue }
+			if cell := extracted[spec.Key]; cell != nil {
+				if durl, err := encodePNGDataURL(cell); err == nil {
+					frames[spec.Key] = durl
+				}
+			}
 		}
 	}
 

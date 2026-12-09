@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -29,11 +30,12 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		var in struct {
-			ImageBase64  string `json:"imageBase64"`
-			PNGBase64    string `json:"pngBase64"`
-			ImageDataURL string `json:"imageDataUrl"`
-			DataURL      string `json:"dataUrl"`
-			BatchIndex   int    `json:"batchIndex"`
+			ImageBase64  string   `json:"imageBase64"`
+			PNGBase64    string   `json:"pngBase64"`
+			ImageDataURL string   `json:"imageDataUrl"`
+			DataURL      string   `json:"dataUrl"`
+			BatchIndex   int      `json:"batchIndex"`
+			Keys         []string `json:"keys"`
 		}
 		if json.Unmarshal(raw, &in) != nil {
 			writeJSONError(w, http.StatusBadRequest, "参数无效")
@@ -57,9 +59,13 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 				writeJSONError(w, http.StatusInternalServerError, err.Error())
 				return true
 			}
+			key := specs[i].Key
+			if i < len(in.Keys) && strings.TrimSpace(in.Keys[i]) != "" {
+				key = CanonicalPoseKey(in.Keys[i])
+			}
 			outCells[i] = BatchSliceCell{
 				Slot:          specs[i].Slot,
-				Key:           specs[i].Key,
+				Key:           key,
 				Label:         specs[i].Label,
 				PreviewBase64: durl,
 			}
@@ -71,6 +77,72 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			"bgStripped":    stripped,
 			"dominantColor": domHex,
 			"cells":         outCells,
+		})
+		return true
+
+	case r.Method == http.MethodPost && p == "/api/workshop/normalize-poses":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return true
+		}
+		var in struct {
+			Poses []struct {
+				Key          string `json:"key"`
+				ImageBase64  string `json:"imageBase64"`
+				PNGBase64    string `json:"pngBase64"`
+				ImageDataURL string `json:"imageDataUrl"`
+				DataURL      string `json:"dataUrl"`
+			} `json:"poses"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "参数无效: "+err.Error())
+			return true
+		}
+		if len(in.Poses) == 0 {
+			writeJSONError(w, http.StatusBadRequest, "请至少传入 1 张动作帧")
+			return true
+		}
+		poseMap := make(map[string]*image.NRGBA, len(in.Poses))
+		orderedKeys := make([]string, 0, len(in.Poses))
+		for _, item := range in.Poses {
+			rawImg := firstNonEmpty(item.ImageBase64, item.PNGBase64, item.ImageDataURL, item.DataURL)
+			key := strings.TrimSpace(item.Key)
+			if key == "" || rawImg == "" {
+				continue
+			}
+			im, err := decodeNRGBAFromBase64(rawImg)
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("动作槽位 %s 图片无效: %v", key, err))
+				return true
+			}
+			norm, err := normalizePoseCell192x208(im)
+			if err != nil {
+				writeWorkshopError(w, err)
+				return true
+			}
+			if _, seen := poseMap[key]; !seen {
+				orderedKeys = append(orderedKeys, key)
+			}
+			poseMap[key] = norm
+		}
+		normImgs, scales := NormalizeAcrossPoses(poseMap)
+		outList := make([]map[string]any, 0, len(orderedKeys))
+		for _, key := range orderedKeys {
+			durl, err := encodePNGDataURL(normImgs[key])
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return true
+			}
+			outList = append(outList, map[string]any{
+				"key":          key,
+				"imageBase64":  durl,
+				"scaleApplied": math.Round(scales[key]*10000.0) / 10000.0,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"poses": outList,
 		})
 		return true
 

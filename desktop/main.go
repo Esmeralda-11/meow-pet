@@ -24,28 +24,31 @@ type approvalOutcome struct {
 }
 
 type AppController struct {
-	mu              sync.Mutex
-	store           *PackStore
-	port            int
-	headless        bool
-	startTime       time.Time
-	settings        PetSettings
-	status          string
-	badge           string
-	thinkingText    string
-	speechText      string
-	clientSource    string
-	telemetry       TelemetryInfo
-	subagents       []SubagentItem
-	nextHydrationAt time.Time
-	lastBedtimeDate string
-	approvals       map[string]*approvalSlot
-	approvalOrd     []string
-	atlasCache      map[string]*SpriteAtlas
-	bridge          *BridgeServer
-	overlay         *OverlayHost
-	quitCh          chan struct{}
-	once            sync.Once
+	mu                  sync.Mutex
+	store               *PackStore
+	port                int
+	headless            bool
+	startTime           time.Time
+	settings            PetSettings
+	status              string
+	badge               string
+	thinkingText        string
+	speechText          string
+	clientSource        string
+	telemetry           TelemetryInfo
+	sessionStartAt      time.Time
+	sessionCompletedAt  time.Time
+	testTelemetryActive bool
+	subagents           []SubagentItem
+	nextHydrationAt     time.Time
+	lastBedtimeDate     string
+	approvals           map[string]*approvalSlot
+	approvalOrd         []string
+	atlasCache          map[string]*SpriteAtlas
+	bridge              *BridgeServer
+	overlay             *OverlayHost
+	quitCh              chan struct{}
+	once                sync.Once
 }
 
 func NewAppController(port int, headless bool) *AppController {
@@ -88,6 +91,27 @@ func (c *AppController) resetHydrationTimerLocked(now time.Time) {
 	} else {
 		c.nextHydrationAt = time.Time{}
 	}
+}
+
+func (c *AppController) refreshLiveTelemetryLocked(now time.Time) TelemetryInfo {
+	if c.testTelemetryActive {
+		return c.telemetry
+	}
+	if !c.sessionCompletedAt.IsZero() {
+		if !isActiveWork(c.status) && now.Sub(c.sessionCompletedAt) >= 12*time.Second {
+			c.sessionStartAt = time.Time{}
+			c.sessionCompletedAt = time.Time{}
+			c.telemetry = TelemetryInfo{}
+		}
+		return c.telemetry
+	}
+	if !c.sessionStartAt.IsZero() && isActiveWork(c.status) {
+		elapsed := maxInt(1, int(now.Sub(c.sessionStartAt).Seconds()))
+		if elapsed > c.telemetry.SessionDurationSec {
+			c.telemetry.SessionDurationSec = elapsed
+		}
+	}
+	return c.telemetry
 }
 
 func (c *AppController) runCareReminderLoop() {
@@ -139,6 +163,7 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 	packs := c.store.Packs()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	tel := c.refreshLiveTelemetryLocked(time.Now())
 	var active *PetPack
 	for i := range packs {
 		if packs[i].ID == c.settings.PackID { cp := packs[i]; active = &cp; break }
@@ -153,13 +178,14 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 	return AppStateSnapshot{
 		OK: true, Settings: c.settings, Packs: packs, ActivePack: active,
 		Status: c.status, Badge: c.badge, ThinkingText: c.thinkingText, SpeechText: c.speechText,
-		ClientSource: c.clientSource, Telemetry: c.telemetry, Subagents: subs, PendingApprovals: pend,
+		ClientSource: c.clientSource, Telemetry: tel, Subagents: subs, PendingApprovals: pend,
 	}
 }
 
 func (c *AppController) RenderState() RenderSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	tel := c.refreshLiveTelemetryLocked(time.Now())
 	var subs []SubagentItem
 	if len(c.subagents) > 0 {
 		subs = make([]SubagentItem, len(c.subagents))
@@ -168,7 +194,7 @@ func (c *AppController) RenderState() RenderSnapshot {
 	return RenderSnapshot{
 		Settings: c.settings, Status: c.status, Badge: c.badge,
 		ThinkingText: c.thinkingText, SpeechText: c.speechText,
-		Telemetry: c.telemetry, Subagents: subs,
+		Telemetry: tel, Subagents: subs,
 	}
 }
 
@@ -205,8 +231,12 @@ func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings,
 	return next, nil
 }
 
+func (c *AppController) HandleEvent(ev PetEvent) {
+	c.ReceiveEvent(ev)
+}
 
 func (c *AppController) ReceiveEvent(ev PetEvent) {
+	now := time.Now()
 	c.mu.Lock()
 	if s := strings.TrimSpace(ev.Source); s != "" { c.clientSource = s }
 	if s := strings.TrimSpace(ev.Status); s != "" {
@@ -215,14 +245,52 @@ func (c *AppController) ReceiveEvent(ev PetEvent) {
 	} else if b := strings.TrimSpace(ev.Badge); b != "" { c.badge = b }
 	if ev.ThinkingText != "" { c.thinkingText = strings.TrimSpace(ev.ThinkingText) }
 	if s := strings.TrimSpace(ev.Text); s != "" { c.speechText = s }
-	if ev.Telemetry != nil { ev.Telemetry.Apply(&c.telemetry) }
+
+	evLow := strings.ToLower(strings.TrimSpace(ev.Event))
+	isSubOnly := evLow == "subagentstart" || evLow == "subagentupdate" || evLow == "subagentstop" || evLow == "subagentend"
+	enteringWork := !isSubOnly && (evLow == "preinvocation" || evLow == "userpromptsubmit" ||
+		evLow == "pretooluse" || evLow == "beforetool" || isActiveWork(c.status))
+	enteringStop := !isSubOnly && (evLow == "stop" || evLow == "postinvocation" ||
+		(strings.TrimSpace(ev.Status) != "" && c.status == "IDLE" && !enteringWork))
+
+	if enteringWork {
+		if c.testTelemetryActive {
+			c.telemetry = TelemetryInfo{}
+			c.testTelemetryActive = false
+		}
+		if !c.sessionCompletedAt.IsZero() {
+			c.sessionStartAt = now
+			c.sessionCompletedAt = time.Time{}
+			c.telemetry.ToolCalls = 0
+			c.telemetry.SessionDurationSec = 0
+		} else if c.sessionStartAt.IsZero() {
+			c.sessionStartAt = now
+		}
+		if evLow == "pretooluse" || evLow == "beforetool" ||
+			(strings.TrimSpace(ev.ToolName) != "" && evLow != "posttooluse" && evLow != "aftertool") {
+			c.telemetry.ToolCalls++
+		}
+		c.telemetry.SessionDurationSec = maxInt(1, int(now.Sub(c.sessionStartAt).Seconds()))
+		if src := strings.TrimSpace(ev.Source); src != "" {
+			c.telemetry.SourceLabel = src
+		}
+	} else if enteringStop {
+		if !c.sessionStartAt.IsZero() {
+			c.telemetry.SessionDurationSec = maxInt(1, int(now.Sub(c.sessionStartAt).Seconds()))
+			c.sessionCompletedAt = now
+		}
+	}
+
+	if ev.Telemetry != nil {
+		c.testTelemetryActive = false
+		ev.Telemetry.Apply(&c.telemetry)
+	}
 	if ev.Subagent != nil && strings.TrimSpace(ev.Subagent.ID) != "" {
 		item := *ev.Subagent
 		item.Status = normalizeStatus(item.Status)
-		now := float64(time.Now().Unix())
-		if item.UpdatedAt == 0 { item.UpdatedAt = now }
-		evLow := strings.ToLower(strings.TrimSpace(ev.Event))
-		if evLow == "subagentstop" || item.Status == "DONE" || item.Status == "STOPPED" {
+		nowUnix := float64(now.Unix())
+		if item.UpdatedAt == 0 { item.UpdatedAt = nowUnix }
+		if evLow == "subagentstop" || evLow == "subagentend" || item.Status == "DONE" || item.Status == "STOPPED" {
 			kept := make([]SubagentItem, 0, len(c.subagents))
 			for _, s := range c.subagents {
 				if s.ID != item.ID { kept = append(kept, s) }
@@ -234,7 +302,7 @@ func (c *AppController) ReceiveEvent(ev PetEvent) {
 				if c.subagents[i].ID == item.ID { c.subagents[i], replaced = item, true; break }
 			}
 			if !replaced {
-				if item.StartedAt == 0 { item.StartedAt = now }
+				if item.StartedAt == 0 { item.StartedAt = nowUnix }
 				c.subagents = append(c.subagents, item)
 			}
 		}
@@ -319,13 +387,39 @@ func (c *AppController) SpawnTestSubagents() []SubagentItem {
 	}
 	c.mu.Lock()
 	c.subagents, c.speechText = sample, "已生成 3 只测试子代理猫！"
+	if c.status == "IDLE" {
+		c.status, c.badge = "WORKING", "执行任务"
+	}
+	c.telemetry = TelemetryInfo{
+		ContextUsed:        54000,
+		ContextLimit:       128000,
+		ContextPercent:     54000.0 / 128000.0 * 100.0,
+		OverallTokPerSec:   64.5,
+		ToolCalls:          6,
+		SessionDurationSec: 48,
+		SourceLabel:        "test",
+	}
+	c.testTelemetryActive = true
 	c.mu.Unlock()
 	c.syncOverlay()
 	return sample
 }
 
 func (c *AppController) ClearSubagents() []SubagentItem {
-	c.mu.Lock(); c.subagents = nil; c.mu.Unlock(); c.syncOverlay()
+	c.mu.Lock()
+	c.subagents = nil
+	if c.testTelemetryActive || c.telemetry.SourceLabel == "test" {
+		c.telemetry = TelemetryInfo{}
+		c.testTelemetryActive = false
+		if c.speechText == "已生成 3 只测试子代理猫！" {
+			c.speechText = ""
+		}
+		if c.sessionStartAt.IsZero() && c.status == "WORKING" && c.badge == "执行任务" {
+			c.status, c.badge = "IDLE", "待命"
+		}
+	}
+	c.mu.Unlock()
+	c.syncOverlay()
 	return []SubagentItem{}
 }
 

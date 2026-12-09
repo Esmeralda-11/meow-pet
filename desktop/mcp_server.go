@@ -240,7 +240,128 @@ func RunMCPServer(in io.Reader, out io.Writer, port int) int {
 	return 0
 }
 
+func numFromMap(m map[string]any, keys ...string) (float64, bool) {
+	if m == nil { return 0, false }
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			if v > 0 { return v, true }
+		case int:
+			if v > 0 { return float64(v), true }
+		case string:
+			if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f > 0 { return f, true }
+		}
+	}
+	return 0, false
+}
+
+func parseTranscriptTailUsage(transcriptPath string, deadline time.Time) map[string]any {
+	p := strings.TrimSpace(transcriptPath)
+	if p == "" || !time.Now().Before(deadline) { return nil }
+	f, err := os.Open(p)
+	if err != nil { return nil }
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.IsDir() || fi.Size() <= 0 { return nil }
+	const maxTail = 4096
+	off := fi.Size() - maxTail
+	if off < 0 { off = 0 }
+	buf := make([]byte, fi.Size()-off)
+	n, _ := f.ReadAt(buf, off)
+	if n <= 0 { return nil }
+	lines := strings.Split(strings.TrimSpace(string(buf[:n])), "\n")
+	for i := len(lines) - 1; i >= 0 && time.Now().Before(deadline); i-- {
+		ln := strings.TrimSpace(lines[i])
+		if len(ln) < 2 || ln[0] != '{' { continue }
+		var obj map[string]any
+		if json.Unmarshal([]byte(ln), &obj) != nil { continue }
+		out := map[string]any{}
+		if pl, ok := obj["payload"].(map[string]any); ok {
+			if info, ok := pl["info"].(map[string]any); ok {
+				if cw, ok := numFromMap(info, "model_context_window", "context_limit", "max_context_tokens"); ok {
+					out["contextLimit"] = int(cw)
+				}
+				uMap, _ := info["last_token_usage"].(map[string]any)
+				if uMap == nil { uMap, _ = info["total_token_usage"].(map[string]any) }
+				if uMap != nil {
+					if inTok, ok := numFromMap(uMap, "input_tokens"); ok { out["inputTokens"] = int(inTok) }
+					if outTok, ok := numFromMap(uMap, "output_tokens"); ok { out["outputTokens"] = int(outTok) }
+					if cTok, ok := numFromMap(uMap, "cached_input_tokens", "cache_read_input_tokens"); ok { out["cacheReadTokens"] = int(cTok) }
+					if tot, ok := numFromMap(uMap, "total_tokens"); ok { out["contextUsed"] = int(tot) }
+				}
+			}
+		}
+		uMap, _ := obj["usage"].(map[string]any)
+		if uMap == nil {
+			if msg, ok := obj["message"].(map[string]any); ok { uMap, _ = msg["usage"].(map[string]any) }
+		}
+		if uMap != nil {
+			if inTok, ok := numFromMap(uMap, "input_tokens", "inputTokens", "prompt_tokens"); ok { out["inputTokens"] = int(inTok) }
+			if outTok, ok := numFromMap(uMap, "output_tokens", "outputTokens", "completion_tokens"); ok { out["outputTokens"] = int(outTok) }
+			if cTok, ok := numFromMap(uMap, "cache_read_input_tokens", "cache_read_tokens", "cacheReadTokens"); ok { out["cacheReadTokens"] = int(cTok) }
+			if cu, ok := numFromMap(uMap, "context_used", "contextUsed", "total_tokens"); ok { out["contextUsed"] = int(cu) }
+			if cl, ok := numFromMap(uMap, "context_limit", "contextLimit", "max_context_tokens"); ok { out["contextLimit"] = int(cl) }
+			if spd, ok := numFromMap(uMap, "overallTokPerSec", "tok_per_sec", "tokens_per_second"); ok { out["overallTokPerSec"] = spd }
+			if _, hasCU := out["contextUsed"]; !hasCU {
+				inV, _ := out["inputTokens"].(int)
+				outV, _ := out["outputTokens"].(int)
+				if inV+outV > 0 { out["contextUsed"] = inV + outV }
+			}
+		}
+		if len(out) > 0 { return out }
+	}
+	return nil
+}
+
+func extractHookTelemetryPatch(inMap map[string]any, source string, deadline time.Time) map[string]any {
+	if inMap == nil { return nil }
+	out := map[string]any{}
+	if tel, ok := inMap["telemetry"].(map[string]any); ok {
+		for k, v := range tel { out[k] = v }
+	}
+	sources := []map[string]any{inMap}
+	if u, ok := inMap["usage"].(map[string]any); ok { sources = append([]map[string]any{u}, sources...) }
+	if u, ok := inMap["token_usage"].(map[string]any); ok { sources = append([]map[string]any{u}, sources...) }
+
+	pickInt := func(dst string, keys ...string) {
+		if _, exists := out[dst]; exists { return }
+		for _, m := range sources {
+			if v, ok := numFromMap(m, keys...); ok { out[dst] = int(v); return }
+		}
+	}
+	pickFloat := func(dst string, keys ...string) {
+		if _, exists := out[dst]; exists { return }
+		for _, m := range sources {
+			if v, ok := numFromMap(m, keys...); ok { out[dst] = v; return }
+		}
+	}
+	pickInt("inputTokens", "input_tokens", "inputTokens", "prompt_tokens")
+	pickInt("outputTokens", "output_tokens", "outputTokens", "completion_tokens")
+	pickInt("cacheReadTokens", "cache_read_input_tokens", "cache_read_tokens", "cacheReadTokens", "cached_input_tokens")
+	pickInt("contextUsed", "context_used", "contextUsed", "total_tokens")
+	pickInt("contextLimit", "context_limit", "contextLimit", "max_context_tokens", "model_context_window")
+	pickFloat("overallTokPerSec", "overallTokPerSec", "tok_per_sec", "tokens_per_second")
+	pickFloat("streamTokPerSec", "streamTokPerSec", "stream_tok_per_sec")
+
+	for _, tk := range []string{"transcript_path", "transcriptPath", "rollout_path"} {
+		if tp, ok := inMap[tk].(string); ok && strings.TrimSpace(tp) != "" {
+			if tailUsage := parseTranscriptTailUsage(tp, deadline); len(tailUsage) > 0 {
+				for k, v := range tailUsage {
+					if _, exists := out[k]; !exists { out[k] = v }
+				}
+			}
+			break
+		}
+	}
+	if len(out) == 0 { return nil }
+	if _, hasSrc := out["sourceLabel"]; !hasSrc && strings.TrimSpace(source) != "" {
+		out["sourceLabel"] = strings.TrimSpace(source)
+	}
+	return out
+}
+
 func RunHookCLI(args []string, stdin io.Reader, port int) int {
+	parseDeadline := time.Now().Add(29 * time.Millisecond)
 	evArg, source := "", firstNonEmpty(os.Getenv("MEOW_PET_CLIENT"), "hook")
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
@@ -257,7 +378,11 @@ func RunHookCLI(args []string, stdin io.Reader, port int) int {
 	if readPipe {
 		ch := make(chan []byte, 1)
 		go func() { b, _ := io.ReadAll(io.LimitReader(stdin, 256*1024)); ch <- b }()
-		select { case raw := <-ch: _ = json.Unmarshal(bytes.TrimSpace(raw), &inMap); case <-time.After(45 * time.Millisecond): }
+		select {
+		case raw := <-ch:
+			_ = json.Unmarshal(bytes.TrimSpace(raw), &inMap)
+		case <-time.After(22 * time.Millisecond):
+		}
 	}
 	sf := func(keys ...string) string {
 		for _, k := range keys { if s, ok := inMap[k].(string); ok && strings.TrimSpace(s) != "" { return strings.TrimSpace(s) } }; return ""
@@ -266,9 +391,12 @@ func RunHookCLI(args []string, stdin io.Reader, port int) int {
 	if status == "" {
 		if low := strings.ToLower(evName); low == "stop" || low == "postinvocation" || low == "subagentstop" || low == "subagentend" { status = "IDLE" } else { status = "WORKING" }
 	}
-	payload := map[string]any{"source": firstNonEmpty(sf("source"), source), "event": evName, "status": status, "badge": sf("badge"), "text": sf("text"), "toolName": sf("tool_name", "toolName")}
+	effSource := firstNonEmpty(sf("source"), source)
+	payload := map[string]any{"source": effSource, "event": evName, "status": status, "badge": sf("badge"), "text": sf("text"), "toolName": sf("tool_name", "toolName")}
 	if sub, ok := inMap["subagent"]; ok { payload["subagent"] = sub }
-	if tel, ok := inMap["telemetry"]; ok { payload["telemetry"] = tel }
+	if tel := extractHookTelemetryPatch(inMap, effSource, parseDeadline); len(tel) > 0 {
+		payload["telemetry"] = tel
+	}
 	_, _ = mcpLoopbackJSON(port, http.MethodPost, "/api/event", payload, 600*time.Millisecond)
 	return 0
 }
