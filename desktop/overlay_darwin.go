@@ -91,7 +91,6 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -556,10 +555,6 @@ func goDarwinMenuAction(action *C.char) {
 		C.free(unsafe.Pointer(u))
 	case act == "quit":
 		o.ctrl.QuitApplication()
-	case strings.HasPrefix(act, "scale:"):
-		if sc, err := strconv.ParseFloat(strings.TrimPrefix(act, "scale:"), 64); err == nil && sc > 0 {
-			_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{MainScale: &sc})
-		}
 	case strings.HasPrefix(act, "cat:"):
 		if parts := strings.SplitN(strings.TrimPrefix(act, "cat:"), "/", 2); len(parts) == 2 {
 			p, v, show := parts[0], parts[1], false

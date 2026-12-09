@@ -128,25 +128,144 @@ func buildJSONSnippet(clientID, exePath string, port int) string {
 	return string(b)
 }
 
+func parseTOMLStringArray(raw string) []string {
+	s := strings.TrimSpace(raw)
+	l, r := strings.IndexByte(s, '['), strings.LastIndexByte(s, ']')
+	if l < 0 || r <= l {
+		return nil
+	}
+	inner := s[l+1 : r]
+	var out []string
+	for i := 0; i < len(inner); {
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == ',') {
+			i++
+		}
+		if i >= len(inner) {
+			break
+		}
+		q := inner[i]
+		if q == '"' {
+			j := i + 1
+			for esc := false; j < len(inner); j++ {
+				if esc {
+					esc = false
+				} else if inner[j] == '\\' {
+					esc = true
+				} else if inner[j] == '"' {
+					break
+				}
+			}
+			if j < len(inner) {
+				if uq, err := strconv.Unquote(inner[i : j+1]); err == nil {
+					out = append(out, uq)
+				} else {
+					out = append(out, inner[i+1:j])
+				}
+				i = j + 1
+				continue
+			}
+		} else if q == '\'' {
+			if j := strings.IndexByte(inner[i+1:], '\''); j >= 0 {
+				out = append(out, inner[i+1:i+1+j])
+				i = i + 2 + j
+				continue
+			}
+		}
+		j := i
+		for j < len(inner) && inner[j] != ',' {
+			j++
+		}
+		if tok := strings.Trim(strings.TrimSpace(inner[i:j]), `"'`); tok != "" {
+			out = append(out, tok)
+		}
+		i = j + 1
+	}
+	return out
+}
+
+func isValidMCPCommandTarget(cmd string, args []string, exePath, configDir string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return false
+	}
+	if exePath != "" && filepath.Clean(cmd) == filepath.Clean(exePath) {
+		return true
+	}
+	normSlash := strings.ReplaceAll(cmd, "\\", "/")
+	base := strings.ToLower(filepath.Base(normSlash))
+	if base == "node" || base == "node.exe" {
+		if (strings.Contains(normSlash, "/") || filepath.IsAbs(cmd)) && !fileExistsRegular(cmd) {
+			return false
+		}
+		for _, rawArg := range args {
+			arg := strings.TrimSpace(rawArg)
+			if arg == "" || strings.HasPrefix(arg, "-") {
+				continue
+			}
+			if fileExistsRegular(arg) {
+				return true
+			}
+			if !filepath.IsAbs(arg) && configDir != "" && fileExistsRegular(filepath.Join(configDir, arg)) {
+				return true
+			}
+			return false
+		}
+		return false
+	}
+	if fileExistsRegular(cmd) {
+		return true
+	}
+	if !filepath.IsAbs(cmd) && configDir != "" && fileExistsRegular(filepath.Join(configDir, cmd)) {
+		return true
+	}
+	return false
+}
+
 func inspectCodexTOML(raw, exePath string) (connected, drift bool) {
-	inAnchor, inTable, cmdVal := false, false, ""
+	return inspectCodexTOMLWithDir(raw, exePath, "")
+}
+
+func inspectCodexTOMLWithDir(raw, exePath, configDir string) (connected, drift bool) {
+	inAnchor, inTable, inSubTable, cmdVal := false, false, false, ""
+	var argsVal []string
 	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		tr := strings.TrimSpace(ln)
-		if tr == codexAnchorBegin { inAnchor, connected = true, true; continue }
-		if tr == codexAnchorEnd { inAnchor = false; continue }
+		if tr == codexAnchorBegin {
+			inAnchor, inSubTable, connected = true, false, true
+			continue
+		}
+		if tr == codexAnchorEnd {
+			inAnchor, inSubTable = false, false
+			continue
+		}
 		if strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
 			sec := strings.ToLower(strings.TrimSpace(tr[1 : len(tr)-1]))
 			inTable = sec == "mcp_servers.meowpet" || sec == "mcp_servers.meow-pet"
-			if inTable { connected = true }; continue
+			inSubTable = strings.HasPrefix(sec, "mcp_servers.meowpet.") || strings.HasPrefix(sec, "mcp_servers.meow-pet.")
+			if inTable {
+				connected = true
+			}
+			continue
 		}
-		if (inAnchor || inTable) && strings.HasPrefix(tr, "command") {
-			if eq := strings.IndexByte(tr, '='); eq > 0 {
+		if (inTable || (inAnchor && !inSubTable)) && strings.HasPrefix(tr, "command") {
+			if eq := strings.IndexByte(tr, '='); eq > 0 && strings.TrimSpace(tr[:eq]) == "command" {
 				val := strings.TrimSpace(tr[eq+1:])
-				if uq, err := strconv.Unquote(val); err == nil { cmdVal = uq } else { cmdVal = strings.Trim(val, `"'`) }
+				if uq, err := strconv.Unquote(val); err == nil {
+					cmdVal = uq
+				} else {
+					cmdVal = strings.Trim(val, `"'`)
+				}
+			}
+		} else if (inTable || (inAnchor && !inSubTable)) && strings.HasPrefix(tr, "args") {
+			if eq := strings.IndexByte(tr, '='); eq > 0 && strings.TrimSpace(tr[:eq]) == "args" {
+				argsVal = parseTOMLStringArray(tr[eq+1:])
 			}
 		}
 	}
-	return connected, connected && cmdVal != "" && exePath != "" && filepath.Clean(cmdVal) != filepath.Clean(exePath)
+	if !connected {
+		return false, false
+	}
+	return true, !isValidMCPCommandTarget(cmdVal, argsVal, exePath, configDir)
 }
 
 func stripMeowFromCodexTOML(raw string) string {
@@ -182,7 +301,15 @@ func inspectJSONMCPFile(p, exePath string) (bool, bool) {
 	entry, ok := srvs["meowpet"].(map[string]any); if !ok { entry, ok = srvs["meow-pet"].(map[string]any) }
 	if !ok { return false, false }
 	cmd, _ := entry["command"].(string)
-	return true, cmd == "" || (exePath != "" && filepath.Clean(cmd) != filepath.Clean(exePath))
+	var args []string
+	if rawArgs, ok := entry["args"].([]any); ok {
+		for _, item := range rawArgs {
+			if s, ok := item.(string); ok {
+				args = append(args, s)
+			}
+		}
+	}
+	return true, !isValidMCPCommandTarget(cmd, args, exePath, filepath.Dir(p))
 }
 
 func (env AgentEnv) Status() AgentStatusResponse {
@@ -197,14 +324,18 @@ func (env AgentEnv) Status() AgentStatusResponse {
 	agyInst := dirExists(filepath.Join(e.HomeDir, ".gemini", "config", "plugins")) || dirExists(filepath.Join(e.HomeDir, ".gemini", "antigravity")) || hasApp("antigravity")
 	agyConn, agyDrift := dirExists(agyDir), false
 	if agyConn {
-		_, d1 := inspectJSONMCPFile(filepath.Join(agyDir, ".mcp.json"), e.ExecutablePath)
+		c1, d1 := inspectJSONMCPFile(filepath.Join(agyDir, ".mcp.json"), e.ExecutablePath)
 		c2, d2 := inspectJSONMCPFile(filepath.Join(agyDir, "mcp_config.json"), e.ExecutablePath)
-		agyDrift = d1 || (c2 && d2)
+		if c1 {
+			agyDrift = d1
+		} else if c2 {
+			agyDrift = d2
+		}
 	}
 	agyMag := isTargetManagedByMagpie(filepath.Join(agyDir, ".mcp.json"), globalMag) || isSymlinkToMagpie(agyDir)
 	codexCfg := filepath.Join(e.HomeDir, ".codex", "config.toml")
 	codexRaw, _ := os.ReadFile(codexCfg)
-	codexConn, codexDrift := inspectCodexTOML(string(codexRaw), e.ExecutablePath)
+	codexConn, codexDrift := inspectCodexTOMLWithDir(string(codexRaw), e.ExecutablePath, filepath.Dir(codexCfg))
 	codexMag := isTargetManagedByMagpie(codexCfg, globalMag)
 	qoderCfg := filepath.Join(e.HomeDir, ".qoder", "mcp.json")
 	qoderConn, qoderDrift := inspectJSONMCPFile(qoderCfg, e.ExecutablePath)
@@ -215,8 +346,8 @@ func (env AgentEnv) Status() AgentStatusResponse {
 
 	dtl := func(inst, conn, drift, mag bool) string {
 		if mag && !conn { return "检测到由 Magpie 统一接管配置，建议复制片段至 Magpie 注册" }
-		if conn && drift { return "已接入，但二进制路径发生变更，点击重新接入即可一键修复" }
-		if conn { return "已接入当前 MeowPet 原生引擎" }
+		if conn && drift { return "原程序位置已移动或删除，点右侧按钮更新即可恢复" }
+		if conn { return "已正常联动，无需额外配置" }
 		if inst { return "已检测到本机客户端，支持无损一键接入" }
 		return "本机暂未检测到配置目录，仍可写入或复制配置片段"
 	}
@@ -266,6 +397,9 @@ func (env AgentEnv) Connect(clientID string, force bool) (string, string, error)
 		hc := func(ev string) []map[string]any { return []map[string]any{{"type": "command", "timeout": 5, "command": fmt.Sprintf("%s hook %s --source antigravity", strconv.Quote(e.ExecutablePath), ev)}} }
 		if err := atomicWriteJSON(filepath.Join(target.ConfigPath, "plugin.json"), map[string]any{"name": "meow-pet", "displayName": "MeowPet", "version": AppVersion, "description": "MeowPet 2.0 原生桌面猫宠插件", "mcpServers": "./.mcp.json", "hooks": "./hooks.json"}); err != nil { return "", "", err }
 		if err := atomicWriteFile(filepath.Join(target.ConfigPath, ".mcp.json"), []byte(target.Snippet+"\n")); err != nil { return "", "", err }
+		if fileExistsRegular(filepath.Join(target.ConfigPath, "mcp_config.json")) {
+			_ = atomicWriteFile(filepath.Join(target.ConfigPath, "mcp_config.json"), []byte(target.Snippet+"\n"))
+		}
 		return bak, "已写入 Antigravity 原生插件清单", atomicWriteJSON(filepath.Join(target.ConfigPath, "hooks.json"), map[string]any{"meow-pet-lifecycle": map[string]any{"enabled": true, "SessionStart": hc("SessionStart"), "PreInvocation": hc("PreInvocation"), "PostInvocation": hc("PostInvocation"), "Stop": hc("Stop")}})
 	case "codex":
 		existingRaw, _ := os.ReadFile(target.ConfigPath)

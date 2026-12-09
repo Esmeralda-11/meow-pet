@@ -277,7 +277,7 @@ func TestTransformSingleCellScaleFlipOffsetAndTrayMenu(t *testing.T) {
 		t.Fatalf("expected messy=true when stripBg=true on messy photo: messy=%v err=%v", messyFlag, err)
 	}
 
-	// 4. 验证双端统一的 10 项精简状态栏/右键嵌套菜单结构（无顶部标题行、无激光玩具项、首项切换猫咪、次项猫咪体型）
+	// 4. 验证双端统一的 9 项极简纯净状态栏/右键嵌套菜单结构（无猫咪体型、无顶部标题行、无激光玩具项，首项切换猫咪、次项打开猫咪工坊…）
 	snap := AppStateSnapshot{
 		Settings: DefaultSettings(),
 		Packs: []PetPack{
@@ -289,8 +289,8 @@ func TestTransformSingleCellScaleFlipOffsetAndTrayMenu(t *testing.T) {
 	var assertNoLegacyMenuText func(list []TrayMenuItem)
 	assertNoLegacyMenuText = func(list []TrayMenuItem) {
 		for _, it := range list {
-			if strings.Contains(it.Title, "喵宠 ·") || strings.Contains(it.Title, "激光") || strings.Contains(it.Title, "毛线球") || strings.Contains(it.Action, "toy") {
-				t.Fatalf("menu item must never contain legacy header or toy items: %+v", it)
+			if strings.Contains(it.Title, "猫咪体型") || strings.Contains(it.Title, "喵宠 ·") || strings.Contains(it.Title, "激光") || strings.Contains(it.Title, "毛线球") || strings.Contains(it.Action, "toy") || strings.HasPrefix(it.Action, "scale:") {
+				t.Fatalf("menu item must never contain 猫咪体型, legacy header, or toy items: %+v", it)
 			}
 			if len(it.Submenu) > 0 {
 				assertNoLegacyMenuText(it.Submenu)
@@ -299,37 +299,31 @@ func TestTransformSingleCellScaleFlipOffsetAndTrayMenu(t *testing.T) {
 	}
 	assertNoLegacyMenuText(items)
 
-	if len(items) != 10 {
-		t.Fatalf("expected 10 refined menu items, got %d: %+v", len(items), items)
+	if len(items) != 9 {
+		t.Fatalf("expected 9 refined menu items, got %d: %+v", len(items), items)
 	}
 	if items[0].Title != "切换猫咪" || len(items[0].Submenu) == 0 {
 		t.Fatalf("expected item 1 to be 切换猫咪 with nested submenu, got %+v", items[0])
 	}
-	if items[1].Title != "猫咪体型" || len(items[1].Submenu) != 3 {
-		t.Fatalf("expected item 2 to be 猫咪体型 with 3 scale tiers, got %+v", items[1])
+	if items[1].Title != "打开猫咪工坊…" || items[1].Action != "open_workshop" {
+		t.Fatalf("expected item 2 to be 打开猫咪工坊…, got %+v", items[1])
 	}
-	if items[1].Submenu[0].Title != "小 (75%)" || items[1].Submenu[0].Checked ||
-		items[1].Submenu[1].Title != "标准 (100%)" || !items[1].Submenu[1].Checked ||
-		items[1].Submenu[2].Title != "大 (125%)" || items[1].Submenu[2].Checked {
-		t.Fatalf("unexpected default scale submenu check state: %+v", items[1].Submenu)
-	}
-	if items[2].Title != "打开猫咪工坊…" || !items[3].Sep ||
-		items[4].Title != "自由走动" || !items[4].Checked ||
-		items[5].Title != "跳上窗口顶边" || !items[5].Checked ||
-		items[6].Title != "隐藏桌面猫咪" ||
-		items[7].Title != "回到桌角" ||
-		!items[8].Sep ||
-		items[9].Title != "退出 MeowPet" {
-		t.Fatalf("unexpected items 3..10: %+v", items[2:])
+	if !items[2].Sep ||
+		items[3].Title != "自由走动" || !items[3].Checked ||
+		items[4].Title != "跳上窗口顶边" || !items[4].Checked ||
+		items[5].Title != "隐藏桌面猫咪" ||
+		items[6].Title != "回到桌角" ||
+		!items[7].Sep ||
+		items[8].Title != "退出 MeowPet" {
+		t.Fatalf("unexpected items 3..9: %+v", items[2:])
 	}
 
-	// 验证体型档位与隐藏状态切换文案
-	snapSmallHidden := snap
-	snapSmallHidden.Settings.MainScale = 0.75
-	snapSmallHidden.Settings.PetHidden = true
-	itemsSmall := BuildTrayMenuItems(snapSmallHidden)
-	if !itemsSmall[1].Submenu[0].Checked || itemsSmall[1].Submenu[1].Checked || itemsSmall[6].Title != "显示桌面猫咪" {
-		t.Fatalf("unexpected 75%% scale / hidden menu state: scale=%+v hide=%+v", itemsSmall[1].Submenu, itemsSmall[6])
+	// 验证隐藏状态切换文案
+	snapHidden := snap
+	snapHidden.Settings.PetHidden = true
+	itemsHidden := BuildTrayMenuItems(snapHidden)
+	if itemsHidden[5].Title != "显示桌面猫咪" {
+		t.Fatalf("expected hidden menu state to show 显示桌面猫咪, got %+v", itemsHidden[5])
 	}
 }
 
@@ -1500,4 +1494,252 @@ func TestV3RetinaGPUMotionDragAndRenderState(t *testing.T) {
 	if singleAtlas.HitTestPoseOpaque(pMirrored, 155, 200) || !singleAtlas.HitTestPoseOpaque(pMirrored, 245, 200) {
 		t.Fatal("expected mirrored hit on right half only")
 	}
+}
+
+func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) {
+	// ── 精修 1：node + meow-mcp.mjs / 真实存在可执行文件零误报，仅目标确实丢失时才报位置已变动 + 零技术黑话 ──
+	tmpHome := t.TempDir()
+	tmpMeow := filepath.Join(tmpHome, ".meow-pet")
+	t.Setenv("MEOW_PET_HOME", tmpMeow)
+
+	realScript := filepath.Join(tmpHome, "cli", "meow-mcp.mjs")
+	if err := os.MkdirAll(filepath.Dir(realScript), 0o755); err != nil {
+		t.Fatalf("mkdir cli: %v", err)
+	}
+	if err := os.WriteFile(realScript, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+		t.Fatalf("write meow-mcp.mjs: %v", err)
+	}
+	oldInstalledExe := filepath.Join(tmpHome, "OldDir", "MeowPet")
+	if err := os.MkdirAll(filepath.Dir(oldInstalledExe), 0o755); err != nil {
+		t.Fatalf("mkdir OldDir: %v", err)
+	}
+	if err := os.WriteFile(oldInstalledExe, []byte("binary"), 0o755); err != nil {
+		t.Fatalf("write oldInstalledExe: %v", err)
+	}
+
+	agyDir := filepath.Join(tmpHome, ".gemini", "config", "plugins", "meow-pet")
+	codexDir := filepath.Join(tmpHome, ".codex")
+	qoderDir := filepath.Join(tmpHome, ".qoder")
+	for _, d := range []string{agyDir, codexDir, qoderDir} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	// Antigravity 使用 command: "node" + 真实存在的 meow-mcp.mjs
+	_ = os.WriteFile(filepath.Join(agyDir, "mcp_config.json"), []byte(fmt.Sprintf(`{"mcpServers":{"meow-pet":{"command":"node","args":[%q]}}}`, realScript)), 0o644)
+	// Codex 使用 command = "node" + 真实存在的 meow-mcp.mjs
+	_ = os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(fmt.Sprintf("[mcp_servers.meow-pet]\ncommand = \"node\"\nargs = [%q]\n", realScript)), 0o644)
+	// Qoder 指向另一处但磁盘上依然真实存在的 MeowPet 可执行文件
+	_ = os.WriteFile(filepath.Join(qoderDir, "mcp.json"), []byte(fmt.Sprintf(`{"mcpServers":{"meowpet":{"command":%q,"args":["mcp"]}}}`, oldInstalledExe)), 0o644)
+
+	env := AgentEnv{
+		HomeDir:        tmpHome,
+		MeowHomeDir:    tmpMeow,
+		ExecutablePath: "/Applications/MeowPet.app/Contents/MacOS/MeowPet",
+		Port:           17920,
+		GOOS:           "darwin",
+	}
+	stValid := env.Status()
+	for _, c := range stValid.Clients {
+		if strings.Contains(c.Detail, "二进制") {
+			t.Fatalf("client %s detail must never contain developer jargon '二进制': %q", c.ID, c.Detail)
+		}
+		if c.ID == "antigravity" || c.ID == "codex" || c.ID == "qoder" {
+			if !c.Connected || c.PathDrift {
+				t.Fatalf("expected %s with existing disk target to have connected=true and pathDrift=false, got %+v", c.ID, c)
+			}
+			if c.Detail != "已正常联动，无需额外配置" {
+				t.Fatalf("expected %s friendly connected detail, got %q", c.ID, c.Detail)
+			}
+		}
+	}
+
+	// 当脚本与旧程序被移动/删除（磁盘上确实不存在）时，才准确标记 pathDrift == true 并给出通俗提示
+	_ = os.Remove(realScript)
+	_ = os.Remove(oldInstalledExe)
+	stMoved := env.Status()
+	for _, c := range stMoved.Clients {
+		if strings.Contains(c.Detail, "二进制") {
+			t.Fatalf("client %s drift detail must never contain '二进制': %q", c.ID, c.Detail)
+		}
+		if c.ID == "antigravity" || c.ID == "codex" || c.ID == "qoder" {
+			if !c.Connected || !c.PathDrift {
+				t.Fatalf("expected %s with deleted target to report pathDrift=true, got %+v", c.ID, c)
+			}
+			if c.Detail != "原程序位置已移动或删除，点右侧按钮更新即可恢复" {
+				t.Fatalf("expected %s friendly drift detail, got %q", c.ID, c.Detail)
+			}
+		}
+	}
+
+	// ── 精修 2：旧版无 settingsVersion 且 powerSaverFps=24 自动迁移为 60 并置 version=2，后续用户改回 24 永久尊重 ──
+	storeHome := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", storeHome)
+	legacySettingsPath := filepath.Join(storeHome, "settings.json")
+	legacyJSON := `{"packId":"dahei","variantId":"dahei","roam":"free","temperament":"daily","mainScale":1,"subagentScale":0.75,"powerSaverFps":24,"perchOnWindows":true}`
+	if err := os.WriteFile(legacySettingsPath, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatalf("write legacy settings.json: %v", err)
+	}
+	ps := NewPackStore()
+	migrated := ps.LoadSettings()
+	if migrated.PowerSaverFps != 60 || migrated.SettingsVersion != 2 {
+		t.Fatalf("expected legacy settings (no settingsVersion, powerSaverFps=24) to migrate to 60 & version=2, got fps=%d ver=%d", migrated.PowerSaverFps, migrated.SettingsVersion)
+	}
+	diskAfterMigrate, err := os.ReadFile(legacySettingsPath)
+	if err != nil {
+		t.Fatalf("read migrated settings.json: %v", err)
+	}
+	var rawMigrated map[string]any
+	_ = json.Unmarshal(diskAfterMigrate, &rawMigrated)
+	if rawMigrated["settingsVersion"] != float64(2) || rawMigrated["powerSaverFps"] != float64(60) {
+		t.Fatalf("expected migrated settings persisted on disk with settingsVersion=2 & powerSaverFps=60, got %+v", rawMigrated)
+	}
+	// 用户主动开启省电模式（24），再次加载必须尊重用户选择保持 24
+	migrated.PowerSaverFps = 24
+	if err := ps.SaveSettings(migrated); err != nil {
+		t.Fatalf("SaveSettings user explicit 24: %v", err)
+	}
+	reloadedUserChoice := ps.LoadSettings()
+	if reloadedUserChoice.PowerSaverFps != 24 || reloadedUserChoice.SettingsVersion != 2 {
+		t.Fatalf("expected explicit user powerSaverFps=24 with settingsVersion=2 to stay 24 on reload, got fps=%d ver=%d", reloadedUserChoice.PowerSaverFps, reloadedUserChoice.SettingsVersion)
+	}
+
+	// ── 精修 3：底部 20% 透明留白精灵图 FootBottomRatio == 0.80，停靠 TopY=300 窗口顶边时脚底零悬空（误差 <= 2pt）──
+	const cellW, cellH = 200, 200
+	paddedCat := image.NewNRGBA(image.Rect(0, 0, cellW, cellH))
+	// 仅在 y=[32..159] 绘制不透明猫身与脚掌，底部 y=[160..199] 共 40 行（严格 20%）全透明留白
+	for y := 32; y < 160; y++ {
+		for x := 56; x < 144; x++ {
+			paddedCat.SetNRGBA(x, y, color.NRGBA{40, 42, 48, 255})
+		}
+	}
+	paddedPNG, err := encodePNGBytes(paddedCat)
+	if err != nil {
+		t.Fatalf("encode padded cat: %v", err)
+	}
+	paddedAtlas := NewSpriteAtlas(PetVariant{
+		ID: "padded-cat", Name: "长毛奶牛猫", Layout: "single-image",
+		FrameWidth: cellW, FrameHeight: cellH, Cols: 1, Rows: 1,
+	}, paddedPNG)
+	gotFootRatio := paddedAtlas.FootBottomRatio(0, 0)
+	if math.Abs(gotFootRatio-0.80) > 0.005 {
+		t.Fatalf("expected FootBottomRatio(0,0) == 0.80 for 20%% bottom transparent margin, got %.4f", gotFootRatio)
+	}
+
+	actor := NewCatActor("perch-tight-test", false, paddedAtlas, 0, 0, 1440, 900, 1.0, 600, false)
+	if math.Abs(actor.FloorY-(900.0-2.0)) > 0.01 {
+		t.Fatalf("expected desktop FloorY == workB - 2.0 (898.0), got %.2f", actor.FloorY)
+	}
+	topBar := ActiveWindowTopBar{Valid: true, Left: 200, Right: 1000, TopY: 300}
+	actor.SetActiveWindowTopBar(topBar, true)
+	actor.OnWindowPerch = true
+	actor.Y = 300
+	actor.State = StatePerched
+	actor.ElapsedT = 0 // breath = 0
+
+	pose := actor.CurrentPose(10.0, "daily")
+	if pose.Frame == nil {
+		t.Fatal("expected non-nil rendered software frame in CurrentPose")
+	}
+	// 实测渲染帧中最低不透明脚底像素行，换算真实屏幕 Y 坐标
+	maxOpaqueRow := -1
+	fb := pose.Frame.Bounds()
+	for y := 0; y < fb.Dy(); y++ {
+		rowOff := y * pose.Frame.Stride
+		for x := 0; x < fb.Dx(); x++ {
+			if pose.Frame.Pix[rowOff+x*4+3] > 24 {
+				maxOpaqueRow = y
+			}
+		}
+	}
+	if maxOpaqueRow < 0 {
+		t.Fatal("expected opaque pixels in rendered pose.Frame")
+	}
+	actualFootScreenY := pose.DrawTop + float64(maxOpaqueRow+1)
+	if math.Abs(actualFootScreenY-300.0) > 2.0 {
+		t.Fatalf("expected lowest opaque foot pixel screen Y to touch TopY=300 within <=2pt, got %.2f (DrawTop=%.2f, DrawH=%d, maxOpaqueRow=%d)",
+			actualFootScreenY, pose.DrawTop, pose.DrawH, maxOpaqueRow)
+	}
+	if math.Abs(pose.ShadowY-300.0) > 0.01 {
+		t.Fatalf("expected perched ShadowY to hug ActiveTopBar.TopY (300.0), got %.2f", pose.ShadowY)
+	}
+	// 验证 HitTest 精确覆盖下移后的猫身与脚底，且猫耳上方远端空白不再误命中
+	if !actor.HitTest(actor.X, pose.DrawTop+8) || !actor.HitTest(actor.X, 300.0) {
+		t.Fatalf("expected HitTest to cover adjusted cat body and perched paws (DrawTop=%.2f)", pose.DrawTop)
+	}
+	if actor.HitTest(actor.X, 300.0-float64(pose.DrawH)+2.0) {
+		t.Fatalf("expected empty air 20pt above shifted cat ears not to falsely trigger HitTest")
+	}
+
+	// 验证腾空态（StateAirborne）与 codex-v2-8x11 拎起/跳跃帧返回 1.0，散步/呼吸帧脚底比例恒定不乱跳
+	daheiAtlas := ps.LoadTestDaheiAtlasHelper(t)
+	if daheiAtlas.FootBottomRatio(4, 2) != 1.0 || daheiAtlas.FootBottomRatio(4, 5) != 1.0 {
+		t.Fatalf("expected airborne/held frames to return FootBottomRatio == 1.0, got %.2f / %.2f",
+			daheiAtlas.FootBottomRatio(4, 2), daheiAtlas.FootBottomRatio(4, 5))
+	}
+	rRest := daheiAtlas.FootBottomRatio(0, 0)
+	for col := 0; col < 8; col++ {
+		if daheiAtlas.FootBottomRatio(0, col) != rRest || daheiAtlas.FootBottomRatio(1, col) != rRest || daheiAtlas.FootBottomRatio(2, col) != rRest {
+			t.Fatalf("expected idle/blink/walk frames to keep rock-solid constant foot ratio %.4f, col=%d", rRest, col)
+		}
+	}
+
+	// ── 精修 1/2/4 内存级 HTTP Handler 全链路核验（零回环端口依赖，沙盒内直接跑通）──
+	t.Setenv("MEOW_HEADLESS", "1")
+	t.Setenv("MEOW_DEV_WORKSHOP", "1")
+	_ = os.WriteFile(legacySettingsPath, []byte(legacyJSON), 0o644) // 再次写入旧版 v1 配置验证 AppController 启动自动迁移
+	ctrl := NewAppController(17991, true)
+	defer ctrl.QuitApplication()
+	ctrl.bridge.agentEnv = &env
+
+	recReq := func(method, path string, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rr := httptest.NewRecorder()
+		ctrl.bridge.ServeHTTP(rr, req)
+		return rr
+	}
+
+	rrState := recReq(http.MethodGet, "/api/state", "")
+	if rrState.Code != http.StatusOK || !strings.Contains(rrState.Body.String(), `"powerSaverFps":60`) || !strings.Contains(rrState.Body.String(), `"settingsVersion":2`) {
+		t.Fatalf("expected /api/state to reflect migrated powerSaverFps=60 & settingsVersion=2, got %d %s", rrState.Code, rrState.Body.String())
+	}
+
+	rrAgents := recReq(http.MethodGet, "/api/agents/status", "")
+	if rrAgents.Code != http.StatusOK || strings.Contains(rrAgents.Body.String(), "二进制") || !strings.Contains(rrAgents.Body.String(), "原程序位置已移动或删除，点右侧按钮更新即可恢复") {
+		t.Fatalf("unexpected /api/agents/status response: %d %s", rrAgents.Code, rrAgents.Body.String())
+	}
+	// 点击「更新位置」（POST /api/agents/connect）一键修复 Antigravity 失效路径后，pathDrift 立即归零
+	rrFixAgy := recReq(http.MethodPost, "/api/agents/connect", `{"client":"antigravity"}`)
+	if rrFixAgy.Code != http.StatusOK {
+		t.Fatalf("expected antigravity connect/repair 200, got %d %s", rrFixAgy.Code, rrFixAgy.Body.String())
+	}
+	var afterFix AgentStatusResponse
+	_ = json.Unmarshal(recReq(http.MethodGet, "/api/agents/status", "").Body.Bytes(), &afterFix)
+	for _, c := range afterFix.Clients {
+		if c.ID == "antigravity" && (!c.Connected || c.PathDrift || c.Detail != "已正常联动，无需额外配置") {
+			t.Fatalf("expected antigravity after repair to be connected with pathDrift=false, got %+v", c)
+		}
+	}
+
+	// 验证工坊 HTML / JS 文案彻底更新为通俗表达，零旧黑话残留
+	htmlBody := recReq(http.MethodGet, "/workshop", "").Body.String()
+	if !strings.Contains(htmlBody, "当前正从临时目录运行，建议拖进「应用程序」后再一键接入，避免以后移动位置失效") {
+		t.Fatalf("expected updated temporary dir notice in workshop/index.html")
+	}
+	appJS := recReq(http.MethodGet, "/workshop/app.js", "").Body.String()
+	kitJS := recReq(http.MethodGet, "/workshop/prompt-kit.js", "").Body.String()
+	if !strings.Contains(appJS, "更新位置") || !strings.Contains(kitJS, "位置已变动") ||
+		strings.Contains(appJS, "修复路径") || strings.Contains(kitJS, "路径需修复") {
+		t.Fatalf("expected updated friendly labels (位置已变动 / 更新位置) and zero legacy labels in workshop JS")
+	}
+}
+
+func (ps *PackStore) LoadTestDaheiAtlasHelper(t *testing.T) *SpriteAtlas {
+	t.Helper()
+	_, v, raw := ps.ResolveVariant("dahei", "dahei")
+	if len(raw) == 0 {
+		t.Fatal("expected non-empty dahei template sprite bytes")
+	}
+	return NewSpriteAtlas(v, raw)
 }

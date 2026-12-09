@@ -793,15 +793,16 @@ function renderAgentsList(rawItems) {
     } else {
       if (!connected) actions.appendChild(h('button', { type: 'button', className: 'btn btn-primary btn-xs', onclick: () => mutateAgentConnection('connect', id, name, false) }, '一键接入'));
       else if (pathDrift) actions.append(
-        h('button', { type: 'button', className: 'btn btn-primary btn-xs', onclick: () => mutateAgentConnection('connect', id, name, false) }, '修复路径'),
+        h('button', { type: 'button', className: 'btn btn-primary btn-xs', onclick: () => mutateAgentConnection('connect', id, name, false) }, '更新位置'),
         h('button', { type: 'button', className: 'btn btn-xs', onclick: () => mutateAgentConnection('disconnect', id, name) }, '断开')
       );
       else actions.appendChild(h('button', { type: 'button', className: 'btn btn-xs', onclick: () => mutateAgentConnection('disconnect', id, name) }, '断开'));
       actions.appendChild(makeCopyBtn('btn btn-ghost btn-xs', '复制片段', `已复制 ${name} 配置片段`));
     }
+    const badgeText = (!isGuide && pathDrift) ? '位置已变动' : badge.text;
     listEl.appendChild(h('div', { className: 'agent-row' },
       h('div', { className: 'agent-info' },
-        h('div', { className: 'agent-title-row' }, h('span', { className: 'agent-name' }, name), h('span', { className: `agent-badge ${badge.cls}` }, badge.dot && h('span', { className: 'badge-dot' }), badge.text)),
+        h('div', { className: 'agent-title-row' }, h('span', { className: 'agent-name' }, name), h('span', { className: `agent-badge ${badge.cls}` }, badge.dot && h('span', { className: 'badge-dot' }), badgeText)),
         subNote && h('span', { className: 'agent-sub' }, subNote)
       ),
       actions

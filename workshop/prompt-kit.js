@@ -74,9 +74,10 @@ export function normalizeAgentItem(it = {}) {
   const installed = Boolean(it.installed ?? it.detected ?? connected);
   const rawSnip = it.snippet ?? it.configSnippet ?? it.mcpSnippet ?? it.guideText ?? it.guide ?? it.copyText ?? '';
   const snippet = (typeof rawSnip === 'object' && rawSnip !== null ? JSON.stringify(rawSnip, null, 2) : String(rawSnip || '')).trim() || def.snippet || '';
-  const subNote = it.note || it.message || it.detail || it.description || it.hint || it.configPath || def.note || '';
+  const rawNote = it.note || it.message || it.detail || it.description || it.hint || def.note || '';
+  const subNote = rawNote || (!isGuide && pathDrift ? '原程序位置已移动或删除，点右侧按钮更新即可恢复' : (!isGuide && connected ? '已正常联动，无需额外配置' : (it.configPath || '')));
   let badge = { text: '未检测到', cls: 'is-missing', dot: false };
-  if (!isGuide && pathDrift) badge = { text: '路径需修复', cls: 'is-drift', dot: false };
+  if (!isGuide && pathDrift) badge = { text: '位置已变动', cls: 'is-drift', dot: false };
   else if (!isGuide && connected) badge = { text: '已接入', cls: 'is-connected', dot: true };
   else if (!isGuide && managedByMagpie) badge = { text: '由 Magpie 托管', cls: 'is-magpie', dot: false };
   else if (installed) badge = { text: '已安装', cls: 'is-installed', dot: false };

@@ -34,9 +34,6 @@ const (
 	cmdOpenWorkshop  = 1005
 	cmdQuit          = 1006
 	cmdTogglePerch   = 1009
-	cmdScale75       = 1011
-	cmdScale100      = 1012
-	cmdScale125      = 1013
 	cmdToggleThisSub = 1020
 	cmdSelectCatBase = 2000
 )
@@ -171,33 +168,25 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetSub *subagen
 	}
 	appendSubMenu(hMenu, hCatMenu, "切换猫咪")
 
-	// 2. 猫咪体型 ▶（小 75% / 标准 100% / 大 125%）
-	hScaleMenu, _, _ := procCreatePopupMenu.Call()
-	scaleTier := NearestMainScaleTier(st.MainScale)
-	appendCheckedItem(hScaleMenu, cmdScale75, "小 (75%)", scaleTier == 0, true)
-	appendCheckedItem(hScaleMenu, cmdScale100, "标准 (100%)", scaleTier == 1, true)
-	appendCheckedItem(hScaleMenu, cmdScale125, "大 (125%)", scaleTier == 2, true)
-	appendSubMenu(hMenu, hScaleMenu, "猫咪体型")
-
-	// 3. 打开猫咪工坊…
+	// 2. 打开猫咪工坊…
 	appendMenuItem(hMenu, mfString, cmdOpenWorkshop, "打开猫咪工坊…")
-	// 4. 分割线
+	// 3. 分割线
 	appendMenuSep(hMenu)
-	// 5. 自由走动
+	// 4. 自由走动
 	appendCheckedItem(hMenu, cmdToggleRoam, "自由走动", st.Roam == "free", true)
-	// 6. 跳上窗口顶边
+	// 5. 跳上窗口顶边
 	appendCheckedItem(hMenu, cmdTogglePerch, "跳上窗口顶边", st.PerchOnWindows, true)
-	// 7. 隐藏桌面猫咪 / 显示桌面猫咪
+	// 6. 隐藏桌面猫咪 / 显示桌面猫咪
 	hideTitle := "隐藏桌面猫咪"
 	if st.PetHidden {
 		hideTitle = "显示桌面猫咪"
 	}
 	appendMenuItem(hMenu, mfString, cmdToggleHide, hideTitle)
-	// 8. 回到桌角
+	// 7. 回到桌角
 	appendMenuItem(hMenu, mfString, cmdResetCorner, "回到桌角")
-	// 9. 分割线
+	// 8. 分割线
 	appendMenuSep(hMenu)
-	// 10. 退出 MeowPet
+	// 9. 退出 MeowPet
 	appendMenuItem(hMenu, mfString, cmdQuit, "退出 MeowPet")
 
 	procSetForegroundWindow.Call(o.hwnd)
@@ -222,15 +211,6 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choi
 			o.subOverrides[targetSub.item.ID] = next
 			o.renderFrame(true)
 		}
-	case cmdScale75:
-		sc := 0.75
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{MainScale: &sc})
-	case cmdScale100:
-		sc := 1.00
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{MainScale: &sc})
-	case cmdScale125:
-		sc := 1.25
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{MainScale: &sc})
 	case cmdToggleHide:
 		next := !st.PetHidden
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &next})

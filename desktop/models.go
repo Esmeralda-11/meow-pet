@@ -37,6 +37,7 @@ type PetSettings struct {
 	ClickThroughLocked   bool    `json:"clickThroughLocked"`
 	ClientFilter         string  `json:"clientFilter"`
 
+	SettingsVersion      int  `json:"settingsVersion,omitempty"`
 	PerchOnWindows       bool `json:"perchOnWindows"`
 	PowerSaverFps        int  `json:"powerSaverFps"`
 	HydrationMinutes     int  `json:"hydrationMinutes"`
@@ -52,13 +53,16 @@ func DefaultPetSettings() PetSettings {
 		ShowSubagentHud: true, ShowSubagentName: true, ShowSubagentProgress: true, ShowSubagentBar: true,
 		SoundOn: false, SafetyGateEnabled: true, InterceptRiskyOnly: true, InterceptAllCommands: false,
 		ClickThroughLocked: false, ClientFilter: "auto",
-		PerchOnWindows: true, PowerSaverFps: 60, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: false,
+		SettingsVersion: 2, PerchOnWindows: true, PowerSaverFps: 60, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: false,
 	}
 }
 
 func DefaultSettings() PetSettings { return DefaultPetSettings() }
 
 func (s *PetSettings) Sanitize() {
+	if s.SettingsVersion < 2 {
+		s.SettingsVersion = 2
+	}
 	s.MainScale = clampFloat(s.MainScale, 0.35, 1.40)
 	s.SubagentScale = clampFloat(s.SubagentScale, 0.30, 1.35)
 	if s.Roam != "free" && s.Roam != "off" {
@@ -592,19 +596,6 @@ func ResolveActiveCatName(snap AppStateSnapshot) string {
 	return "大黑"
 }
 
-func NearestMainScaleTier(scale float64) int {
-	if scale <= 0 {
-		return 1
-	}
-	if scale < 0.875 {
-		return 0
-	}
-	if scale >= 1.125 {
-		return 2
-	}
-	return 1
-}
-
 func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 	st := snap.Settings
 	var catSub []TrayMenuItem
@@ -629,13 +620,6 @@ func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 		}
 	}
 
-	scaleTier := NearestMainScaleTier(st.MainScale)
-	scaleSub := []TrayMenuItem{
-		{Title: "小 (75%)", Action: "scale:0.75", Checked: scaleTier == 0},
-		{Title: "标准 (100%)", Action: "scale:1.00", Checked: scaleTier == 1},
-		{Title: "大 (125%)", Action: "scale:1.25", Checked: scaleTier == 2},
-	}
-
 	hideTitle := "隐藏桌面猫咪"
 	if st.PetHidden {
 		hideTitle = "显示桌面猫咪"
@@ -643,7 +627,6 @@ func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 
 	return []TrayMenuItem{
 		{Title: "切换猫咪", Submenu: catSub},
-		{Title: "猫咪体型", Submenu: scaleSub},
 		{Title: "打开猫咪工坊…", Action: "open_workshop"},
 		{Sep: true},
 		{Title: "自由走动", Action: "toggle_roam", Checked: st.Roam == "free"},

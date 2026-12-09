@@ -177,7 +177,16 @@ func (ps *PackStore) LoadSettings() PetSettings {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	s := DefaultSettings()
-	if b, err := os.ReadFile(ps.SettingsPath); err == nil { _ = json.Unmarshal(b, &s) }
+	if b, err := os.ReadFile(ps.SettingsPath); err == nil {
+		s.SettingsVersion = 0
+		if jerr := json.Unmarshal(b, &s); jerr == nil && s.SettingsVersion < 2 {
+			s.PowerSaverFps = 60
+			s.SettingsVersion = 2
+			s.Sanitize()
+			_ = atomicWriteJSON(ps.SettingsPath, s)
+			return s
+		}
+	}
 	s.Sanitize()
 	return s
 }
