@@ -99,16 +99,22 @@
                   <input id="inp-custom-style" class="input input-sm" type="text" placeholder="输入自定义画风词，如：吉卜力动画风、水墨淡彩" maxlength="24" aria-label="自定义画风词" autocomplete="off" spellcheck="false" />
                 </div>
               </div>
-              <div class="photo-slot-wrap">
-                <input id="inp-ref-photo" type="file" accept="image/png,image/webp,image/jpeg,image/gif" hidden />
-                <button type="button" id="ref-dropzone" class="photo-tile" title="放入自家猫照，仅在本地提取毛色与拼合参考图">
+              <div id="ref-photo-slot" class="photo-slot-wrap">
+                <input id="inp-ref-photo" type="file" accept="image/png,image/webp,image/jpeg,image/gif" multiple hidden />
+                <button type="button" id="ref-dropzone" class="photo-tile" title="放入自家猫照（最多 4 张，可选标正脸/特写/右侧/左侧），仅在本地提取毛色与拼合参考图">
                   <img id="img-ref-preview" class="photo-tile-img" alt="自家猫照预览" hidden />
                   <span id="ref-empty-copy" class="photo-tile-empty">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15.5l-4.6-4.4a1.4 1.4 0 0 0-2 0L6 19.5"/></svg>
                     <span>放入自家猫照</span><small>仅本地合成</small>
                   </span>
                 </button>
+                <div id="ref-multi-grid" class="photo-multi-grid" hidden></div>
+                <div id="ref-corner-tools" class="photo-corner-tools" hidden>
+                  <button type="button" id="btn-ref-tag-toggle" class="photo-corner-pill" title="轻选这张猫照的角度标签（不选也可直接使用）">角度</button>
+                  <button type="button" id="btn-ref-add-more" class="photo-corner-pill" title="补传第 2–4 张角度猫照" aria-label="补传猫照">+</button>
+                </div>
                 <button type="button" id="btn-clear-ref" class="photo-clear-btn" title="移除自家猫照" aria-label="移除自家猫照" hidden>×</button>
+                <div id="ref-tag-bar" class="photo-tag-bar" role="group" aria-label="猫照角度标签" hidden></div>
               </div>
             </div>
           </div>
@@ -158,9 +164,9 @@
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
                 </div>
                 <span id="lbl-batch-drop-main" class="paste-main">把第 1 批画好的 2×2 四格图拖到这里，或直接按 ⌘V 粘贴</span>
-                <span class="paste-sub">自动切分 4 格透明小猫、对齐脚底基准并送入右侧试播台</span>
+                <span class="paste-sub">自动切分 4 格透明小猫、统一端坐比例并送入右侧试播台</span>
               </div>
-              <div id="batch-loading" class="progress-bar-wrap" hidden><div class="progress-track"><div class="progress-fill"></div></div><span class="quiet-note">正在自动切分四格动作并对齐脚底基准…</span></div>
+              <div id="batch-loading" class="progress-bar-wrap" hidden><div class="progress-track"><div class="progress-fill"></div></div><span class="quiet-note">正在自动切分四格动作并统一体量基准…</span></div>
               <div id="batch-messy-card" class="callout-warm" hidden>
                 <p class="callout-text">这张图背景较繁杂，像是实拍原照。请先把参考图和上方指令发给豆包、即梦或 Gemini 画成纯色底 2×2 四格图，再贴回来即可切出干净小猫。</p>
                 <button type="button" id="btn-batch-messy-copy" class="btn btn-sm">复制本批指令</button>
@@ -233,7 +239,7 @@
                   <span class="stage-title">动作总览</span>
                   <span id="poses-count-label" class="quiet-note">核心 0/12 · 点任意格替换</span>
                 </div>
-                <button type="button" id="btn-normalize-poses" class="btn btn-xs" disabled title="按端坐锚点一键统一所有已就位动作帧的视觉体量">一键统一大小</button>
+                <span id="poses-norm-note" class="quiet-note norm-status-note" hidden></span>
               </div>
               <div id="pose-cells-grid" class="pose-grid" role="grid" aria-label="核心十二动作槽位网格"></div>
 

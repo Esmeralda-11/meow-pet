@@ -351,6 +351,129 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
       assert.equal(trav.text.includes('MeowPet'), false, `路径穿越泄露了仓库文件: ${evilPath}`);
     }
   });
+
+  await t.test('阶段 2 第 8 批完整跳跃 batch-slice、normalize-poses 单帧/多帧兼容与单图/分批体型对齐往返', async () => {
+    const makeWhiteGridPngBase64 = (w = 400, h = 440, boxes = [[60, 60, 140, 175], [260, 60, 340, 175], [60, 275, 140, 395], [260, 275, 340, 395]]) => {
+      const crc32 = (b) => {
+        let c = 0xffffffff;
+        for (let i = 0; i < b.length; i++) { c ^= b[i]; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0); }
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const chunk = (type, data) => {
+        const tp = Buffer.from(type, 'ascii'), l = Buffer.alloc(4), c = Buffer.alloc(4);
+        l.writeUInt32BE(data.length, 0); c.writeUInt32BE(crc32(Buffer.concat([tp, data])), 0);
+        return Buffer.concat([l, tp, data, c]);
+      };
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
+      const raw = Buffer.alloc((1 + w * 4) * h, 255);
+      for (let y = 0; y < h; y++) {
+        raw[y * (1 + w * 4)] = 0;
+      }
+      for (const [x0, y0, x1, y1] of boxes) {
+        for (let y = y0; y < y1; y++) {
+          const r0 = y * (1 + w * 4);
+          for (let x = x0; x < x1; x++) {
+            raw[r0 + 1 + x * 4] = 52;
+            raw[r0 + 2 + x * 4] = 58;
+            raw[r0 + 3 + x * 4] = 68;
+            raw[r0 + 4 + x * 4] = 255;
+          }
+        }
+      }
+      return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))
+      ]).toString('base64');
+    };
+
+    const gridB64 = makeWhiteGridPngBase64();
+    const slice8 = await rawRequest(port, 'POST', '/api/workshop/batch-slice', {
+      imageBase64: gridB64,
+      batchIndex: 8
+    });
+    assert.equal(slice8.status, 200);
+    assert.equal(slice8.json?.ok, true);
+    assert.equal(slice8.json?.batchIndex, 8);
+    assert.deepEqual(
+      slice8.json?.cells?.map((c) => ({ slot: c.slot, key: c.key, label: c.label })),
+      [
+        { slot: '左上', key: 'jump_crouch', label: '蓄力下蹲' },
+        { slot: '右上', key: 'jump_hop', label: '小跳轻蹦' },
+        { slot: '左下', key: 'jump_leap', label: '大跳飞跃' },
+        { slot: '右下', key: 'jump_land', label: '稳健落地' }
+      ]
+    );
+
+    const singleCatB64 = makeWhiteGridPngBase64(220, 240, [[70, 66, 150, 196]]);
+    const normSingle = await rawRequest(port, 'POST', '/api/workshop/normalize-poses', {
+      frames: { idle_open: singleCatB64 }
+    });
+    assert.equal(normSingle.status, 200);
+    assert.equal(normSingle.json?.ok, true);
+    assert.ok(typeof normSingle.json?.frames?.idle_open === 'string' && normSingle.json.frames.idle_open.startsWith('data:image/png;base64,'));
+    assert.ok(typeof normSingle.json?.scales?.idle_open === 'number');
+
+    const prevRes = await rawRequest(port, 'POST', '/api/workshop/preview-cat', { imageBase64: singleCatB64 });
+    assert.equal(prevRes.status, 200);
+    assert.equal(prevRes.json?.width, 192);
+    assert.equal(prevRes.json?.height, 208);
+
+    const impSingle = await rawRequest(port, 'POST', '/api/workshop/import-cat', {
+      name: '单图对齐猫',
+      packId: 'stage2-it-pack',
+      variantId: 'single-align',
+      imageBase64: singleCatB64,
+      activate: false
+    });
+    assert.equal(impSingle.status, 200);
+    assert.equal(impSingle.json?.layout, 'codex-v2-8x11');
+
+    const frames16 = {
+      idle_open: singleCatB64,
+      idle_blink: singleCatB64,
+      read: singleCatB64,
+      sleep: singleCatB64,
+      wave: singleCatB64,
+      jump: singleCatB64,
+      hold: singleCatB64,
+      tilt: singleCatB64,
+      walk_right_0: singleCatB64,
+      walk_right_1: singleCatB64,
+      walk_right_2: singleCatB64,
+      walk_right_3: singleCatB64,
+      jump_crouch: slice8.json.cells[0].previewBase64,
+      jump_hop: slice8.json.cells[1].previewBase64,
+      jump_leap: slice8.json.cells[2].previewBase64,
+      jump_land: slice8.json.cells[3].previewBase64
+    };
+    const commit16 = await rawRequest(port, 'POST', '/api/workshop/commit-batches', {
+      name: '完整跳跃猫',
+      packId: 'stage2-it-pack',
+      variantId: 'full-jump',
+      frames: frames16,
+      activate: false
+    });
+    assert.equal(commit16.status, 200);
+    assert.equal(commit16.json?.variant?.jumpFrames, 4);
+    assert.equal(commit16.json?.variant?.cols, 8);
+    assert.equal(commit16.json?.variant?.rows, 11);
+    assert.equal(commit16.json?.variant?.frameWidth, 192);
+    assert.equal(commit16.json?.variant?.frameHeight, 208);
+
+    const sheetRes = await rawRequest(port, 'GET', commit16.json.variant.assetUrl);
+    assert.equal(sheetRes.status, 200);
+    assert.equal(sheetRes.buf.readUInt32BE(16), 1536);
+    assert.equal(sheetRes.buf.readUInt32BE(20), 2288);
+
+    const posesRes = await rawRequest(port, 'GET', '/api/workshop/cat-poses?packId=stage2-it-pack&variantId=full-jump');
+    assert.equal(posesRes.status, 200);
+    for (const k of ['jump_crouch', 'jump_hop', 'jump_leap', 'jump_land']) {
+      assert.ok(typeof posesRes.json?.frames?.[k] === 'string' && posesRes.json.frames[k].startsWith('data:image/png;base64,'), `cat-poses 缺少 ${k}`);
+    }
+
+    await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'stage2-it-pack' });
+  });
 });
 
 test('阶段 1 架构瘦身零残留校验（Antigravity sidecars 移除、清单净化、嵌入同步与旧钩子 CLI 兼容）', async () => {

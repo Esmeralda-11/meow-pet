@@ -1965,10 +1965,10 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 	if !atlasProg4.HasGazeRows || !atlasProg4.HasYarnRow || atlasProg4.Asymmetric {
 		t.Fatalf("expected atlasProg4 HasGazeRows=true HasYarnRow=true Asymmetric=false, got %+v", atlasProg4)
 	}
-	// 校验毛线非均匀节奏：220ms -> 130ms -> 180ms -> 260ms
-	if yarnPlayFrameMs[0]+yarnPlayFrameMs[1] != 220 ||
-		yarnPlayFrameMs[2]+yarnPlayFrameMs[3] != 130 ||
-		yarnPlayFrameMs[4]+yarnPlayFrameMs[5] != 180 ||
+	// 校验毛线均匀流畅 4 拍闭环节奏：240ms -> 220ms -> 230ms -> 260ms（每拍 220–260ms，消除急停急加速跳帧感）
+	if yarnPlayFrameMs[0]+yarnPlayFrameMs[1] != 240 ||
+		yarnPlayFrameMs[2]+yarnPlayFrameMs[3] != 220 ||
+		yarnPlayFrameMs[4]+yarnPlayFrameMs[5] != 230 ||
 		yarnPlayFrameMs[6]+yarnPlayFrameMs[7] != 260 {
 		t.Fatalf("unexpected yarnPlayFrameMs rhythm: %v", yarnPlayFrameMs)
 	}
@@ -2552,16 +2552,17 @@ func TestCommitBatchesAcceptsFrontendObjectArrayAndStringArrayPoses(t *testing.T
 
 	cellDataURL := encodeTestNRGBADataURL(t, makeSolidPoseFixture(110, 145, 0, color.NRGBA{52, 56, 62, 255}))
 
-	// 1) 真实旧网页未刷新荷载：28 格同时携带 frames 对象字典 + poses 对象数组 [{key, imageBase64}]
-	frames28 := make(map[string]string, 28)
-	posesObj28 := make([]map[string]string, 0, 28)
+	// 1) 全量 32 格（12 核心 + 20 扩展，含第 8 批完整跳跃 4 格）同时携带 frames 字典 + poses 对象数组
+	wantTotal := len(AllBatchPoseSpecs) + len(OptionalBatchPoseSpecs)
+	framesAll := make(map[string]string, wantTotal)
+	posesObjAll := make([]map[string]string, 0, wantTotal)
 	for _, spec := range AllBatchPoseSpecs {
-		frames28[spec.Key] = cellDataURL
-		posesObj28 = append(posesObj28, map[string]string{"key": spec.Key, "imageBase64": cellDataURL})
+		framesAll[spec.Key] = cellDataURL
+		posesObjAll = append(posesObjAll, map[string]string{"key": spec.Key, "imageBase64": cellDataURL})
 	}
 	for _, spec := range OptionalBatchPoseSpecs {
-		frames28[spec.Key] = cellDataURL
-		posesObj28 = append(posesObj28, map[string]string{"key": spec.Key, "imageBase64": cellDataURL})
+		framesAll[spec.Key] = cellDataURL
+		posesObjAll = append(posesObjAll, map[string]string{"key": spec.Key, "imageBase64": cellDataURL})
 	}
 	code1, res1 := postCommit(map[string]any{
 		"packId":            "my-cats",
@@ -2572,17 +2573,17 @@ func TestCommitBatchesAcceptsFrontendObjectArrayAndStringArrayPoses(t *testing.T
 		"color":             "#5A6B5C",
 		"activate":          true,
 		"skipAutoNormalize": true,
-		"frames":            frames28,
-		"poses":             posesObj28,
+		"frames":            framesAll,
+		"poses":             posesObjAll,
 	})
 	if code1 != http.StatusOK || res1["ok"] != true {
-		t.Fatalf("case 1 (28 frames + poses object array) failed: code=%d res=%+v", code1, res1)
+		t.Fatalf("case 1 (%d frames + poses object array) failed: code=%d res=%+v", wantTotal, code1, res1)
 	}
 	v1, _ := res1["variant"].(map[string]any)
 	v1ID, _ := v1["id"].(string)
 	read1, err := ctrl.Store().ReadCatPoses("my-cats", v1ID)
-	if err != nil || !read1.OK || len(read1.Frames) != 28 {
-		t.Fatalf("case 1 expected 28 saved poses, err=%v count=%d", err, len(read1.Frames))
+	if err != nil || !read1.OK || len(read1.Frames) != wantTotal {
+		t.Fatalf("case 1 expected %d saved poses, err=%v count=%d", wantTotal, err, len(read1.Frames))
 	}
 
 	// 2) 仅传 poses 对象数组（不传 frames）
@@ -2612,5 +2613,701 @@ func TestCommitBatchesAcceptsFrontendObjectArrayAndStringArrayPoses(t *testing.T
 	})
 	if code3 != http.StatusOK || res3["ok"] != true {
 		t.Fatalf("case 3 (legacy poses string array only) failed: code=%d res=%+v", code3, res3)
+	}
+}
+
+func TestStage2SmallHopVsBigLeapPhysicsAndMirroring(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	ps := NewPackStore()
+
+	// 1) 老猫 / 大黑（无扩展跳跃帧 JumpFrames=0，HasFullJump=false）：小跳 40–70pt，绝不切大飞扑图 (4,2)，空中保持端坐 (0,0) + 轻度弹性拉伸，落地柔和微回弹
+	daheiAtlas := ps.LoadTestDaheiAtlasHelper(t)
+	if daheiAtlas.HasFullJump || daheiAtlas.Variant.JumpFrames != 0 {
+		t.Fatalf("expected built-in dahei HasFullJump=false JumpFrames=0, got HasFullJump=%v JumpFrames=%d", daheiAtlas.HasFullJump, daheiAtlas.Variant.JumpFrames)
+	}
+	for _, reqHopVy := range []float64{100.0, 495.0, 999.0} {
+		cat := NewCatActor("hop-legacy", daheiAtlas, 0, 0, 1440, 900, 1.0, 640, false)
+		floorY := cat.FloorY
+		cat.beginSmallHop(reqHopVy, -38.0)
+		if cat.State != StateAirborne || cat.Flight != FlightHop {
+			t.Fatalf("expected StateAirborne + FlightHop on beginSmallHop, got state=%v flight=%v", cat.State, cat.Flight)
+		}
+		maxHeight := 0.0
+		for step := 0; step < 120 && cat.State == StateAirborne; step++ {
+			r, c, _ := cat.selectCell(10.0+float64(step)*0.016, "daily")
+			if r == 4 && c == 2 {
+				t.Fatal("Small Hop must NEVER select big pounce frame (4,2)")
+			}
+			if r != 0 || c != 0 {
+				t.Fatalf("legacy/12-frame cat Small Hop expected upright sitting Row 0 Col 0, got (%d,%d)", r, c)
+			}
+			cat.Step(0.016, 10.0+float64(step)*0.016, "off", "daily")
+			if h := floorY - cat.Y; h > maxHeight {
+				maxHeight = h
+			}
+		}
+		if maxHeight < 40.0 || maxHeight > 70.0 {
+			t.Fatalf("expected Small Hop peak height in [40, 70]pt (reqVy=%.0f), got %.2fpt", reqHopVy, maxHeight)
+		}
+		if cat.State != StateResting {
+			t.Fatalf("expected Small Hop to land directly into StateResting with gentle rebound, got %v", cat.State)
+		}
+		if cat.Squash <= 0.02 || cat.Squash > 0.22 {
+			t.Fatalf("expected gentle landing rebound squash on Small Hop, got %.4f", cat.Squash)
+		}
+	}
+
+	// 验证双击互动触发小跳（40–70pt，绝不切 (4,2)）
+	clickCat := NewCatActor("double-click-hop", daheiAtlas, 0, 0, 1440, 900, 1.0, 640, false)
+	clickCat.PointerDown(640, 840, 1.00)
+	clickCat.PointerUp(640, 840, 1.02)
+	clickCat.PointerDown(640, 840, 1.08)
+	clickCat.PointerUp(640, 840, 1.10)
+	_, dbl := clickCat.Step(0.016, 1.35, "off", "daily")
+	if !dbl || clickCat.State != StateAirborne || clickCat.Flight != FlightHop {
+		t.Fatalf("expected double click to trigger FlightHop, got dbl=%v state=%v flight=%v", dbl, clickCat.State, clickCat.Flight)
+	}
+
+	// 2) 含第 8 批「完整跳跃」扩展帧的新猫（JumpFrames=4，HasFullJump=true）：小跳空中展示 (4,1) jump_hop 且支持左右方向镜像，绝不切 (4,2)
+	fullPoses := map[string]*image.NRGBA{
+		"idle_open":   makeSolidPoseFixture(92, 132, 0, color.NRGBA{40, 44, 52, 255}),
+		"jump_crouch": makeSolidPoseFixture(108, 110, 0, color.NRGBA{210, 80, 40, 255}),
+		"jump_hop":    makeSolidPoseFixture(94, 126, 0, color.NRGBA{40, 195, 110, 255}),
+		"jump_leap":   makeSolidPoseFixture(136, 118, 0, color.NRGBA{45, 125, 230, 255}),
+		"jump_land":   makeSolidPoseFixture(112, 114, 0, color.NRGBA{195, 65, 175, 255}),
+	}
+	fullSheetBytes, err := encodePNGBytes(BuildProgressive8x11Sheet(fullPoses))
+	if err != nil {
+		t.Fatalf("encode full jump sheet: %v", err)
+	}
+	fullAtlas := NewSpriteAtlas(PetVariant{
+		ID: "full-jump-cat", Name: "飞跃狸花", Layout: "codex-v2-8x11",
+		FrameWidth: StandardCellW, FrameHeight: StandardCellH, Cols: 8, Rows: 11, WalkFrames: 1, JumpFrames: 4,
+	}, fullSheetBytes)
+	if !fullAtlas.HasFullJump {
+		t.Fatal("expected HasFullJump == true when Variant.JumpFrames >= 2")
+	}
+
+	hopFullCat := NewCatActor("hop-full", fullAtlas, 0, 0, 1440, 900, 1.0, 640, false)
+	hopFullCat.beginSmallHop(500.0, -42.0)
+	if r, c, mir := hopFullCat.selectCell(2.0, "daily"); r != 4 || c != 1 || !mir {
+		t.Fatalf("expected full-jump cat leftward Small Hop to select (4,1) mirrored=true, got (%d,%d) mir=%v", r, c, mir)
+	}
+	hopFullCat.beginSmallHop(500.0, 42.0)
+	if r, c, mir := hopFullCat.selectCell(2.1, "daily"); r != 4 || c != 1 || mir {
+		t.Fatalf("expected full-jump cat rightward Small Hop to select (4,1) mirrored=false, got (%d,%d) mir=%v", r, c, mir)
+	}
+
+	// 3) 大跳（Big Leap）完整 3 段流程：蓄力下蹲 StateCoiling (4,0) -> 高弧飞跃 140–420pt 上升/顶点 (4,2) & 下落 (4,3) + 左右镜像 -> 落地压扁缓冲 StateTouchdown (4,4) + ParticleDust 扬尘
+	for _, tc := range []struct {
+		name   string
+		vy, vx float64
+		wantM  bool
+	}{
+		{name: "min-leap-left", vy: 600.0, vx: -160.0, wantM: true},  // 钳制到 >=825 -> >=140pt
+		{name: "mid-leap-right", vy: 1020.0, vx: 175.0, wantM: false}, // ~245pt
+		{name: "max-leap-left", vy: 1800.0, vx: -210.0, wantM: true},  // 钳制到 <=1320 -> <=420pt
+	} {
+		leapCat := NewCatActor("big-leap-"+tc.name, fullAtlas, 0, 0, 1440, 900, 1.0, 720, false)
+		floorY := leapCat.FloorY
+		leapCat.beginCoilLeap(tc.vy, tc.vx)
+		if leapCat.State != StateCoiling {
+			t.Fatalf("%s: expected stage 1 StateCoiling, got %v", tc.name, leapCat.State)
+		}
+		if r, c, mir := leapCat.selectCell(5.0, "daily"); r != 4 || c != 0 || mir != tc.wantM {
+			t.Fatalf("%s: StateCoiling expected (4,0) mirrored=%v, got (%d,%d) mir=%v", tc.name, tc.wantM, r, c, mir)
+		}
+
+		// 推进蓄力阶段验证明显压扁感，随后自动起跳进入 StateAirborne + FlightLeap
+		maxCoilSquash := leapCat.Squash
+		for i := 0; i < 20 && leapCat.State == StateCoiling; i++ {
+			leapCat.Step(0.016, 5.0+float64(i)*0.016, "off", "daily")
+			if leapCat.Squash > maxCoilSquash {
+				maxCoilSquash = leapCat.Squash
+			}
+		}
+		if maxCoilSquash < 0.16 {
+			t.Fatalf("%s: expected pronounced crouch squash >= 0.16 during StateCoiling, got %.4f", tc.name, maxCoilSquash)
+		}
+		if leapCat.State != StateAirborne || leapCat.Flight != FlightLeap {
+			t.Fatalf("%s: expected transition to StateAirborne + FlightLeap, got state=%v flight=%v", tc.name, leapCat.State, leapCat.Flight)
+		}
+
+		sawAscent42, sawDescent43 := false, false
+		maxLeapH := 0.0
+		for step := 0; step < 240 && leapCat.State == StateAirborne; step++ {
+			r, c, mir := leapCat.selectCell(6.0+float64(step)*0.016, "daily")
+			if mir != tc.wantM {
+				t.Fatalf("%s: airborne step %d expected mirrored=%v, got %v (VX=%.1f Facing=%.0f)", tc.name, step, tc.wantM, mir, leapCat.VX, leapCat.Facing)
+			}
+			if leapCat.VY <= 80 {
+				if r != 4 || c != 2 {
+					t.Fatalf("%s: ascent/apex (VY=%.1f) expected (4,2), got (%d,%d)", tc.name, leapCat.VY, r, c)
+				}
+				sawAscent42 = true
+			} else {
+				if r != 4 || c != 3 {
+					t.Fatalf("%s: descent (VY=%.1f) expected (4,3), got (%d,%d)", tc.name, leapCat.VY, r, c)
+				}
+				sawDescent43 = true
+			}
+			leapCat.Step(0.016, 6.0+float64(step)*0.016, "off", "daily")
+			if h := floorY - leapCat.Y; h > maxLeapH {
+				maxLeapH = h
+			}
+		}
+		if !sawAscent42 || !sawDescent43 {
+			t.Fatalf("%s: expected both (4,2) ascent/apex and (4,3) descent frames, got ascent=%v descent=%v", tc.name, sawAscent42, sawDescent43)
+		}
+		if maxLeapH < 140.0 || maxLeapH > 420.0 {
+			t.Fatalf("%s: expected Big Leap peak height in [140, 420]pt, got %.2fpt", tc.name, maxLeapH)
+		}
+		if leapCat.State != StateTouchdown {
+			t.Fatalf("%s: expected stage 3 landing into StateTouchdown, got %v", tc.name, leapCat.State)
+		}
+		if r, c, mir := leapCat.selectCell(10.0, "daily"); r != 4 || c != 4 || mir != tc.wantM {
+			t.Fatalf("%s: StateTouchdown expected (4,4) mirrored=%v, got (%d,%d) mir=%v", tc.name, tc.wantM, r, c, mir)
+		}
+		if leapCat.Squash < 0.14 {
+			t.Fatalf("%s: expected landing compression squash >= 0.14, got %.4f", tc.name, leapCat.Squash)
+		}
+		dustCount := 0
+		for _, p := range leapCat.Particles {
+			if p.Kind == ParticleDust {
+				dustCount++
+			}
+		}
+		if dustCount < 3 {
+			t.Fatalf("%s: expected >=3 ParticleDust particles spawned on Big Leap touchdown, got %d", tc.name, dustCount)
+		}
+	}
+
+	// 验证跳上活动窗口顶栏（高窗 dy=380pt）同样走完整三段大跳并在窗顶触发 StateTouchdown + 扬尘后转入 StatePerched
+	perchCat := NewCatActor("window-leap", daheiAtlas, 0, 0, 1440, 900, 1.0, 600, false)
+	bar := ActiveWindowTopBar{Valid: true, Left: 260, Right: 1080, TopY: perchCat.FloorY - 380.0}
+	perchCat.SetActiveWindowTopBar(bar, true)
+	needVy := math.Sqrt(2.0 * gravityAccel * (380.0 + 38.0))
+	perchCat.beginCoilLeap(needVy, 65.0)
+	for i := 0; i < 240 && (perchCat.State == StateCoiling || perchCat.State == StateAirborne); i++ {
+		perchCat.Step(0.016, 20.0+float64(i)*0.016, "off", "daily")
+	}
+	if !perchCat.OnWindowPerch || perchCat.State != StateTouchdown {
+		t.Fatalf("expected high window leap to land on window perch in StateTouchdown, got OnWindowPerch=%v state=%v Y=%.1f", perchCat.OnWindowPerch, perchCat.State, perchCat.Y)
+	}
+	for i := 0; i < 20 && perchCat.State == StateTouchdown; i++ {
+		perchCat.Step(0.016, 25.0+float64(i)*0.016, "off", "daily")
+	}
+	if perchCat.State != StatePerched {
+		t.Fatalf("expected window touchdown to settle into StatePerched, got %v", perchCat.State)
+	}
+}
+
+func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
+	// 1) 核对第 8 批共享契约：BatchIndex=8，NormalizeBatchIndex 扩为 1..8，4 格 key/slot/label 100% 对齐
+	if NormalizeBatchIndex(0) != 1 || NormalizeBatchIndex(8) != 8 || NormalizeBatchIndex(99) != 8 {
+		t.Fatalf("unexpected NormalizeBatchIndex range: 0->%d 8->%d 99->%d", NormalizeBatchIndex(0), NormalizeBatchIndex(8), NormalizeBatchIndex(99))
+	}
+	specs8, norm8 := BatchPoseSpecsForIndex(8)
+	if norm8 != 8 {
+		t.Fatalf("expected BatchPoseSpecsForIndex(8) norm=8, got %d", norm8)
+	}
+	wantSpecs8 := [4]BatchPoseSpec{
+		{BatchIndex: 8, Slot: "左上", Key: "jump_crouch", Label: "蓄力下蹲"},
+		{BatchIndex: 8, Slot: "右上", Key: "jump_hop", Label: "小跳轻蹦"},
+		{BatchIndex: 8, Slot: "左下", Key: "jump_leap", Label: "大跳飞跃"},
+		{BatchIndex: 8, Slot: "右下", Key: "jump_land", Label: "稳健落地"},
+	}
+	if specs8 != wantSpecs8 {
+		t.Fatalf("Batch 8 contract mismatch:\ngot:  %+v\nwant: %+v", specs8, wantSpecs8)
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17993, true)
+	defer ctrl.QuitApplication()
+
+	doJSON := func(method, path string, payload any) (int, map[string]any) {
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req := httptest.NewRequest(method, path, body)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rr := httptest.NewRecorder()
+		ctrl.bridge.ServeHTTP(rr, req)
+		var out map[string]any
+		_ = json.Unmarshal(rr.Body.Bytes(), &out)
+		return rr.Code, out
+	}
+
+	// 2) POST /api/workshop/batch-slice 切分第 8 批 2×2 四格图（左上红、右上绿、左下蓝、右下紫区分四态）
+	batch8Sheet := image.NewNRGBA(image.Rect(0, 0, 400, 440))
+	for y := 0; y < 440; y++ {
+		for x := 0; x < 400; x++ {
+			batch8Sheet.SetNRGBA(x, y, color.NRGBA{255, 255, 255, 255})
+		}
+	}
+	drawTestCatWithGreenEyes(batch8Sheet, 100, 130, 46, 52, color.NRGBA{220, 68, 55, 255})  // jump_crouch
+	drawTestCatWithGreenEyes(batch8Sheet, 300, 122, 44, 54, color.NRGBA{46, 182, 108, 255}) // jump_hop
+	drawTestCatWithGreenEyes(batch8Sheet, 100, 340, 50, 52, color.NRGBA{52, 118, 224, 255}) // jump_leap
+	drawTestCatWithGreenEyes(batch8Sheet, 300, 344, 48, 50, color.NRGBA{178, 72, 198, 255}) // jump_land
+
+	cSlice8, rSlice8 := doJSON(http.MethodPost, "/api/workshop/batch-slice", map[string]any{
+		"imageBase64": encodeTestNRGBADataURL(t, batch8Sheet),
+		"batchIndex":  8,
+	})
+	if cSlice8 != 200 || rSlice8["ok"] != true || rSlice8["batchIndex"] != float64(8) {
+		t.Fatalf("batch-slice batchIndex=8 failed: %d %+v", cSlice8, rSlice8)
+	}
+	slicedCells, _ := rSlice8["cells"].([]any)
+	if len(slicedCells) != 4 {
+		t.Fatalf("expected 4 cells from batchIndex=8, got %d", len(slicedCells))
+	}
+	framesCommit := make(map[string]string, 16)
+	coreCellURL := encodeTestNRGBADataURL(t, makeSolidPoseFixture(92, 134, 0, color.NRGBA{72, 76, 84, 255}))
+	for _, spec := range AllBatchPoseSpecs {
+		framesCommit[spec.Key] = coreCellURL
+	}
+	framesCommit["jump"] = encodeTestNRGBADataURL(t, makeSolidPoseFixture(132, 116, 0, color.NRGBA{240, 180, 40, 255}))
+	framesCommit["hold"] = encodeTestNRGBADataURL(t, makeSolidPoseFixture(86, 152, 0, color.NRGBA{90, 140, 160, 255}))
+	for i, rawCell := range slicedCells {
+		m, _ := rawCell.(map[string]any)
+		if m["key"] != wantSpecs8[i].Key || m["slot"] != wantSpecs8[i].Slot || m["label"] != wantSpecs8[i].Label {
+			t.Fatalf("batch 8 cell %d metadata mismatch: got %+v want %+v", i, m, wantSpecs8[i])
+		}
+		durl, _ := m["previewBase64"].(string)
+		framesCommit[wantSpecs8[i].Key] = durl
+	}
+
+	// 3) 先验证未传第 8 批时：JumpFrames==0，且 Row 4 (4,1) 用轻盈端坐微弹而非塞入大飞扑图 jump (4,2)
+	coreOnly := make(map[string]string, 12)
+	for _, spec := range AllBatchPoseSpecs {
+		coreOnly[spec.Key] = framesCommit[spec.Key]
+	}
+	cCore, rCore := doJSON(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
+		"name":      "核心十二格猫",
+		"packId":    "jump-test-pack",
+		"variantId": "core12-cat",
+		"frames":    coreOnly,
+	})
+	if cCore != 200 || rCore["ok"] != true {
+		t.Fatalf("commit core12 failed: %d %+v", cCore, rCore)
+	}
+	_, coreVar, coreRaw := ctrl.Store().ResolveVariant("jump-test-pack", "core12-cat")
+	if coreVar.JumpFrames != 0 {
+		t.Fatalf("expected core12 cat JumpFrames==0, got %d", coreVar.JumpFrames)
+	}
+	coreSheetDec, _, err := image.Decode(bytes.NewReader(coreRaw))
+	if err != nil {
+		t.Fatalf("decode core12 sheet: %v", err)
+	}
+	coreSheet := toNRGBA(coreSheetDec)
+	// (4,1) 缺省来自 idle_open（灰蓝 R<110），绝不等于大飞扑 jump 所在的 (4,2)（金黄 R>200）
+	px41Core := coreSheet.NRGBAAt(1*StandardCellW+StandardCellW/2, 4*StandardCellH+StandardCellH/2)
+	px42Core := coreSheet.NRGBAAt(2*StandardCellW+StandardCellW/2, 4*StandardCellH+StandardCellH/2)
+	if px41Core.R > 150 || px42Core.R < 200 {
+		t.Fatalf("expected default (4,1) to derive from idle_open rather than big pounce jump (4,2), got (4,1)=%+v (4,2)=%+v", px41Core, px42Core)
+	}
+
+	// 4) 提交核心 12 格 + 第 8 批 4 格：精灵表严格保持 1536×2288 (8×11)，JumpFrames==4，Row 4 编码与无损反解完整
+	cFull, rFull := doJSON(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
+		"name":      "完整跳跃猫",
+		"packId":    "jump-test-pack",
+		"variantId": "fulljump-cat",
+		"frames":    framesCommit,
+	})
+	if cFull != 200 || rFull["ok"] != true {
+		t.Fatalf("commit fulljump failed: %d %+v", cFull, rFull)
+	}
+	_, fullVar, fullRaw := ctrl.Store().ResolveVariant("jump-test-pack", "fulljump-cat")
+	if fullVar.JumpFrames != 4 || fullVar.Cols != 8 || fullVar.Rows != 11 || fullVar.FrameWidth != 192 || fullVar.FrameHeight != 208 {
+		t.Fatalf("unexpected fulljump variant metadata: %+v", fullVar)
+	}
+	fullSheetDec, _, err := image.Decode(bytes.NewReader(fullRaw))
+	if err != nil || fullSheetDec.Bounds().Dx() != 1536 || fullSheetDec.Bounds().Dy() != 2288 {
+		t.Fatalf("expected strict 1536x2288 8x11 sheet, err=%v bounds=%v", err, fullSheetDec.Bounds())
+	}
+	fullSheet := toNRGBA(fullSheetDec)
+	// 验证 Row 4 列 5..7 的 hold 帧保持完整非空
+	for col := 5; col <= 7; col++ {
+		cell := extractNormalizedSheetCell(fullSheet, 8, 11, 4, col, false)
+		if countCellOpaquePixels(cell) < 20 {
+			t.Fatalf("expected Row 4 Col %d hold cell intact, got empty", col)
+		}
+	}
+
+	// 5) GET /api/workshop/cat-poses 回显校验（含磁盘 poses/ 备份读取 + 删除 poses/ 后从精灵表 Row 4 无损反解）
+	cPoses1, rPoses1 := doJSON(http.MethodGet, "/api/workshop/cat-poses?packId=jump-test-pack&variantId=fulljump-cat", nil)
+	if cPoses1 != 200 || rPoses1["ok"] != true {
+		t.Fatalf("cat-poses (with poses backup) failed: %d %+v", cPoses1, rPoses1)
+	}
+	framesMap1, _ := rPoses1["frames"].(map[string]any)
+	for _, jk := range []string{"jump_crouch", "jump_hop", "jump_leap", "jump_land"} {
+		if v, _ := framesMap1[jk].(string); !strings.HasPrefix(v, "data:image/png;base64,") {
+			t.Fatalf("expected %s in cat-poses response", jk)
+		}
+	}
+
+	// 删除磁盘 poses/fulljump-cat 目录，强制走 extractPosesFromSheet (v.JumpFrames >= 2) 从 (4,0)/(4,1)/(4,2)/(4,4) 反解
+	posesBackupDir := filepath.Join(ctrl.Store().PacksDir, "jump-test-pack", "poses", "fulljump-cat")
+	if err := os.RemoveAll(posesBackupDir); err != nil {
+		t.Fatalf("remove poses backup dir: %v", err)
+	}
+	cPoses2, rPoses2 := doJSON(http.MethodGet, "/api/workshop/cat-poses?packId=jump-test-pack&variantId=fulljump-cat", nil)
+	if cPoses2 != 200 || rPoses2["ok"] != true {
+		t.Fatalf("cat-poses (sheet extraction fallback) failed: %d %+v", cPoses2, rPoses2)
+	}
+	framesMap2, _ := rPoses2["frames"].(map[string]any)
+	dominantSample := func(key string) color.NRGBA {
+		rawStr, _ := framesMap2[key].(string)
+		im, err := decodeNRGBAFromBase64(rawStr)
+		if err != nil {
+			t.Fatalf("decode extracted %s: %v", key, err)
+		}
+		m := measurePoseCore(im)
+		if !m.valid {
+			t.Fatalf("expected valid core in extracted %s", key)
+		}
+		return im.NRGBAAt(int(math.Round(m.coreCX)), int(math.Round(m.coreCY))+10)
+	}
+	cCrouch := dominantSample("jump_crouch")
+	cHop := dominantSample("jump_hop")
+	cLeap := dominantSample("jump_leap")
+	cLand := dominantSample("jump_land")
+	if !(cCrouch.R > 180 && cCrouch.G < 110) || !(cHop.G > 140 && cHop.R < 100) || !(cLeap.B > 180 && cLeap.R < 100) || !(cLand.R > 140 && cLand.B > 150) {
+		t.Fatalf("sheet-extracted Batch 8 colors mismatch: crouch=%+v hop=%+v leap=%+v land=%+v", cCrouch, cHop, cLeap, cLand)
+	}
+}
+
+func TestStage2PawWaveZeroPaperRotationAndSmoothFourBeatSequence(t *testing.T) {
+	// 构造高对比直立对称矩形猫 + 颜色标记区分 idle_open / wave / idle_blink，精确检测是否存在纸片整身旋转或生硬上下跳动
+	idleOpen := makeSolidPoseFixture(88, 134, 0, color.NRGBA{45, 50, 60, 255})
+	idleBlink := makeSolidPoseFixture(88, 134, 0, color.NRGBA{45, 160, 95, 255})
+	wavePose := makeSolidPoseFixture(88, 134, 0, color.NRGBA{215, 125, 45, 255})
+
+	sheet := BuildProgressive8x11Sheet(map[string]*image.NRGBA{
+		"idle_open":  idleOpen,
+		"idle_blink": idleBlink,
+		"wave":       wavePose,
+	})
+
+	// 1) 验证 Row 3 全部 8 列零整身摇摆旋转（上缘与整格横向重心恒定居中，脚底基线零生硬弹跳）且符合 4 拍帧序
+	var topCX [8]float64
+	var coreBottom0 float64
+	for col := 0; col < 8; col++ {
+		cell := extractNormalizedSheetCell(sheet, 8, 11, 3, col, false)
+		m := measurePoseCore(cell)
+		if !m.valid {
+			t.Fatalf("Row 3 Col %d expected valid pose core", col)
+		}
+		if col == 0 {
+			coreBottom0 = m.coreBottom
+		}
+		// 若存在整身旋转（如旧版 ±3.5°），顶部 y=70..95 横向重心会显著左右偏移 >3px；零旋转时严格锁定中轴
+		sumX, cntX := 0.0, 0
+		for y := 70; y <= 95; y++ {
+			for x := 0; x < StandardCellW; x++ {
+				if cell.NRGBAAt(x, y).A >= 128 {
+					sumX += float64(x) + 0.5
+					cntX++
+				}
+			}
+		}
+		if cntX == 0 {
+			t.Fatalf("Row 3 Col %d missing upper body pixels", col)
+		}
+		topCX[col] = sumX / float64(cntX)
+		if math.Abs(topCX[col]-topCX[0]) > 0.6 {
+			t.Fatalf("Row 3 Col %d detected whole-body paper rotation tilt: topCX=%.2f vs col0=%.2f", col, topCX[col], topCX[0])
+		}
+		if math.Abs(float64(m.bbox.Max.Y)-float64(FootBaselineY)) > 1.0 || math.Abs(m.coreBottom-coreBottom0) > 1.0 {
+			t.Fatalf("Row 3 Col %d detected rigid vertical bounce: bboxMaxY=%d (want %d) coreBottom=%.2f (col0=%.2f)",
+				col, m.bbox.Max.Y, FootBaselineY, m.coreBottom, coreBottom0)
+		}
+
+		centerPx := cell.NRGBAAt(StandardCellW/2, 130)
+		switch col {
+		case 0, 7:
+			if centerPx.R > 80 || centerPx.G > 80 {
+				t.Fatalf("Row 3 Col %d expected idle_open bookend frame, got %+v", col, centerPx)
+			}
+		case 5:
+			if centerPx.G < 130 || centerPx.R > 80 {
+				t.Fatalf("Row 3 Col 5 expected gentle smile blink (idle_blink), got %+v", centerPx)
+			}
+		default:
+			if centerPx.R < 180 {
+				t.Fatalf("Row 3 Col %d expected wave pose frame, got %+v", col, centerPx)
+			}
+		}
+	}
+
+	// 2) 验证 physics.go 中 GesturePawWave 选帧严格按 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 递增走完，绝不中途折返瞬移
+	rawPNG, _ := encodePNGBytes(sheet)
+	atlas := NewSpriteAtlas(PetVariant{
+		ID: "wave-cat", Layout: "codex-v2-8x11", FrameWidth: StandardCellW, FrameHeight: StandardCellH, Cols: 8, Rows: 11, WalkFrames: 1,
+	}, rawPNG)
+	actor := NewCatActor("wave-actor", atlas, 0, 0, 1440, 900, 1.0, 640, false)
+	actor.TriggerGesture(GesturePawWave)
+	if math.Abs(actor.GestureDuration-pawWaveTotalSec()) > 1e-6 {
+		t.Fatalf("expected GesturePawWave duration == pawWaveTotalSec (%.3fs), got %.3fs", pawWaveTotalSec(), actor.GestureDuration)
+	}
+
+	seenCols := make([]int, 0, 8)
+	prevCol := -1
+	for tStep := 0; actor.Gesture == GesturePawWave && tStep < 200; tStep++ {
+		r, c, _ := actor.selectCell(10.0+float64(tStep)*0.015, "daily")
+		if r != 3 {
+			t.Fatalf("expected Row 3 during GesturePawWave, got Row %d", r)
+		}
+		if c < prevCol {
+			t.Fatalf("GesturePawWave wrapped backward from col %d to col %d (hard cut!)", prevCol, c)
+		}
+		if c != prevCol {
+			seenCols = append(seenCols, c)
+			prevCol = c
+		}
+		actor.Step(0.015, 10.0+float64(tStep)*0.015, "off", "daily")
+	}
+	if len(seenCols) != 8 {
+		t.Fatalf("expected GesturePawWave to traverse all 8 columns [0..7], got %v", seenCols)
+	}
+	for i := 0; i < 8; i++ {
+		if seenCols[i] != i {
+			t.Fatalf("expected monotonic column %d at index %d, got %v", i, i, seenCols)
+		}
+	}
+	if rAfter, cAfter, _ := actor.selectCell(15.0, "daily"); rAfter != 0 || cAfter != 0 {
+		t.Fatalf("expected smooth settle back to (0,0) idle_open after GesturePawWave completes, got (%d,%d)", rAfter, cAfter)
+	}
+}
+
+func TestStage2YarnPlaySmoothFourBeatRhythm(t *testing.T) {
+	if len(yarnPlayFrameMs) != 8 {
+		t.Fatalf("expected 8-column yarnPlayFrameMs schedule, got len=%d", len(yarnPlayFrameMs))
+	}
+	var beats [4]int
+	for i := 0; i < 4; i++ {
+		c0, c1 := yarnPlayFrameMs[i*2], yarnPlayFrameMs[i*2+1]
+		if c0 < 95 || c1 < 95 || absInt(c0-c1) > 20 {
+			t.Fatalf("beat %d sub-frames must be balanced without micro-stutter, got [%d, %d]", i, c0, c1)
+		}
+		beats[i] = c0 + c1
+		if beats[i] < 220 || beats[i] > 260 {
+			t.Fatalf("expected yarn beat %d duration in smooth [220, 260]ms window, got %dms (all=%v)", i, beats[i], yarnPlayFrameMs)
+		}
+	}
+	for i := 0; i < 4; i++ {
+		next := beats[(i+1)%4]
+		hi, lo := maxInt(beats[i], next), maxInt(1, minInt(beats[i], next))
+		if float64(hi)/float64(lo) > 1.22 {
+			t.Fatalf("adjacent closed-loop yarn beats %d (%dms) -> %d (%dms) ratio > 1.22 causes abrupt speed jump", i, beats[i], (i+1)%4, next)
+		}
+	}
+
+	// 验证闲暇自玩毛线触发时以 IdlePlayStartAt 为起点从第 0 列平滑起播
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	ps := NewPackStore()
+	atlas := ps.LoadTestDaheiAtlasHelper(t)
+	actor := NewCatActor("yarn-smooth", atlas, 0, 0, 1440, 900, 1.0, 640, false)
+	actor.ElapsedT = 53.47
+	actor.IdlePlayStartAt = actor.ElapsedT
+	actor.IdlePlayUntil = actor.ElapsedT + 4.0
+	if r, c, _ := actor.selectCell(60.0, "daily"); r != 7 || c != 0 {
+		t.Fatalf("expected idle yarn play start to begin cleanly at (7,0), got (%d,%d)", r, c)
+	}
+}
+
+func TestStage2UnifiedCanonicalIdleSizeAcrossAllWorkshopPaths(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17990, true)
+	defer ctrl.QuitApplication()
+
+	doJSON := func(method, path string, payload any) (int, map[string]any) {
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req := httptest.NewRequest(method, path, body)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rr := httptest.NewRecorder()
+		ctrl.bridge.ServeHTTP(rr, req)
+		var out map[string]any
+		_ = json.Unmarshal(rr.Body.Bytes(), &out)
+		return rr.Code, out
+	}
+
+	// 构造三组对比输入：偏小透明立绘（正常比例）、520×560 纯白底大立绘（正常比例）、高尖耳立绘（验证 safeH=188 防裁切上限）
+	smallNormal := makeSolidPoseFixture(54, 86, 0, color.NRGBA{232, 146, 68, 255})
+
+	bigWhiteBg := image.NewNRGBA(image.Rect(0, 0, 520, 560))
+	for y := 0; y < 560; y++ {
+		for x := 0; x < 520; x++ {
+			bigWhiteBg.SetNRGBA(x, y, color.NRGBA{255, 255, 255, 255})
+		}
+	}
+	drawTestCatWithGreenEyes(bigWhiteBg, 260, 330, 136, 168, color.NRGBA{64, 70, 82, 255})
+
+	tallEarSmall := image.NewNRGBA(image.Rect(0, 0, 192, 208))
+	drawTestCatWithGreenEyes(tallEarSmall, 96, 148, 30, 38, color.NRGBA{198, 128, 72, 255})
+
+	smallURL := encodeTestNRGBADataURL(t, smallNormal)
+	bigURL := encodeTestNRGBADataURL(t, bigWhiteBg)
+	tallEarURL := encodeTestNRGBADataURL(t, tallEarSmall)
+
+	// 1) /api/workshop/normalize-poses 兼容单张 frames 字典、单张 poses 数组、多张含第 8 批完整跳跃帧
+	cNorm1Dict, rNorm1Dict := doJSON(http.MethodPost, "/api/workshop/normalize-poses", map[string]any{
+		"frames": map[string]string{"idle_open": smallURL},
+	})
+	if cNorm1Dict != 200 || rNorm1Dict["ok"] != true {
+		t.Fatalf("normalize-poses 1-frame dict failed: %d %+v", cNorm1Dict, rNorm1Dict)
+	}
+	normFrames1, _ := rNorm1Dict["frames"].(map[string]any)
+	normScales1, _ := rNorm1Dict["scales"].(map[string]any)
+	if sc1, _ := normScales1["idle_open"].(float64); sc1 <= 1.25 {
+		t.Fatalf("expected undersized single idle_open to scale up (>1.25), got %.4f", sc1)
+	}
+	imNorm1, err := decodeNRGBAFromBase64(normFrames1["idle_open"].(string))
+	if err != nil {
+		t.Fatalf("decode normalized single idle_open: %v", err)
+	}
+	mNorm1 := measurePoseCore(imNorm1)
+	if math.Abs(mNorm1.coreH-CanonicalIdleCoreH) > 2.5 {
+		t.Fatalf("expected 1-frame normalize-poses coreH near CanonicalIdleCoreH=%.1f, got %.2f", CanonicalIdleCoreH, mNorm1.coreH)
+	}
+
+	// 验证新增 jump_crouch/jump_land 脚底对齐 FootBaselineY，jump_hop/jump_leap 腾空垂直居中
+	cNormJump, rNormJump := doJSON(http.MethodPost, "/api/workshop/normalize-poses", map[string]any{
+		"poses": []map[string]string{
+			{"key": "idle_open", "imageBase64": bigURL},
+			{"key": "jump_crouch", "imageBase64": smallURL},
+			{"key": "jump_hop", "imageBase64": smallURL},
+			{"key": "jump_leap", "imageBase64": smallURL},
+			{"key": "jump_land", "imageBase64": smallURL},
+		},
+	})
+	if cNormJump != 200 || rNormJump["ok"] != true {
+		t.Fatalf("normalize-poses jump poses failed: %d %+v", cNormJump, rNormJump)
+	}
+	jumpFramesOut, _ := rNormJump["frames"].(map[string]any)
+	for _, groundedKey := range []string{"jump_crouch", "jump_land"} {
+		imG, _ := decodeNRGBAFromBase64(jumpFramesOut[groundedKey].(string))
+		mG := measurePoseCore(imG)
+		if !mG.valid || math.Abs(mG.coreBottom-float64(FootBaselineY)) > 3.0 {
+			t.Fatalf("expected %s foot-aligned to FootBaselineY=%d, got coreBottom=%.2f", groundedKey, FootBaselineY, mG.coreBottom)
+		}
+	}
+	for _, airKey := range []string{"jump_hop", "jump_leap"} {
+		imA, _ := decodeNRGBAFromBase64(jumpFramesOut[airKey].(string))
+		mA := measurePoseCore(imA)
+		if !mA.valid || math.Abs(mA.coreCY-float64(StandardCellH)*0.5) > 3.5 {
+			t.Fatalf("expected %s airborne-centered around %.1f, got coreCY=%.2f", airKey, float64(StandardCellH)*0.5, mA.coreCY)
+		}
+	}
+
+	// 2) 验证单图预览 /api/workshop/preview-cat、30 秒单图速成 ImportSingleCat 与 12 格精绘 CommitBatchesCat 导出的端坐核心高度完全一致！
+	measureStoredIdleCore := func(packID, varID string) poseCoreMetric {
+		_, _, raw := ctrl.Store().ResolveVariant(packID, varID)
+		dec, _, derr := image.Decode(bytes.NewReader(raw))
+		if derr != nil {
+			t.Fatalf("decode sheet %s/%s: %v", packID, varID, derr)
+		}
+		cell00 := extractNormalizedSheetCell(toNRGBA(dec), 8, 11, 0, 0, false)
+		m := measurePoseCore(cell00)
+		if !m.valid {
+			t.Fatalf("invalid cell(0,0) core on %s/%s", packID, varID)
+		}
+		return m
+	}
+
+	for idx, tc := range []struct {
+		srcURL       string
+		expectCanonH bool
+	}{
+		{srcURL: smallURL, expectCanonH: true},
+		{srcURL: bigURL, expectCanonH: true},
+		{srcURL: tallEarURL, expectCanonH: false}, // 尖耳触及 safeH=188 防裁切顶盖，仍须 4 路所见即所得完全一致
+	} {
+		cPrev, rPrev := doJSON(http.MethodPost, "/api/workshop/preview-cat", map[string]any{"imageBase64": tc.srcURL})
+		if cPrev != 200 || rPrev["ok"] != true {
+			t.Fatalf("case %d preview-cat failed: %d %+v", idx, cPrev, rPrev)
+		}
+		prevURL, _ := rPrev["previewUrl"].(string)
+		prevIm, err := decodeNRGBAFromBase64(prevURL)
+		if err != nil {
+			t.Fatalf("case %d decode previewUrl: %v", idx, err)
+		}
+		mPrev := measurePoseCore(prevIm)
+		hPreview := mPrev.coreH
+
+		singlePack, singleVar, err := ctrl.Store().ImportSingleCat(ImportSingleCatRequest{
+			Name:        fmt.Sprintf("单图速成-%d", idx),
+			PackID:      "size-align-pack",
+			VariantID:   fmt.Sprintf("single-%d", idx),
+			ImageBase64: tc.srcURL,
+		})
+		if err != nil {
+			t.Fatalf("case %d ImportSingleCat(raw) failed: %v", idx, err)
+		}
+		mSingleRaw := measureStoredIdleCore(singlePack.ID, singleVar.ID)
+		hSingleRaw := mSingleRaw.coreH
+
+		prevPack, prevVar, err := ctrl.Store().ImportSingleCat(ImportSingleCatRequest{
+			Name:        fmt.Sprintf("预览入库-%d", idx),
+			PackID:      "size-align-pack",
+			VariantID:   fmt.Sprintf("single-prev-%d", idx),
+			ImageBase64: prevURL,
+		})
+		if err != nil {
+			t.Fatalf("case %d ImportSingleCat(previewUrl) failed: %v", idx, err)
+		}
+		mSinglePrev := measureStoredIdleCore(prevPack.ID, prevVar.ID)
+		hSinglePrev := mSinglePrev.coreH
+
+		frames12 := make(map[string]string, 12)
+		for _, spec := range AllBatchPoseSpecs {
+			frames12[spec.Key] = tc.srcURL
+		}
+		batchPack, batchVar, err := ctrl.Store().CommitBatchesCat(CommitBatchesRequest{
+			Name:              fmt.Sprintf("十二格精绘-%d", idx),
+			PackID:            "size-align-pack",
+			VariantID:         fmt.Sprintf("batch12-%d", idx),
+			SkipAutoNormalize: true,
+			Frames:            frames12,
+		})
+		if err != nil {
+			t.Fatalf("case %d CommitBatchesCat failed: %v", idx, err)
+		}
+		mBatch12 := measureStoredIdleCore(batchPack.ID, batchVar.ID)
+		hBatch12 := mBatch12.coreH
+
+		for label, mGot := range map[string]poseCoreMetric{
+			"preview-cat":          mPrev,
+			"ImportSingleCat(raw)": mSingleRaw,
+			"ImportSingleCat(prv)": mSinglePrev,
+			"CommitBatchesCat":     mBatch12,
+		} {
+			if mGot.bbox.Dx() > 186 || mGot.bbox.Dy() > 190 {
+				t.Fatalf("case %d %s exceeded safeW=184/safeH=188 anti-clipping bounds: %dx%d", idx, label, mGot.bbox.Dx(), mGot.bbox.Dy())
+			}
+			if tc.expectCanonH && math.Abs(mGot.coreH-CanonicalIdleCoreH) > 2.5 {
+				t.Fatalf("case %d %s expected idle_open coreH near CanonicalIdleCoreH=%.1f (±2.5px), got %.2f", idx, label, CanonicalIdleCoreH, mGot.coreH)
+			}
+		}
+		if math.Abs(hSingleRaw-hBatch12) > 2.0 || math.Abs(hSinglePrev-hBatch12) > 2.0 || math.Abs(hPreview-hSinglePrev) > 2.0 {
+			t.Fatalf("case %d expected WYSIWYG size parity across preview(%.2f), singleRaw(%.2f), singlePrev(%.2f), batch12(%.2f)",
+				idx, hPreview, hSingleRaw, hSinglePrev, hBatch12)
+		}
 	}
 }

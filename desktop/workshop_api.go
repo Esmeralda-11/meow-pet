@@ -80,33 +80,67 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		var in struct {
-			Poses []struct {
-				Key          string `json:"key"`
-				ImageBase64  string `json:"imageBase64"`
-				PNGBase64    string `json:"pngBase64"`
-				ImageDataURL string `json:"imageDataUrl"`
-				DataURL      string `json:"dataUrl"`
-			} `json:"poses"`
+			Frames map[string]string `json:"frames"`
+			Poses  []CommitPoseEntry `json:"poses"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "参数无效: "+err.Error())
 			return true
 		}
-		if len(in.Poses) == 0 {
+		type rawPosePair struct {
+			key    string
+			rawImg string
+		}
+		var pairs []rawPosePair
+		seenRawKey := make(map[string]bool, len(in.Poses)+len(in.Frames))
+		for i, item := range in.Poses {
+			rawImg := strings.TrimSpace(item.ImageBase64)
+			if rawImg == "" {
+				continue
+			}
+			key := strings.TrimSpace(item.Key)
+			if key == "" && i < len(AllBatchPoseSpecs) {
+				key = AllBatchPoseSpecs[i].Key
+			}
+			if key == "" || seenRawKey[key] {
+				continue
+			}
+			seenRawKey[key] = true
+			pairs = append(pairs, rawPosePair{key: key, rawImg: rawImg})
+		}
+		if len(in.Frames) > 0 {
+			frameKeys := make([]string, 0, len(in.Frames))
+			for k := range in.Frames {
+				frameKeys = append(frameKeys, k)
+			}
+			// 保持 frames 字典遍历顺序确定性
+			for i := 0; i < len(frameKeys); i++ {
+				for j := i + 1; j < len(frameKeys); j++ {
+					if frameKeys[j] < frameKeys[i] {
+						frameKeys[i], frameKeys[j] = frameKeys[j], frameKeys[i]
+					}
+				}
+			}
+			for _, k := range frameKeys {
+				key := strings.TrimSpace(k)
+				rawImg := strings.TrimSpace(in.Frames[k])
+				if key == "" || rawImg == "" || seenRawKey[key] {
+					continue
+				}
+				seenRawKey[key] = true
+				pairs = append(pairs, rawPosePair{key: key, rawImg: rawImg})
+			}
+		}
+		if len(pairs) == 0 {
 			writeJSONError(w, http.StatusBadRequest, "请至少传入 1 张动作帧")
 			return true
 		}
-		poseMap := make(map[string]*image.NRGBA, len(in.Poses))
-		orderedKeys := make([]string, 0, len(in.Poses))
-		for _, item := range in.Poses {
-			rawImg := firstNonEmpty(item.ImageBase64, item.PNGBase64, item.ImageDataURL, item.DataURL)
-			key := strings.TrimSpace(item.Key)
-			if key == "" || rawImg == "" {
-				continue
-			}
-			im, err := decodeNRGBAFromBase64(rawImg)
+		poseMap := make(map[string]*image.NRGBA, len(pairs))
+		orderedKeys := make([]string, 0, len(pairs))
+		for _, item := range pairs {
+			im, err := decodeNRGBAFromBase64(item.rawImg)
 			if err != nil {
-				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("动作槽位 %s 图片无效: %v", key, err))
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("动作槽位 %s 图片无效: %v", item.key, err))
 				return true
 			}
 			norm, err := normalizePoseCell192x208(im)
@@ -114,28 +148,37 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 				writeWorkshopError(w, err)
 				return true
 			}
-			if _, seen := poseMap[key]; !seen {
-				orderedKeys = append(orderedKeys, key)
-			}
-			poseMap[key] = norm
+			orderedKeys = append(orderedKeys, item.key)
+			poseMap[item.key] = norm
 		}
 		normImgs, scales := NormalizeAcrossPoses(poseMap)
 		outList := make([]map[string]any, 0, len(orderedKeys))
+		outFrames := make(map[string]string, len(orderedKeys))
+		outScales := make(map[string]float64, len(orderedKeys))
 		for _, key := range orderedKeys {
 			durl, err := encodePNGDataURL(normImgs[key])
 			if err != nil {
 				writeJSONError(w, http.StatusInternalServerError, err.Error())
 				return true
 			}
+			sc := math.Round(scales[key]*10000.0) / 10000.0
 			outList = append(outList, map[string]any{
 				"key":          key,
 				"imageBase64":  durl,
-				"scaleApplied": math.Round(scales[key]*10000.0) / 10000.0,
+				"scaleApplied": sc,
 			})
+			outFrames[key] = durl
+			outScales[key] = sc
+			if ck := CanonicalPoseKey(key); ck != key && outFrames[ck] == "" {
+				outFrames[ck] = durl
+				outScales[ck] = sc
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":    true,
-			"poses": outList,
+			"ok":     true,
+			"poses":  outList,
+			"frames": outFrames,
+			"scales": outScales,
 		})
 		return true
 
@@ -195,16 +238,28 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			writeWorkshopError(w, newWorkshopErr(http.StatusUnprocessableEntity, "messy_photo", messyPhotoGuidance))
 			return true
 		}
-		pngBytes, err := encodePNGBytes(clean)
+		cell, err := normalizePoseCell192x208(clean)
+		if err != nil {
+			writeWorkshopError(w, err)
+			return true
+		}
+		normPoses, scales := NormalizeAcrossPoses(map[string]*image.NRGBA{"idle_open": cell})
+		aligned := normPoses["idle_open"]
+		if aligned == nil {
+			aligned = cell
+		}
+		pngBytes, err := encodePNGBytes(aligned)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return true
 		}
 		b64 := base64.StdEncoding.EncodeToString(pngBytes)
+		sc := math.Round(scales["idle_open"]*10000.0) / 10000.0
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "hadAlpha": hadAlpha, "bgStripped": stripped,
 			"dominantColor": domHex, "suggestedColor": domHex,
 			"previewBase64": b64, "previewUrl": "data:image/png;base64," + b64,
+			"width": aligned.Bounds().Dx(), "height": aligned.Bounds().Dy(), "scaleApplied": sc,
 		})
 		return true
 

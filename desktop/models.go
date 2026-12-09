@@ -181,6 +181,7 @@ type PetVariant struct {
 	WalkFrames  int    `json:"walkFrames,omitempty"`
 	YarnFrames  int    `json:"yarnFrames,omitempty"`
 	GazeDirs    int    `json:"gazeDirs,omitempty"`
+	JumpFrames  int    `json:"jumpFrames,omitempty"`
 	ThumbURL    string `json:"thumbUrl,omitempty"`
 	AssetURL    string `json:"assetUrl,omitempty"`
 }
@@ -321,6 +322,7 @@ type ImportSpriteRequest struct {
 	Rows              int    `json:"rows"`
 	Asymmetric        bool   `json:"asymmetric"`
 	WalkFrames        int    `json:"walkFrames,omitempty"`
+	JumpFrames        int    `json:"jumpFrames,omitempty"`
 	PNGBase64         string `json:"pngBase64"`
 	ImageBase64       string `json:"imageBase64"`
 	SpritesheetBase64 string `json:"spritesheetBase64"`
@@ -362,7 +364,7 @@ var AllBatchPoseSpecs = [12]BatchPoseSpec{
 	{BatchIndex: 3, Slot: "右下", Key: "walk_right_3", Label: "向右走步态 4"},
 }
 
-var OptionalBatchPoseSpecs = [16]BatchPoseSpec{
+var OptionalBatchPoseSpecs = [20]BatchPoseSpec{
 	{BatchIndex: 4, Slot: "左上", Key: "yarn_0", Label: "玩毛线蓄力"},
 	{BatchIndex: 4, Slot: "右上", Key: "yarn_1", Label: "玩毛线快拍"},
 	{BatchIndex: 4, Slot: "左下", Key: "yarn_2", Label: "玩毛线扑抓"},
@@ -379,6 +381,10 @@ var OptionalBatchPoseSpecs = [16]BatchPoseSpec{
 	{BatchIndex: 7, Slot: "右上", Key: "walk_left_1", Label: "向左走步态 2"},
 	{BatchIndex: 7, Slot: "左下", Key: "walk_left_2", Label: "向左走步态 3"},
 	{BatchIndex: 7, Slot: "右下", Key: "walk_left_3", Label: "向左走步态 4"},
+	{BatchIndex: 8, Slot: "左上", Key: "jump_crouch", Label: "蓄力下蹲"},
+	{BatchIndex: 8, Slot: "右上", Key: "jump_hop", Label: "小跳轻蹦"},
+	{BatchIndex: 8, Slot: "左下", Key: "jump_leap", Label: "大跳飞跃"},
+	{BatchIndex: 8, Slot: "右下", Key: "jump_land", Label: "稳健落地"},
 }
 
 var LegacyPoseKeyAliases = map[string]string{
@@ -400,8 +406,8 @@ func NormalizeBatchIndex(idx int) int {
 	if idx <= 1 {
 		return 1
 	}
-	if idx >= 7 {
-		return 7
+	if idx >= 8 {
+		return 8
 	}
 	return idx
 }

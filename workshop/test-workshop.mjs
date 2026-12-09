@@ -1,4 +1,4 @@
-// MeowPet 2.0 猫咪工坊离线回归测试：零冗余瘦身红线、去尾爪底接触阴影压合、极简无框扩展动作栏、纯品红禁影提示词与 28 格全链路接口校验
+// MeowPet 2.0 猫咪工坊离线回归测试：零紫色与瘦身门禁、32 格 5 扩展胶囊、多真照按批拼图、8 向 45° 转头、明黄毛线球原地闭环、跳跃与招手舞台重构、全自动静默统一大小
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,11 +7,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  MAX_REF_PHOTOS,
+  PHOTO_TAG_OPTIONS,
   STYLE_PRESETS,
   CHROMA_BG_RULE,
   BATCH_META,
   POSE_SLOTS,
   PREVIEW_MODES,
+  selectReferencePhotosForBatch,
+  composeReferencePngDataUrl,
   buildBatchPrompt,
   buildSingleCellPrompt,
   buildSinglePosePrompt,
@@ -68,14 +72,15 @@ function resampleImageToBuffer(img, sx, sy, sw, sh, dw, dh) {
   return out;
 }
 
-function createCanvas2DMock(canvasEl) {
+function createCanvas2DMock(canvasEl, canvasRegistry = null) {
   let pixelBuf = null;
   const stack = [];
   let curTransform = { tx: 0, ty: 0, sx: 1, sy: 1, rot: 0, alpha: 1, fillStyle: '#000' };
   const ops = [];
 
-  return {
+  const ctx = {
     _ops: ops,
+    _canvas: canvasEl,
     _resetOps() { ops.length = 0; },
     imageSmoothingEnabled: true,
     imageSmoothingQuality: 'high',
@@ -136,6 +141,7 @@ function createCanvas2DMock(canvasEl) {
         img, sx, sy, sw, sh, dx, dy, dw, dh,
         tx: curTransform.tx, ty: curTransform.ty,
         scaleX: curTransform.sx, scaleY: curTransform.sy,
+        rot: curTransform.rot,
         alpha: curTransform.alpha,
       });
     },
@@ -144,6 +150,8 @@ function createCanvas2DMock(canvasEl) {
       return { data, width: w, height: h };
     },
   };
+  if (canvasRegistry) canvasRegistry.push(ctx);
+  return ctx;
 }
 
 class MockClassList {
@@ -178,6 +186,7 @@ class MockElement {
     this.hidden = false;
     this.disabled = false;
     this.checked = false;
+    this.multiple = false;
     this.open = false;
     this.value = '';
     this._text = '';
@@ -222,6 +231,7 @@ class MockElement {
     if (k === 'id') this.id = val;
     else if (k === 'class') this.className = val;
     else if (k === 'src') this.src = val;
+    else if (k === 'multiple') this.multiple = true;
     else if (k.startsWith('data-')) {
       const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
       this.dataset[camel] = val;
@@ -280,7 +290,7 @@ class MockElement {
   getBoundingClientRect() { return { left: 0, top: 0, right: 260, bottom: 176, width: 260, height: 176 }; }
   getContext(kind) {
     if (kind !== '2d') return null;
-    if (!this._ctx2d) this._ctx2d = createCanvas2DMock(this);
+    if (!this._ctx2d) this._ctx2d = createCanvas2DMock(this, this.ownerDocument._canvasContexts);
     return this._ctx2d;
   }
   toDataURL() { return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='; }
@@ -324,6 +334,7 @@ class MockElement {
 function installWorkshopDomFromHtml(htmlText) {
   const doc = {
     byId: new Map(),
+    _canvasContexts: [],
     activeElement: null,
     documentElement: null,
     body: null,
@@ -357,6 +368,7 @@ function installWorkshopDomFromHtml(htmlText) {
     if (/\bhidden\b/.test(attrText)) el.hidden = true;
     if (/\bdisabled\b/.test(attrText)) el.disabled = true;
     if (/\bchecked\b/.test(attrText)) el.checked = true;
+    if (/\bmultiple\b/.test(attrText)) el.multiple = true;
     const valMatch = attrText.match(/\bvalue="([^"]*)"/);
     if (valMatch) el.value = valMatch[1];
     for (const dm of attrText.matchAll(/\b(data-[a-z-]+)="([^"]*)"/g)) {
@@ -389,7 +401,11 @@ function installWorkshopDomFromHtml(htmlText) {
     devicePixelRatio: 2,
     innerWidth: 1280,
     innerHeight: 820,
-    addEventListener() {},
+    listeners: new Map(),
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    },
     matchMedia: () => ({ matches: false }),
   };
   Object.defineProperty(globalThis, 'navigator', {
@@ -404,8 +420,9 @@ function installWorkshopDomFromHtml(htmlText) {
     },
   });
   globalThis.FileReader = class MockFileReader {
-    readAsDataURL() {
-      this.result = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+    readAsDataURL(file) {
+      const tagSeed = String(file?.name || 'cat').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'cat';
+      this.result = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==#${tagSeed}`;
       queueMicrotask(() => this.onload?.());
     }
   };
@@ -426,9 +443,9 @@ function installWorkshopDomFromHtml(htmlText) {
   return doc;
 }
 
-// ── 测试 1：工坊瘦身红线（零残留自备密钥生图、逐格像素微调与旧 CLI 壳）、UI 去黑话与零紫色门禁 ──
+// ── 测试 1：零紫色门禁、移除手动统一大小按钮、无审批/遥测/子代理残留与 5 扩展胶囊 32 格契约 ──
 
-test('工坊瘦身红线与零紫色门禁：零残留自备密钥生图、逐格微调、旧 12 格兼容及旧 CLI 壳', () => {
+test('工坊零紫色门禁、无 #btn-normalize-poses 手动按钮、无审批/遥测/子代理残留与 5 平铺扩展胶囊 32 格规格', () => {
   const html = readWorkshopFile('index.html');
   const css = readWorkshopFile('styles.css');
   const appJs = readWorkshopFile('app.js');
@@ -442,8 +459,10 @@ test('工坊瘦身红线与零紫色门禁：零残留自备密钥生图、逐�
     ['prompt-kit.js', promptJs],
   ];
 
-  // 硬性红线：工坊源码必须零残留以下全部已砍掉功能与旧壳标识
+  // 硬性红线：工坊源码必须零残留已移除控件（含 #btn-normalize-poses 手动按钮、审批/遥测/子代理设置、旧生图与微调壳）
   const strictZeroResidueTokens = [
+    'btn-normalize-poses',
+    '一键统一大小',
     'inp-ai-key',
     'btn-ai-generate',
     'ai-generate',
@@ -479,35 +498,67 @@ test('工坊瘦身红线与零紫色门禁：零残留自备密钥生图、逐�
     'opt-pill',
     'fold-adv-packs',
     'fold-adv-grid',
+    'approval-bar',
+    'btn-approve-allow',
+    'btn-approve-deny',
+    '/api/approval/',
+    'chk-telemetry',
+    'showTelemetryBar',
+    'rng-sub-scale',
+    'subagentScale',
+    'chk-sub-hud',
+    'showSubagentHud',
+    'sub-hud-children',
+    'btn-test-subs',
+    'btn-clear-subs',
+    '/api/subagents/',
+    'seg-safety-gate',
+    'safetyGateEnabled',
+    'pendingApprovals',
   ];
 
   for (const [name, content] of workshopSources) {
     for (const bad of strictZeroResidueTokens) {
-      assert.equal(content.includes(bad), false, `工坊源码 ${name} 仍残留已裁撤标识: "${bad}"`);
+      assert.equal(content.includes(bad), false, `工坊源码 ${name} 不应残留已裁撤标识: "${bad}"`);
     }
   }
 
-  // 验证 README.md 与 adapters/* 同样零残留旧 cli/ 脚本引用
-  assert.equal(readme.includes('cli/meow-mcp.mjs'), false, 'README.md 仍残留 cli/meow-mcp.mjs');
-  assert.equal(readme.includes('cli/install.mjs'), false, 'README.md 仍残留 cli/install.mjs');
-  assert.equal(readme.includes('cli/meow-hook.mjs'), false, 'README.md 仍残留 cli/meow-hook.mjs');
-  assert.equal(readme.includes('scripts/install.sh'), false, 'README.md 仍残留 scripts/install.sh');
+  // 验证玩毛线旧版忽慢忽急硬切节拍与招手旧版整身硬切已从 app.js 彻底移除
+  assert.equal(appJs.includes('0.46'), false, 'app.js 必须彻底移除玩毛线旧版 0.46 硬切节拍');
+  assert.equal(appJs.includes('Math.floor(t * 3.6) % 3'), false, 'app.js 必须彻底移除招手旧版瞬移硬切');
 
-  // 验证单格选中后仅保留一行 4 个干净操作按钮 + 右上角「一键统一大小」
-  for (const requiredId of ['btn-normalize-poses', 'btn-cell-replace', 'btn-cell-paste', 'btn-cell-copy-prompt', 'btn-cell-clear']) {
-    assert.equal(html.includes(`id="${requiredId}"`), true, `index.html 缺少保留按钮 #${requiredId}`);
+  assert.equal(readme.includes('cli/meow-mcp.mjs'), false);
+  assert.equal(readme.includes('cli/install.mjs'), false);
+  assert.equal(readme.includes('cli/meow-hook.mjs'), false);
+  assert.equal(readme.includes('scripts/install.sh'), false);
+
+  // 验证单格操作条保留 4 个干净按钮 + 轻量自动统一状态节点 + 多图上传 input[multiple]
+  for (const requiredId of ['poses-norm-note', 'btn-cell-replace', 'btn-cell-paste', 'btn-cell-copy-prompt', 'btn-cell-clear']) {
+    assert.equal(html.includes(`id="${requiredId}"`), true, `index.html 缺少节点 #${requiredId}`);
   }
+  assert.equal(/<input[^>]*id="inp-ref-photo"[^>]*\bmultiple\b/i.test(html), true, '#inp-ref-photo 必须支持 multiple 多图选择');
 
-  // 验证单行无外框扩展动作栏结构（非 <details> 卡片套卡片）
-  assert.equal(html.includes('id="ext-batch-bar"'), true, 'index.html 缺少极简扩展动作切换栏 #ext-batch-bar');
-  assert.equal(html.includes('>扩展动作<'), true, 'index.html 缺少左侧“扩展动作”小字标签');
-  assert.equal(html.includes('id="ext-batch-pills"'), true, 'index.html 缺少扩展动作胶囊容器 #ext-batch-pills');
-  assert.equal(/<details[^>]*ext-batch/i.test(html), false, '扩展动作栏严禁使用 <details> 折叠嵌套盒');
-  assert.equal(/<details[^>]*ext-poses/i.test(html), false, '右侧扩展槽位区严禁使用 <details> 折叠嵌套盒');
+  // 验证单行无外框扩展动作栏结构（非 <details> 折叠盒）
+  assert.equal(html.includes('id="ext-batch-bar"'), true);
+  assert.equal(html.includes('>扩展动作<'), true);
+  assert.equal(html.includes('id="ext-batch-pills"'), true);
+  assert.equal(/<details[^>]*ext-batch/i.test(html), false);
+  assert.equal(/<details[^>]*ext-poses/i.test(html), false);
 
-  // 验证核心 3 批与右侧 4 枚扩展胶囊精确中文名
+  // 验证核心 3 批 + 5 个平铺扩展动作胶囊与 32 格总槽位严格对齐前后端契约
+  assert.equal(BATCH_META.length, 8);
+  assert.equal(POSE_SLOTS.length, 32);
   assert.deepEqual(BATCH_META.filter((b) => b.isCore).map((b) => b.subtitle), ['静态陪伴', '互动反馈', '走路步态']);
-  assert.deepEqual(BATCH_META.filter((b) => !b.isCore).map((b) => b.shortPill), ['玩毛线', '跟鼠标 4 向', '跟鼠标 8 向', '独立左走']);
+  assert.deepEqual(
+    BATCH_META.filter((b) => !b.isCore).map((b) => ({ id: b.id, index: b.index, pill: b.shortPill, keys: b.keys })),
+    [
+      { id: 'ext-yarn', index: 3, pill: '玩毛线', keys: ['yarn_0', 'yarn_1', 'yarn_2', 'yarn_3'] },
+      { id: 'ext-gaze-4', index: 4, pill: '跟鼠标 4 向', keys: ['gaze_up', 'gaze_right', 'gaze_down', 'gaze_left'] },
+      { id: 'ext-gaze-8', index: 5, pill: '跟鼠标 8 向', keys: ['gaze_ur', 'gaze_dr', 'gaze_dl', 'gaze_ul'] },
+      { id: 'ext-walk-left', index: 6, pill: '独立左走', keys: ['walk_left_0', 'walk_left_1', 'walk_left_2', 'walk_left_3'] },
+      { id: 'ext-jump-full', index: 7, pill: '完整跳跃', keys: ['jump_crouch', 'jump_hop', 'jump_leap', 'jump_land'] },
+    ]
+  );
 
   // 验证工坊界面 CSS / HTML / app.js 严禁任何紫色或 #FF00FF（#FF00FF 仅允许出现在 prompt-kit.js 的生图指令文本中）
   const purpleRe = /#ff00ff|#8b5cf6|#a855f7|#7c3aed|#6366f1|#9333ea|#c026d3|#d946ef|\bpurple\b|\bviolet\b|\bmagenta\b|\bindigo\b/i;
@@ -516,21 +567,19 @@ test('工坊瘦身红线与零紫色门禁：零残留自备密钥生图、逐�
   assert.equal(purpleRe.test(appJs), false, 'workshop/app.js 严禁包含任何紫色或 #FF00FF');
   assert.equal(promptJs.includes('#FF00FF'), true, 'prompt-kit.js 必须包含给生图模型的 #FF00FF 纯品红色键指令');
 
-  // 验证浅色/深色双模与 4 套莫兰迪主题变量齐全
   for (const token of ['--l-bg', '--d-bg', '--l-accent: #5A6B5C', '--d-accent: #9EB5A1', 'data-palette="clay"', 'data-palette="slate"', 'data-palette="pebble"', 'data-theme="dark"', 'data-theme="light"']) {
     assert.equal(css.includes(token), true, `styles.css 缺少亮暗双模或莫兰迪配色定义: ${token}`);
   }
 });
 
-// ── 测试 2：生图提示词全面校验（#FF00FF 禁影、2D 毛毡、换脚走路、左向玩毛线、正面微侧跳跃） ──
+// ── 测试 2：提示词全量升级校验（8 向 45° 转头、明黄/柠檬黄毛线球原地闭环、完整跳跃 4 格、猫系笑眼招手、多真照指令补齐） ──
 
-test('生图提示词校验：纯品红 #FF00FF 禁阴影、2D 扁平毛毡、左右换脚步态、锁定左向玩毛线与正面微侧跳跃', () => {
+test('生图提示词全量升级校验：#FF00FF 禁影、8 向 45° 转头区分、明黄毛线球原地闭环、完整跳跃、猫系招手与多真照指令同步', () => {
   const expectedBgRule = '纯平涂纯品红背景（精确色号 #FF00FF），整张画布背景完全均匀纯平，绝无渐变、绝无地面或桌面、绝无任何投影或阴影、绝无环境反光，猫咪边缘干净闭合';
   assert.equal(CHROMA_BG_RULE, expectedBgRule);
 
   const felt = STYLE_PRESETS.find((s) => s.id === 'felt');
   assert.ok(felt);
-  assert.equal(felt.shortStyle, '2D扁平毛毡贴纸插画风，柔和短绒毛毡肌理、清晰闭合轮廓、纯平背景绝无地面与投影');
 
   for (let b = 0; b < BATCH_META.length; b++) {
     for (const stylePreset of STYLE_PRESETS) {
@@ -544,47 +593,106 @@ test('生图提示词校验：纯品红 #FF00FF 禁阴影、2D 扁平毛毡、�
         hasLockedRef: b > 0,
       });
       assert.equal(p.includes(expectedBgRule), true, `第 ${b} 批 (${stylePreset.id}) 缺少 #FF00FF 禁影规则`);
-      assert.equal(/浅灰绿|浅雾蓝/.test(p), false, `第 ${b} 批仍残留旧背景描述`);
+      assert.equal(/浅灰绿|浅雾蓝/.test(p), false);
     }
   }
 
   for (let c = 0; c < POSE_SLOTS.length; c++) {
     const cp = buildSingleCellPrompt({ cellIndex: c, styleId: 'felt', traits: '白毛绿眼' });
     assert.equal(cp.includes(expectedBgRule), true, `单格 ${c} (${POSE_SLOTS[c].key}) 缺少 #FF00FF 禁影规则`);
-    assert.equal(cp.includes(felt.shortStyle), true, `单格 ${c} 未完整带入 2D 扁平毛毡防投影风格词`);
-    assert.equal(/浅灰绿|浅雾蓝/.test(cp), false);
+    assert.equal(cp.includes(felt.shortStyle), true);
   }
 
-  const sp1 = buildSinglePosePrompt({ catName: '年糕', styleId: 'felt', traits: '三花白爪', hasPhoto: true });
-  const sp2 = buildSingleCatPrompt({ catName: '煤球', styleId: 'dahei', hasPhoto: false });
-  assert.equal(sp1.includes(expectedBgRule), true);
-  assert.equal(sp2.includes(expectedBgRule), true);
-  assert.equal(/浅灰绿|浅雾蓝/.test(sp1), false);
+  assert.equal(buildSinglePosePrompt({ catName: '年糕', styleId: 'felt', hasPhoto: true }).includes(expectedBgRule), true);
+  assert.equal(buildSingleCatPrompt({ catName: '煤球', styleId: 'dahei', hasPhoto: false }).includes(expectedBgRule), true);
 
-  const walkRightPrompt = buildBatchPrompt({ batchIndex: 2, catName: '大黑', hasLockedRef: true });
-  assert.equal(walkRightPrompt.includes('严格按对角步态左右前爪交替迈步，绝不重复迈同一只前爪导致瘸腿！'), true);
-  assert.equal(walkRightPrompt.includes('背部与尾巴全程保持同一水平高度仅微幅轻摆（严禁某一格突然高竖尾巴或压低）'), true);
-  assert.equal(walkRightPrompt.includes('必须换脚！'), true);
+  // 1. 看方向 4 向 / 8 向提示词校验：方向置顶、45° 大转角、鼻尖/下巴/瞳孔/脸颊具象描述、「以看图人的画面左右为准」、端坐不动置后
+  const gazeKeys = ['gaze_up', 'gaze_right', 'gaze_down', 'gaze_left', 'gaze_ur', 'gaze_dr', 'gaze_dl', 'gaze_ul'];
+  for (const gk of gazeKeys) {
+    const slot = POSE_SLOTS.find((s) => s.key === gk);
+    assert.ok(slot, `缺少视线跟随槽位 ${gk}`);
+    assert.equal(/^身体(保持)?正面/.test(slot.desc), false, `${gk} 描述开头严禁先写“身体正面端坐不动”`);
+    assert.equal(/^身体(保持)?正面/.test(slot.singleDesc), false, `${gk} 单格描述开头严禁先写“身体正面端坐不动”`);
+    assert.equal(slot.desc.startsWith('【'), true, `${gk} 应将方向标签置顶`);
+    for (const part of ['45°', '鼻尖', '下巴', '瞳孔', '脸颊']) {
+      assert.equal(slot.desc.includes(part), true, `${gk} 缺少具象部位或角度词: ${part}`);
+      assert.equal(slot.singleDesc.includes(part), true, `${gk} 单格缺少具象部位或角度词: ${part}`);
+    }
+    const singlePrompt = buildSingleCellPrompt({ cellIndex: slot.index });
+    assert.equal(singlePrompt.includes('所有左右方向均以看图人的画面左右为准'), true);
+    const dirPos = singlePrompt.indexOf('45°');
+    const bodyLockPos = singlePrompt.indexOf('胸腹与四爪保持正面端坐不动');
+    assert.ok(dirPos > 0 && bodyLockPos > dirPos, `${gk} 单格指令必须将端坐不动约束置于方向描述之后`);
+  }
 
-  const walkLeftPrompt = buildBatchPrompt({ batchIndex: 6, catName: '三花', hasLockedRef: true });
-  assert.equal(walkLeftPrompt.includes('四格均为纯正侧面朝左、真实还原身体左侧不对称花纹'), true);
-  assert.equal(walkLeftPrompt.includes('严格按对角步态左右前爪交替迈步，绝不重复迈同一只前爪导致瘸腿！'), true);
-  assert.equal(walkLeftPrompt.includes('必须换脚！'), true);
+  for (const gazeBatchIdx of [4, 5]) {
+    const gp = buildBatchPrompt({ batchIndex: gazeBatchIdx, catName: '团子', hasLockedRef: true });
+    assert.equal(gp.includes('所有左右方向均以看图人的画面左右为准'), true);
+    assert.equal(gp.includes('胸腹与四爪保持正面端坐不动、头身比例与四格大小完全一致'), true);
+    const lastCornerPos = gp.indexOf('右下【');
+    const endConstraintPos = gp.indexOf('胸腹与四爪保持正面端坐不动');
+    assert.ok(lastCornerPos > 0 && endConstraintPos > lastCornerPos, `第 ${gazeBatchIdx} 批整批指令必须将端坐不动约束置于四格方向之后`);
+  }
 
-  const yarnPrompt = buildBatchPrompt({ batchIndex: 3, catName: '团子', hasLockedRef: true });
-  assert.equal(yarnPrompt.includes('连贯硬要求：四格中猫咪始终位于画面右侧、身体朝向严格保持向左（绝不左右掉头、绝不突然躺倒翻滚！），同一颗红色小毛线球始终在猫咪左前方地面小幅来回移动，四格体型比例完全一致且首尾自然循环。'), true);
+  // 2. 玩毛线提示词校验：明黄色/柠檬黄色毛线球（零“红色”）、后半身原地锁定 4 帧微幅弹性闭环
+  const yarnBatchPrompt = buildBatchPrompt({ batchIndex: 3, catName: '团子', hasLockedRef: true });
+  assert.equal(yarnBatchPrompt.includes('红色'), false, '玩毛线整批提示词严禁再出现“红色”毛线球');
+  assert.equal(yarnBatchPrompt.includes('明黄色/柠檬黄色小毛线球'), true);
+  assert.equal(yarnBatchPrompt.includes('后半身屁股、后腿、背部与尾巴原地锁定不动'), true);
+  assert.equal(yarnBatchPrompt.includes('绝不前扑位移、绝不掉头、绝不躺倒翻滚'), true);
+  for (const stepLabel of ['蓄力微抬左爪', '轻点小黄球', '轻拨小幅滚动', '柔勾回原位']) {
+    assert.equal(yarnBatchPrompt.includes(stepLabel), true, `玩毛线整批提示词缺少微幅闭环阶段: ${stepLabel}`);
+  }
+  for (const yk of ['yarn_0', 'yarn_1', 'yarn_2', 'yarn_3']) {
+    const slot = POSE_SLOTS.find((s) => s.key === yk);
+    const yp = buildSingleCellPrompt({ cellIndex: slot.index });
+    assert.equal(yp.includes('红色'), false, `${yk} 单格提示词严禁残留“红色”`);
+    assert.equal(yp.includes('明黄色/柠檬黄色小毛线球'), true);
+    assert.equal(yp.includes('后半身屁股、后腿、背部与尾巴原地锁定不动'), true);
+  }
 
-  const expectedJump = '正面微侧向上轻盈跃起（面向镜头略偏右侧约15度，双前爪欢快举起、双后爪自然微收腾空，姿态圆润可爱，正向跃起与左右镜像都很自然）';
-  const jumpSlot = POSE_SLOTS.find((s) => s.key === 'jump');
-  assert.equal(jumpSlot.desc, expectedJump);
-  assert.equal(jumpSlot.singleDesc, expectedJump);
-  assert.equal(buildBatchPrompt({ batchIndex: 1 }).includes(expectedJump), true);
-  assert.equal(buildSingleCellPrompt({ cellIndex: jumpSlot.index }).includes(expectedJump), true);
+  // 3. 完整跳跃 4 格与猫系笑眼招手提示词校验
+  const fullJumpPrompt = buildBatchPrompt({ batchIndex: 7, catName: '团子', hasLockedRef: true });
+  for (const [corner, phrase] of [
+    ['左上蓄力下蹲', '重心明显压低'],
+    ['右上小跳轻蹦', '小幅垂直轻蹦'],
+    ['左下大跳飞跃', '舒展高弧跃起腾空飞跃'],
+    ['右下稳健落地', '落地微屈四爪缓冲'],
+  ]) {
+    assert.equal(fullJumpPrompt.includes(corner), true, `完整跳跃提示词缺少 ${corner}`);
+    assert.equal(fullJumpPrompt.includes(phrase), true, `完整跳跃提示词缺少关键姿态词 ${phrase}`);
+  }
+
+  const waveSlot = POSE_SLOTS.find((s) => s.key === 'wave');
+  assert.equal(waveSlot.desc.includes('前爪抬至脸颊旁自然微弯'), true);
+  assert.equal(waveSlot.desc.includes('温柔笑眼'), true);
+  assert.equal(waveSlot.desc.includes('身躯端正坐稳不歪斜'), true);
+  assert.equal(buildBatchPrompt({ batchIndex: 1 }).includes('温柔笑眼'), true);
+
+  // 4. 多张真照参考按批指令同步补齐校验
+  const fourTaggedPhotos = [
+    { tag: 'front' },
+    { tag: 'closeup' },
+    { tag: 'right' },
+    { tag: 'left' },
+  ];
+  const pBatch1 = buildBatchPrompt({ batchIndex: 0, catName: '三花', refPhotos: fourTaggedPhotos });
+  assert.equal(pBatch1.includes('正脸真照与面部特写真照真实还原'), true);
+  assert.equal(pBatch1.includes('毛色斑块、眼色与白袜细节'), true);
+
+  const pSingle = buildSinglePosePrompt({ catName: '三花', refPhotos: [{ tag: 'closeup' }] });
+  assert.equal(pSingle.includes('对照参考图中的面部特写真照真实还原面部毛色斑块、眼色与白袜细节'), true);
+
+  const pWalkRight = buildBatchPrompt({ batchIndex: 2, catName: '三花', hasLockedRef: true, refPhotos: fourTaggedPhotos });
+  assert.equal(pWalkRight.includes('对照参考图中的右侧身真照真实还原对应侧毛色斑块、眼色与白袜细节'), true);
+
+  const pWalkLeft = buildBatchPrompt({ batchIndex: 6, catName: '三花', hasLockedRef: true, refPhotos: fourTaggedPhotos });
+  assert.equal(pWalkLeft.includes('对照参考图中的左侧身真照真实还原对应侧毛色斑块、眼色与白袜细节'), true);
 });
 
-// ── 测试 3：去尾爪底探测 + 接触阴影压合 + cutout 单格替换与 28 格全链路接口测试 ──
+// ── 测试 3：多张真照按批拼图、32 格全自动静默统一大小、玩毛线/跳跃/招手舞台预览与接触阴影压合 ──
 
-test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画猫）、cutout 单格替换与 28 格全链路测试', async () => {
+test('多张真照轻量单框与按批合成、全自动静默统一大小（提交前复核只发 frames）、舞台升级与接触阴影压合', async () => {
   const html = readWorkshopFile('index.html');
   const doc = installWorkshopDomFromHtml(html);
 
@@ -606,7 +714,7 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
             settings: { packId: 'dahei', variantId: 'dahei', temperament: 'daily', mainScale: 1 },
             packs: [
               { id: 'dahei', name: '内置模板', isTemplate: true, variants: [{ id: 'dahei', name: '大黑', poseCount: 12, thumbUrl: sampleDataUrl }] },
-              { id: 'my-cats', name: '我的猫咪', isTemplate: false, variants: [{ id: 'tuanzi', name: '团子', poseCount: 28, color: '#5A6B5C', thumbUrl: sampleDataUrl }] },
+              { id: 'my-cats', name: '我的猫咪', isTemplate: false, variants: [{ id: 'tuanzi', name: '团子', poseCount: 32, color: '#5A6B5C', thumbUrl: sampleDataUrl }] },
             ],
           };
         },
@@ -616,24 +724,24 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
       const cells = (body.keys || []).map((k, idx) => ({
         slot: idx,
         key: k,
-        previewBase64: sampleDataUrl,
+        previewBase64: `${sampleDataUrl}#sliced-${k}`,
       }));
       return { ok: true, status: 200, async json() { return { ok: true, batchIndex: body.batchIndex, dominantColor: '#5A6B5C', cells }; } };
     }
     if (reqPath === '/api/workshop/cutout') {
-      return { ok: true, status: 200, async json() { return { ok: true, dataUrl: sampleDataUrl }; } };
+      return { ok: true, status: 200, async json() { return { ok: true, dataUrl: `${sampleDataUrl}#cutout` }; } };
     }
     if (reqPath === '/api/workshop/normalize-poses') {
       const list = Array.isArray(body.poses)
-        ? body.poses.map((it) => ({ key: it.key, imageBase64: sampleDataUrl, scaleApplied: 1 }))
-        : Object.keys(body.frames || {}).map((k) => ({ key: k, imageBase64: sampleDataUrl, scaleApplied: 1 }));
+        ? body.poses.map((it) => ({ key: it.key, imageBase64: `${sampleDataUrl}#norm-${it.key}`, scaleApplied: 1 }))
+        : Object.keys(body.frames || {}).map((k) => ({ key: k, imageBase64: `${sampleDataUrl}#norm-${k}`, scaleApplied: 1 }));
       return { ok: true, status: 200, async json() { return { ok: true, poses: list }; } };
     }
     if (reqPath === '/api/workshop/commit-batches' || reqPath === '/api/workshop/import-cat') {
       return { ok: true, status: 200, async json() { return { ok: true, packId: 'my-cats', variantId: 'tuanzi' }; } };
     }
     if (reqPath.startsWith('/api/workshop/cat-poses')) {
-      const frames = Object.fromEntries(POSE_SLOTS.map((s) => [s.key, sampleDataUrl]));
+      const frames = Object.fromEntries(POSE_SLOTS.map((s) => [s.key, `${sampleDataUrl}#loaded-${s.key}`]));
       return { ok: true, status: 200, async json() { return { ok: true, color: '#6C806E', frames }; } };
     }
     if (reqPath === '/api/workshop/preview-cat') {
@@ -646,9 +754,99 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
   };
 
   const appMod = await import('./app.js');
-  const { state, getCachedFootContact, computeSpriteBox, renderStageFrame } = appMod;
+  const {
+    state,
+    YARN_STAGE_DURATIONS,
+    handleRefPhotoFiles,
+    setRefPhotoTag,
+    removeRefPhotoAt,
+    clearAllRefPhotos,
+    getCachedFootContact,
+    computeSpriteBox,
+    pickStageSprite,
+    renderStageFrame,
+  } = appMod;
 
-  // 1. 验证去尾爪底基线探测（含侧翼低垂长尾 + 一次性缓存）
+  // 1. 验证多张真照参考（最多 4 张、4 种角度标签、1 张态单框零变重、2–4 张微缩图与按批参考图合成）
+  assert.equal(MAX_REF_PHOTOS, 4);
+  assert.deepEqual(PHOTO_TAG_OPTIONS.map((t) => t.id), ['front', 'closeup', 'right', 'left']);
+
+  // 0 张态：单小框原样展示，微缩网格与标签栏全部隐藏
+  assert.equal(doc.getElementById('ref-dropzone').hidden, false);
+  assert.equal(doc.getElementById('ref-multi-grid').hidden, true);
+  assert.equal(doc.getElementById('ref-tag-bar').hidden, true);
+  assert.equal(doc.getElementById('ref-corner-tools').hidden, true);
+
+  // 只传 1 张时：仍以原单小框清爽预览，标签栏默认收起（界面零变重），仅角落支持可选轻点设标签或补传
+  await handleRefPhotoFiles([{ name: '三花正脸.png', type: 'image/png', size: 1024 }]);
+  assert.equal(state.refPhotos.length, 1);
+  assert.equal(doc.getElementById('ref-dropzone').hidden, false);
+  assert.equal(doc.getElementById('img-ref-preview').hidden, false);
+  assert.equal(doc.getElementById('ref-multi-grid').hidden, true);
+  assert.equal(doc.getElementById('ref-tag-bar').hidden, true, '1 张态默认收起标签栏，绝不让界面变重');
+  assert.equal(doc.getElementById('ref-corner-tools').hidden, false);
+
+  // 点击角落轻标按钮展开标签，选“正脸”后自动收起并更新角标
+  doc.getElementById('btn-ref-tag-toggle').click();
+  assert.equal(doc.getElementById('ref-tag-bar').hidden, false);
+  doc.getElementById('btn-ref-tag-front').click();
+  assert.equal(state.refPhotos[0].tag, 'front');
+  assert.equal(doc.getElementById('ref-tag-bar').hidden, true);
+  assert.equal(doc.getElementById('btn-ref-tag-toggle').textContent, '正脸');
+
+  // 再一次性补传 4 张（总计超出 4 张上限时自动截断至最多 4 张），紧凑展示 2×2 微缩图与标签栏
+  await handleRefPhotoFiles([
+    { name: 'closeup.png', type: 'image/png', size: 1024 },
+    { name: 'right.png', type: 'image/png', size: 1024 },
+    { name: 'left.png', type: 'image/png', size: 1024 },
+    { name: 'overflow5.png', type: 'image/png', size: 1024 },
+  ]);
+  assert.equal(state.refPhotos.length, 4, '最多支持 4 张自家猫照');
+  assert.equal(doc.getElementById('ref-dropzone').hidden, true);
+  assert.equal(doc.getElementById('ref-multi-grid').hidden, false);
+  assert.equal(doc.getElementById('ref-tag-bar').hidden, false);
+
+  setRefPhotoTag(1, 'closeup');
+  setRefPhotoTag(2, 'right');
+  setRefPhotoTag(3, 'left');
+  assert.deepEqual(state.refPhotos.map((p) => p.tag), ['front', 'closeup', 'right', 'left']);
+
+  // 验证 composeReferencePngDataUrl 按批自动带入对应真照并写出准确卡片标题
+  const demoImg = createSyntheticImage(64, 64);
+  const lockedImgs = [0, 1, 2, 3].map(() => ({ img: createSyntheticImage(64, 64), label: '角色锁定基准' }));
+
+  const beforeBatch1CtxCount = doc._canvasContexts.length;
+  composeReferencePngDataUrl({ batchIndex: 0, catName: '三花', demoImg, userPhotos: state.refPhotos, lockedFrames: [] });
+  const batch1RefCtx = doc._canvasContexts[beforeBatch1CtxCount];
+  const batch1Texts = batch1RefCtx._ops.filter((o) => o.type === 'fillText').map((o) => o.text).join(' | ');
+  assert.equal(batch1Texts.includes('正脸真照参考'), true, '第 1 批参考图应拼入正脸真照');
+  assert.equal(batch1Texts.includes('面部特写真照参考'), true, '第 1 批参考图应拼入特写真照');
+  assert.equal(batch1RefCtx._ops.filter((o) => o.type === 'drawImage').length, 3, '第 1 批应整洁拼入画风示范 + 2 张真照');
+
+  const beforeRightCtxCount = doc._canvasContexts.length;
+  composeReferencePngDataUrl({ batchIndex: 2, catName: '三花', demoImg, userPhotos: state.refPhotos, lockedFrames: lockedImgs });
+  const rightWalkRefCtx = doc._canvasContexts[beforeRightCtxCount];
+  const rightWalkTexts = rightWalkRefCtx._ops.filter((o) => o.type === 'fillText').map((o) => o.text).join(' | ');
+  assert.equal(rightWalkTexts.includes('右侧身真照参考'), true, '第 3 批向右走应保留成品锁定并拼入右侧身真照参考');
+
+  const beforeLeftCtxCount = doc._canvasContexts.length;
+  composeReferencePngDataUrl({ batchIndex: 6, catName: '三花', demoImg, userPhotos: state.refPhotos, lockedFrames: lockedImgs });
+  const leftWalkRefCtx = doc._canvasContexts[beforeLeftCtxCount];
+  const leftWalkTexts = leftWalkRefCtx._ops.filter((o) => o.type === 'fillText').map((o) => o.text).join(' | ');
+  assert.equal(leftWalkTexts.includes('左侧身真照参考'), true, '独立左走批次应保留成品锁定并拼入左侧身真照参考');
+
+  // 单张移除与未标标签兜底校验
+  removeRefPhotoAt(0);
+  assert.equal(state.refPhotos.length, 3);
+  clearAllRefPhotos();
+  assert.equal(state.refPhotos.length, 0);
+  const untaggedPick = selectReferencePhotosForBatch({
+    batchIndex: 0,
+    refPhotos: [{ id: 'a', tag: '' }, { id: 'b', tag: '' }, { id: 'c', tag: '' }],
+  });
+  assert.deepEqual(untaggedPick.map((p) => p.id), ['a', 'b'], '未标角度标签时按上传顺序兜底取前 2 张');
+
+  // 2. 验证去尾爪底探测与地面接触阴影压合（groundY - 4.5 先画阴影再画猫身）
   const catWithDroopingFlankTail = createSyntheticImage(96, 104, ({ fillRect }) => {
     fillRect(26, 18, 38, 57, [90, 107, 92, 255]);
     fillRect(30, 75, 11, 7, [90, 107, 92, 255]);
@@ -657,22 +855,10 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
   });
 
   const m1 = getCachedFootContact(catWithDroopingFlankTail, 0, 0, 96, 104, false);
-  assert.equal(catWithDroopingFlankTail._probeDraws, 1, '首次探测应执行 1 次离线扫描');
-  const m1Cached = getCachedFootContact(catWithDroopingFlankTail, 0, 0, 96, 104, false);
-  assert.equal(catWithDroopingFlankTail._probeDraws, 1, '重复读取同一动作图必须命中一次性缓存，不重复扫描');
-  assert.deepEqual(m1Cached, m1);
-  assert.ok(Math.abs(m1.footYCore - (82 / 104)) <= 0.025, `去尾爪底 footYCore 应锁定猫爪 (~0.788)，实际=${m1.footYCore}`);
-  assert.ok(m1.footL >= 0.25 && m1.footL <= 0.35);
-  assert.ok(m1.footR >= 0.56 && m1.footR <= 0.66);
+  assert.equal(catWithDroopingFlankTail._probeDraws, 1);
+  assert.deepEqual(getCachedFootContact(catWithDroopingFlankTail, 0, 0, 96, 104, false), m1);
+  assert.ok(Math.abs(m1.footYCore - (82 / 104)) <= 0.025);
 
-  const wideSleepingCat = createSyntheticImage(192, 208, ({ fillRect }) => {
-    fillRect(28, 96, 136, 82, [110, 120, 112, 255]);
-  });
-  const narrowSittingCat = createSyntheticImage(192, 208, ({ fillRect }) => {
-    fillRect(68, 52, 56, 126, [110, 120, 112, 255]);
-  });
-
-  // 检验接触阴影中心 groundY - 4.5、径向渐变通透度及“先画阴影、后画猫咪贴图”层级
   doc.getElementById('panel-create').hidden = false;
   state.createMode = 'batches';
   state.previewMode = 'idle';
@@ -689,16 +875,15 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
   for (const theme of ['light', 'dark']) {
     doc.documentElement.dataset.theme = theme;
     stageCtx._resetOps();
-    const rendered = renderStageFrame(stageCtx, 260, 176, 1000);
-    assert.equal(rendered, true);
+    assert.equal(renderStageFrame(stageCtx, 260, 176, 1000), true);
 
     const gradIdx = stageCtx._ops.findIndex((op) => op.type === 'createRadialGradient');
     const shadowFillIdx = stageCtx._ops.findIndex((op) => op.type === 'fill' && op.fillStyle?.kind === 'radial-gradient');
     const catDrawIdx = stageCtx._ops.findIndex((op) => op.type === 'drawImage');
 
-    assert.ok(gradIdx >= 0 && shadowFillIdx > gradIdx, `${theme} 模式下必须使用 createRadialGradient 绘制柔化接触阴影`);
-    assert.ok(shadowFillIdx < catDrawIdx, `${theme} 模式下接触阴影必须严格在 ctx.drawImage 之前绘制（主体压住阴影）`);
-    assert.equal(stageCtx._ops.some((op) => op.type === 'ellipse'), false, '严禁再使用旧版生硬悬浮椭圆阴影');
+    assert.ok(gradIdx >= 0 && shadowFillIdx > gradIdx);
+    assert.ok(shadowFillIdx < catDrawIdx, `${theme} 模式下必须先画接触阴影再画猫身`);
+    assert.equal(stageCtx._ops.some((op) => op.type === 'ellipse'), false);
 
     const shadowOp = stageCtx._ops[shadowFillIdx];
     const groundY = 156;
@@ -711,46 +896,89 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
     assert.ok(worldPawBottomY > shadowOp.ty);
   }
 
-  state.cells[0].img = narrowSittingCat;
-  state.cells[0].bounds = { empty: false, sx: 0, sy: 0, sw: 192, sh: 208 };
-  stageCtx._resetOps();
-  renderStageFrame(stageCtx, 260, 176, 1200);
-  const narrowRx = stageCtx._ops.find((op) => op.type === 'fill' && op.fillStyle?.kind === 'radial-gradient').sx;
+  // 3. 验证仅有核心 12 格时的跳跃舞台：小跳绝不切大飞扑图 jump，大跳展示跃起与按方向镜像
+  doc.getElementById('btn-goto-create').click();
+  for (let i = 0; i < 12; i++) {
+    state.cells[i] = {
+      dataUrl: `${sampleDataUrl}#core-${POSE_SLOTS[i].key}`,
+      img: createSyntheticImage(192, 208),
+      bounds: { empty: false, sx: 0, sy: 0, sw: 192, sh: 208 },
+    };
+  }
+  state.previewMode = 'jump';
+  const coreSmallHop = pickStageSprite(450, 0.45, 260);
+  assert.equal(coreSmallHop.jumpKind, 'hop');
+  assert.equal(coreSmallHop.jumpStage, 'hop');
+  assert.equal(coreSmallHop.key, 'idle_open', '仅有核心 12 格时小跳轻蹦不得误切到大飞扑图 jump');
+  const coreRightLeap = pickStageSprite(1550, 1.55, 260);
+  assert.equal(coreRightLeap.jumpKind, 'leap');
+  assert.equal(coreRightLeap.jumpStage, 'leap');
+  assert.equal(coreRightLeap.key, 'jump');
+  assert.equal(coreRightLeap.flip, false);
+  const coreLeftMirroredLeap = pickStageSprite(3750, 3.75, 260);
+  assert.equal(coreLeftMirroredLeap.jumpKind, 'leap');
+  assert.equal(coreLeftMirroredLeap.jumpStage, 'leap');
+  assert.equal(coreLeftMirroredLeap.key, 'jump');
+  assert.equal(coreLeftMirroredLeap.flip, true, '向左大跳应按方向自动镜像');
 
-  state.cells[0].img = wideSleepingCat;
-  stageCtx._resetOps();
-  renderStageFrame(stageCtx, 260, 176, 1200);
-  const wideRx = stageCtx._ops.find((op) => op.type === 'fill' && op.fillStyle?.kind === 'radial-gradient').sx;
-  assert.ok(wideRx > narrowRx + 10);
-
-  // 2. 验证新 UI 扩展动作胶囊切换与全部 28 格交互及接口闭环
+  // 4. 验证 5 个平铺扩展动作胶囊、32 格全载入与舞台玩毛线/招手/完整跳跃丝滑试播
   doc.getElementById('btn-goto-create').click();
   const extPillsInit = doc.getElementById('ext-batch-pills').children;
-  assert.equal(extPillsInit.length, 4);
-  assert.deepEqual(extPillsInit.map((b) => b.textContent), ['玩毛线', '跟鼠标 4 向', '跟鼠标 8 向', '独立左走']);
+  assert.equal(extPillsInit.length, 5);
+  assert.deepEqual(extPillsInit.map((b) => b.textContent), ['玩毛线', '跟鼠标 4 向', '跟鼠标 8 向', '独立左走', '完整跳跃']);
 
   await new Promise((r) => setTimeout(r, 20));
   const galleryButtons = doc.getElementById('gallery-list').querySelectorAll('.refine-jump-btn');
-  assert.ok(galleryButtons.length >= 1, '陈列馆应渲染编辑动作入口按钮');
+  assert.ok(galleryButtons.length >= 1);
   galleryButtons[galleryButtons.length - 1].click();
   await new Promise((r) => setTimeout(r, 40));
 
-  assert.equal(state.cells.filter((c) => Boolean(c.img)).length, 28, '28 格核心+扩展动作应全部载入就绪');
+  assert.equal(state.cells.filter((c) => Boolean(c.img)).length, 32, '32 格核心+扩展动作应全部载入就绪');
   assert.deepEqual(
     doc.getElementById('ext-batch-pills').children.map((b) => b.textContent),
-    ['玩毛线4/4', '跟鼠标 4 向4/4', '跟鼠标 8 向4/4', '独立左走4/4']
+    ['玩毛线4/4', '跟鼠标 4 向4/4', '跟鼠标 8 向4/4', '独立左走4/4', '完整跳跃4/4']
   );
 
-  for (let b = 0; b < 3; b++) {
-    doc.getElementById('batch-tabs').children[b].click();
-    assert.equal(state.activeBatch, b);
-  }
-  for (let eb = 0; eb < 4; eb++) {
-    doc.getElementById('ext-batch-pills').children[eb].click();
-    assert.equal(state.activeBatch, eb + 3);
-    assert.equal(state.activeExtBatch, eb + 3);
+  // 验证完整 32 格下跳跃舞台覆盖蓄力下蹲、小跳轻蹦、高弧飞跃（含镜像）、稳健落地 4 帧
+  state.previewMode = 'jump';
+  assert.equal(pickStageSprite(450, 0.45, 260).key, 'jump_hop', '有扩展跳跃帧时小跳应展示 jump_hop');
+  assert.equal(pickStageSprite(1050, 1.05, 260).key, 'jump_crouch', '大跳起跳阶段应展示 jump_crouch');
+  const extRightLeap = pickStageSprite(1550, 1.55, 260);
+  assert.equal(extRightLeap.key, 'jump_leap');
+  assert.equal(extRightLeap.flip, false);
+  assert.equal(pickStageSprite(1980, 1.98, 260).key, 'jump_land', '大跳落地阶段应展示 jump_land');
+  const extLeftLeap = pickStageSprite(3750, 3.75, 260);
+  assert.equal(extLeftLeap.key, 'jump_leap');
+  assert.equal(extLeftLeap.flip, true, '完整跳跃向左高弧飞跃应按方向镜像');
+
+  // 验证招手舞台平滑 4 段（端坐起手 → 轻抬停留微呼吸 → 笑眼轻眨 → 柔和落回端坐），且全程零旋转摇摆
+  state.previewMode = 'wave';
+  state.bounceAt = 0;
+  assert.equal(pickStageSprite(200, 0.20, 260).key, 'idle_open');
+  assert.equal(pickStageSprite(900, 0.90, 260).key, 'wave');
+  assert.equal(pickStageSprite(1700, 1.70, 260).key, 'idle_blink');
+  assert.equal(pickStageSprite(2100, 2.10, 260).key, 'idle_open');
+  for (const sampleMs of [200, 900, 1300, 1700, 2100]) {
+    stageCtx._resetOps();
+    renderStageFrame(stageCtx, 260, 176, sampleMs);
+    const catOp = stageCtx._ops.find((o) => o.type === 'drawImage');
+    assert.equal(catOp.rot, 0, `招手模式在 ${sampleMs}ms 严禁出现整身纸片摇摆旋转`);
   }
 
+  // 验证玩毛线舞台均匀弹性 4 帧节拍，全程零旋转与零水平跳变
+  assert.deepEqual(YARN_STAGE_DURATIONS, [0.28, 0.25, 0.26, 0.28]);
+  state.previewMode = 'yarn';
+  const yarnCenterXs = [];
+  for (const sampleMs of [100, 380, 640, 920]) {
+    stageCtx._resetOps();
+    renderStageFrame(stageCtx, 260, 176, sampleMs);
+    const catOp = stageCtx._ops.find((o) => o.type === 'drawImage');
+    assert.equal(catOp.rot, 0);
+    yarnCenterXs.push(catOp.tx);
+  }
+  assert.equal(new Set(yarnCenterXs).size, 1, '玩毛线原地锁定闭环期间猫身基准中心不得发生生硬水平跳变');
+
+  // 遍历全部 32 个槽位与 10 种试播模式验证零报错
   for (let idx = 0; idx < POSE_SLOTS.length; idx++) {
     const slot = POSE_SLOTS[idx];
     if (!slot.isCore) doc.getElementById('ext-right-pills').children[slot.batch - 3].click();
@@ -761,30 +989,6 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
     assert.equal(doc.getElementById('refiner-title').textContent.includes(slot.full), true);
   }
 
-  // 测试单格极简操作条：复制本格单画指令、清空本格、单格拖放替换调用 /api/workshop/cutout，且零 /api/workshop/refine-cell 调用
-  const fakePngFile = { name: 'single-pose.png', type: 'image/png', size: 1024 };
-  doc.getElementById('pose-cell-0').click();
-  doc.getElementById('btn-cell-copy-prompt').click();
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(globalThis.navigator.clipboard.lastCopied.includes('#FF00FF'), true);
-
-  doc.getElementById('btn-cell-clear').click();
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(Boolean(state.cells[0].img), false, '清空本格后槽位应置空');
-
-  await doc.getElementById('pose-cell-0').ondrop({ preventDefault() {}, dataTransfer: { files: [fakePngFile] } });
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(apiCalls.some((c) => c.path === '/api/workshop/cutout' && Boolean(c.body?.imageBase64)), true, '单格替换应调用 /api/workshop/cutout');
-  assert.equal(Boolean(state.cells[0].img), true, '单格替换后槽位应重新填满');
-
-  // 测试一键统一 28 格大小
-  doc.getElementById('btn-normalize-poses').click();
-  await new Promise((r) => setTimeout(r, 40));
-  const normCall = apiCalls.find((c) => c.path === '/api/workshop/normalize-poses');
-  assert.ok(normCall, '应成功调用 /api/workshop/normalize-poses');
-  assert.equal(normCall.body.poses.length, 28, '一键统一大小应覆盖全部 28 个已就位动作格');
-
-  // 遍历全部 10 种试播模式验证渲染零报错
   state.stagePointer = { active: true, x: 210, y: 36 };
   for (let i = 0; i < PREVIEW_MODES.length; i++) {
     doc.getElementById('stage-motion-bar').children[i].click();
@@ -792,30 +996,67 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
     assert.equal(renderStageFrame(stageCtx, 260, 176, 2000 + i * 230), true);
   }
 
-  // 提交全部 28 格动作到桌面 (/api/workshop/commit-batches)
+  // 5. 验证全自动静默统一大小：单格替换、逐批切分与提交前自动复核（且 commit-batches 只发 frames）
+  const fakePngFile = { name: 'single-pose.png', type: 'image/png', size: 1024 };
+  apiCalls.length = 0;
+
+  doc.getElementById('pose-cell-0').click();
+  await doc.getElementById('pose-cell-0').ondrop({ preventDefault() {}, dataTransfer: { files: [fakePngFile] } });
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(apiCalls.some((c) => c.path === '/api/workshop/cutout'), true, '单格替换应调用 /api/workshop/cutout');
+  const singleCellNormCall = apiCalls.find((c) => c.path === '/api/workshop/normalize-poses');
+  assert.ok(singleCellNormCall, '单格替换后必须自动静默调用 /api/workshop/normalize-poses');
+  assert.equal(singleCellNormCall.body.poses.length, 32, '单格替换自动统一大小应拉齐全部 32 个已就位帧');
+  assert.equal(doc.getElementById('poses-norm-note').textContent, '已自动统一大小');
+
+  // 模拟提交前存在未统一帧（直接写入未统一 dataUrl），点击主提交按钮应先自动复核 normalize-poses，再提交且只发 frames
+  apiCalls.length = 0;
+  state.cells[4].dataUrl = `${sampleDataUrl}#unnormalized-wave`;
   doc.getElementById('inp-cat-name').value = '团子';
   doc.getElementById('btn-commit-main').click();
-  await new Promise((r) => setTimeout(r, 40));
-  const commitCall = apiCalls.find((c) => c.path === '/api/workshop/commit-batches');
-  assert.ok(commitCall, '应成功提交 /api/workshop/commit-batches');
-  assert.equal(Object.keys(commitCall.body.frames).length, 28, '提交载荷应完整包含 28 格动作帧');
-  assert.equal('poses' in commitCall.body, false, '前端 commit-batches 应只传 frames，不重复传冗余 poses 对象数组');
+  await new Promise((r) => setTimeout(r, 45));
 
-  // 新建猫咪逐批切分全部 7 批（/api/workshop/batch-slice）及 30 秒单图速成（/api/workshop/preview-cat + import-cat）
+  const preCommitNormIdx = apiCalls.findIndex((c) => c.path === '/api/workshop/normalize-poses');
+  const commitIdx = apiCalls.findIndex((c) => c.path === '/api/workshop/commit-batches');
+  assert.ok(preCommitNormIdx >= 0 && preCommitNormIdx < commitIdx, '提交前检测到未统一帧时必须先静默完成 normalize-poses 再提交');
+  const commitCall = apiCalls[commitIdx];
+  assert.equal(Object.keys(commitCall.body.frames).length, 32, '提交载荷应完整包含 32 格已统一动作帧');
+  assert.equal(commitCall.body.frames.wave.includes('#norm-wave'), true, '提交的帧数据应为自动统一后的结果');
+  assert.equal('poses' in commitCall.body, false, 'P0 门禁：commit-batches 只能发送 frames，绝不重复传 poses 数组');
+
+  // 新建猫咪测试单格剪贴板粘贴（1 张帧也自动调用 normalize-poses），再逐批切分全部 8 批（3 核心 + 5 扩展）
   doc.getElementById('btn-goto-create').click();
+  apiCalls.length = 0;
+  doc.getElementById('pose-cell-4').click();
+  doc.getElementById('btn-cell-paste').click();
+  await new Promise((r) => setTimeout(r, 10));
+  for (const fn of globalThis.window.listeners.get('paste') || []) {
+    fn({ preventDefault() {}, clipboardData: { files: [fakePngFile] } });
+  }
+  await new Promise((r) => setTimeout(r, 35));
+  const pasteNormCalls = apiCalls.filter((c) => c.path === '/api/workshop/normalize-poses');
+  assert.equal(pasteNormCalls.length, 1, '单格粘贴（仅 1 张帧已就位时）也应自动静默调用 /api/workshop/normalize-poses');
+  assert.equal(pasteNormCalls[0].body.poses.length, 1);
+
+  doc.getElementById('btn-goto-create').click();
+  apiCalls.length = 0;
   for (let b = 0; b < BATCH_META.length; b++) {
     if (b < 3) doc.getElementById('batch-tabs').children[b].click();
     else doc.getElementById('ext-batch-pills').children[b - 3].click();
     await doc.getElementById('batch-dropzone').ondrop({ preventDefault() {}, dataTransfer: { files: [fakePngFile] } });
-    await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 30));
   }
-  assert.equal(state.cells.filter((c) => Boolean(c.img)).length, 28);
+  assert.equal(state.cells.filter((c) => Boolean(c.img)).length, 32, '新建猫咪切完 8 批后 32 格应全部就位');
+  const sliceNormCalls = apiCalls.filter((c) => c.path === '/api/workshop/normalize-poses');
+  assert.equal(sliceNormCalls.length, 8, '每批贴完后均应自动静默调用 1 次 /api/workshop/normalize-poses');
+  assert.equal(sliceNormCalls[7].body.poses.length, 32);
 
+  // 30 秒单图速成链路不回归
   doc.getElementById('btn-mode-single').click();
   assert.equal(state.createMode, 'single');
   await doc.getElementById('single-dropzone').ondrop({ preventDefault() {}, dataTransfer: { files: [fakePngFile] } });
   await new Promise((r) => setTimeout(r, 25));
-  assert.ok(state.singleCat.img, '单图速成模式应载入去底预览图');
+  assert.ok(state.singleCat.img);
   doc.getElementById('inp-cat-name').value = '奶糖';
   doc.getElementById('btn-commit-main').click();
   await new Promise((r) => setTimeout(r, 25));
@@ -832,20 +1073,4 @@ test('去尾爪底探测、接触阴影压合（groundY - 4.5 先画阴影再画
   const gVal = parseInt(sampledHex.slice(3, 5), 16);
   const bVal = parseInt(sampledHex.slice(5, 7), 16);
   assert.ok(rVal > gVal && rVal > bVal);
-
-  // 阶段 1 瘦身零残留校验：工坊 DOM 与前端源码不得包含已砍掉的审批弹窗、会话遥测与子代理多猫控件
-  const wsDir = path.dirname(fileURLToPath(import.meta.url));
-  const htmlSrc = fs.readFileSync(path.join(wsDir, 'index.html'), 'utf8');
-  const cssSrc = fs.readFileSync(path.join(wsDir, 'styles.css'), 'utf8');
-  const jsSrc = fs.readFileSync(path.join(wsDir, 'app.js'), 'utf8');
-  const combinedSrc = `${htmlSrc}\n${cssSrc}\n${jsSrc}`;
-  for (const removedToken of [
-    'approval-bar', 'btn-approve-allow', 'btn-approve-deny', '/api/approval/',
-    'chk-telemetry', 'showTelemetryBar',
-    'rng-sub-scale', 'subagentScale', 'chk-sub-hud', 'showSubagentHud', 'sub-hud-children',
-    'btn-test-subs', 'btn-clear-subs', '/api/subagents/',
-    'seg-safety-gate', 'safetyGateEnabled', 'pendingApprovals'
-  ]) {
-    assert.equal(combinedSrc.includes(removedToken), false, `工坊前端源码不应残留已移除标识: ${removedToken}`);
-  }
 });

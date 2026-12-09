@@ -255,6 +255,7 @@ type progressiveSheetMeta struct {
 	walkFrames int
 	yarnFrames int
 	gazeDirs   int
+	jumpFrames int
 	asymmetric bool
 }
 
@@ -302,7 +303,7 @@ func resolveProgressivePoses(provided map[string]*image.NRGBA) (map[string]*imag
 	}
 	pickOr("read", poseTransformCell(out["idle_open"], 0, 0, 1.03, 0.86, 0, 0.96))
 	pickOr("sleep", poseTransformCell(out["idle_blink"], 0, 0, 1.07, 0.80, 0, 0.96))
-	pickOr("wave", poseTransformCell(out["idle_open"], 0, -2, 1.0, 1.01, -3.5, 0.85))
+	pickOr("wave", poseTransformCell(out["idle_open"], 0, 0, 0.996, 1.008, 0, 0.96))
 	pickOr("jump", poseTransformCell(out["idle_open"], 0, -8, 0.96, 1.05, 0, 0.78))
 	pickOr("hold", poseTransformCell(out["idle_open"], 0, -4, 0.91, 1.08, 0, 0.22))
 	pickOr("tilt", poseTransformCell(out["idle_open"], 0, 0, 1.0, 1.0, 6.0, 0.82))
@@ -363,6 +364,13 @@ func resolveProgressivePoses(provided map[string]*image.NRGBA) (map[string]*imag
 		if im := canon[k]; im != nil {
 			out[k] = cloneNRGBACell(im)
 			meta.yarnFrames++
+		}
+	}
+
+	for _, k := range [4]string{"jump_crouch", "jump_hop", "jump_leap", "jump_land"} {
+		if im := canon[k]; im != nil {
+			out[k] = cloneNRGBACell(im)
+			meta.jumpFrames++
 		}
 	}
 
@@ -463,17 +471,38 @@ func composeCodex8x11Sheet(poses map[string]*image.NRGBA, meta progressiveSheetM
 		}
 	}
 
-	waveDY := [8]int{0, -2, -3, -2, 0, -2, -3, -1}
-	waveDeg := [8]float64{0, -3.5, 0, 3.5, 0, -3.0, 0, 2.5}
-	for c := 0; c < 8; c++ {
-		if c == 1 { put(3, c, wave) } else { put(3, c, poseTransformCell(wave, 0, waveDY[c], 1.0, 1.0, waveDeg[c], 0.88)) }
-	}
+	// Row 3: 柔和连贯 4 拍招手（端坐起手 -> 轻抬停留微呼吸 -> 笑眼轻眨 -> 余韵轻招 -> 柔和落回端坐），全程零整身摇摆旋转
+	put(3, 0, idleOpen)
+	put(3, 1, wave)
+	put(3, 2, poseTransformCell(wave, 0, 0, 0.996, 1.006, 0, 0.96))
+	put(3, 3, wave)
+	put(3, 4, poseTransformCell(wave, 0, 0, 1.004, 0.994, 0, 0.96))
+	put(3, 5, idleBlink)
+	put(3, 6, wave)
+	put(3, 7, idleOpen)
 
-	put(4, 0, poseTransformCell(idleOpen, 0, 0, 1.08, 0.88, 0, 0.96))
-	put(4, 1, poseTransformCell(jump, 0, -4, 0.96, 1.04, -3.5, 0.60))
-	put(4, 2, jump)
-	put(4, 3, poseTransformCell(jump, 0, -2, 0.98, 1.02, 3.5, 0.60))
-	put(4, 4, poseTransformCell(idleOpen, 0, 0, 1.06, 0.92, 0, 0.96))
+	// Row 4: (4,0)=jump_crouch, (4,1)=jump_hop（缺省用 idle_open 轻盈微弹不塞大飞扑图）, (4,2)=jump_leap/jump, (4,3)=下落收姿, (4,4)=jump_land, (4,5..7)=hold
+	if poses["jump_crouch"] != nil {
+		put(4, 0, poses["jump_crouch"])
+	} else {
+		put(4, 0, poseTransformCell(idleOpen, 0, 0, 1.07, 0.89, 0, 0.96))
+	}
+	if poses["jump_hop"] != nil {
+		put(4, 1, poses["jump_hop"])
+	} else {
+		put(4, 1, poseTransformCell(idleOpen, 0, -6, 0.98, 1.03, 0, 0.90))
+	}
+	leapBase := jump
+	if poses["jump_leap"] != nil {
+		leapBase = poses["jump_leap"]
+	}
+	put(4, 2, leapBase)
+	put(4, 3, poseTransformCell(leapBase, 0, -1, 0.99, 1.01, 2.0, 0.62))
+	if poses["jump_land"] != nil {
+		put(4, 4, poses["jump_land"])
+	} else {
+		put(4, 4, poseTransformCell(idleOpen, 0, 0, 1.05, 0.93, 0, 0.96))
+	}
 	put(4, 5, hold)
 	put(4, 6, poseTransformCell(hold, -2, 0, 1.0, 1.0, 7.0, 0.18))
 	put(4, 7, poseTransformCell(hold, 2, 0, 1.0, 1.0, -7.0, 0.18))
@@ -590,7 +619,7 @@ func BuildProgressive8x11Sheet(provided map[string]*image.NRGBA) *image.NRGBA {
 }
 
 func loadSavedVariantPosesFromDisk(packDir, varID string) map[string]*image.NRGBA {
-	out := make(map[string]*image.NRGBA, 28)
+	out := make(map[string]*image.NRGBA, 32)
 	tryLoad := func(diskKey, dstKey string) {
 		if _, exists := out[dstKey]; exists { return }
 		if pPath, ok := ResolveSafeChild(packDir, path.Join("poses", varID, diskKey+".png")); ok {
@@ -615,7 +644,7 @@ func loadSavedVariantPosesFromDisk(packDir, varID string) map[string]*image.NRGB
 	return out
 }
 
-// CommitBatchesCat 支持渐进式核心 12 格 + 可选进阶格（毛线 4 格、张望 4/8 向、不对称左走 4 格），自动跨动作体量归一化并合成 codex-v2-8x11 (1536×2288) 精灵表。
+// CommitBatchesCat 支持渐进式核心 12 格 + 可选进阶格（毛线 4 格、张望 4/8 向、不对称左走 4 格、完整跳跃 4 格），始终走 NormalizeAcrossPoses 对齐至同一端坐高度基准并合成 codex-v2-8x11 (1536×2288) 精灵表。
 func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVariant, error) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
@@ -652,7 +681,7 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 
 	mergedPoses := loadSavedVariantPosesFromDisk(packDir, varID)
 
-	frameInputs := make(map[string]string, 16)
+	frameInputs := make(map[string]string, 20)
 	hasExplicitFrames := false
 	for k, rawB64 := range req.Frames {
 		if strings.TrimSpace(rawB64) != "" {
@@ -696,9 +725,8 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 		return PetPack{}, PetVariant{}, newWorkshopErr(400, "missing_frames", "请至少传入 1 张有效动作帧")
 	}
 
-	if !req.SkipAutoNormalize {
-		mergedPoses, _ = NormalizeAcrossPoses(mergedPoses)
-	}
+	// 始终走 NormalizeAcrossPoses 对齐至统一的 CanonicalIdleCoreH 端坐高度基准
+	mergedPoses, _ = NormalizeAcrossPoses(mergedPoses)
 
 	resolved, meta := resolveProgressivePoses(mergedPoses)
 	savePosePNG := func(key string, cell *image.NRGBA) error {
@@ -743,7 +771,7 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 		ID: varID, Name: varName, Color: colHex, Thumb: thumbRel, Asset: assetRel,
 		Layout: "codex-v2-8x11", FrameWidth: StandardCellW, FrameHeight: StandardCellH,
 		Cols: 8, Rows: 11, Asymmetric: meta.asymmetric,
-		WalkFrames: meta.walkFrames, YarnFrames: meta.yarnFrames, GazeDirs: meta.gazeDirs,
+		WalkFrames: meta.walkFrames, YarnFrames: meta.yarnFrames, GazeDirs: meta.gazeDirs, JumpFrames: meta.jumpFrames,
 	}
 
 	var pack PetPack
@@ -806,7 +834,7 @@ func extractNormalizedSheetCell(sheet *image.NRGBA, cols, rows, row, col int, fl
 }
 
 func extractPosesFromSheet(sheet *image.NRGBA, v PetVariant) map[string]*image.NRGBA {
-	out := make(map[string]*image.NRGBA, 28)
+	out := make(map[string]*image.NRGBA, 32)
 	layout := strings.TrimSpace(v.Layout)
 	cols, rows := maxInt(1, v.Cols), maxInt(1, v.Rows)
 	if layout == "single-image" || (cols == 1 && rows == 1) {
@@ -833,14 +861,14 @@ func extractPosesFromSheet(sheet *image.NRGBA, v PetVariant) map[string]*image.N
 	out["idle_blink"] = pick([][2]int{{0, 2}, {0, 1}, {0, 0}}, false)
 	out["read"] = pick([][2]int{{8, 1}, {8, 0}}, false)
 	out["sleep"] = pick([][2]int{{6, 0}, {6, 1}}, false)
-	out["wave"] = pick([][2]int{{3, 1}, {3, 0}}, false)
-	out["jump"] = pick([][2]int{{4, 2}, {4, 1}, {4, 0}}, false)
+	out["wave"] = pick([][2]int{{3, 1}, {3, 3}, {3, 6}, {3, 0}}, false)
+	out["jump"] = pick([][2]int{{4, 2}, {4, 3}, {4, 0}}, false)
 	out["hold"] = pick([][2]int{{4, 5}, {4, 6}, {4, 2}}, false)
 	out["tilt"] = pick([][2]int{{5, 1}, {5, 0}}, false)
 	for i := 0; i < 4; i++ {
 		out[fmt.Sprintf("walk_right_%d", i)] = pick([][2]int{{1, i}, {1, 0}}, false)
 	}
-	legacyFull8x11 := (v.Layout == "codex-v2-8x11" || v.Layout == "") && v.WalkFrames == 0 && v.YarnFrames == 0 && v.GazeDirs == 0 && rows >= 11
+	legacyFull8x11 := (v.Layout == "codex-v2-8x11" || v.Layout == "") && v.WalkFrames == 0 && v.YarnFrames == 0 && v.GazeDirs == 0 && v.JumpFrames == 0 && rows >= 11
 	if v.Asymmetric && (v.WalkFrames >= 2 || legacyFull8x11) && rows >= 3 {
 		for i := 0; i < 4; i++ {
 			out[fmt.Sprintf("walk_left_%d", i)] = pick([][2]int{{2, i}, {2, 0}}, false)
@@ -862,6 +890,12 @@ func extractPosesFromSheet(sheet *image.NRGBA, v PetVariant) map[string]*image.N
 			out["gaze_dl"] = pick([][2]int{{10, 2}}, false)
 			out["gaze_ul"] = pick([][2]int{{10, 6}}, false)
 		}
+	}
+	if v.JumpFrames >= 2 && rows >= 5 {
+		out["jump_crouch"] = pick([][2]int{{4, 0}}, false)
+		out["jump_hop"] = pick([][2]int{{4, 1}}, false)
+		out["jump_leap"] = pick([][2]int{{4, 2}}, false)
+		out["jump_land"] = pick([][2]int{{4, 4}}, false)
 	}
 	return out
 }
@@ -901,7 +935,7 @@ func (ps *PackStore) ReadCatPoses(packID, variantID string) (CatPosesResponse, e
 	}
 	if chosenVar == nil { return CatPosesResponse{}, newWorkshopErr(404, "variant_not_found", "未找到指定猫咪角色") }
 
-	frames := make(map[string]string, 28)
+	frames := make(map[string]string, 32)
 	if !chosenPack.IsTemplate {
 		packDir := filepath.Join(ps.PacksDir, chosenPack.ID)
 		tryReadFile := func(diskKey, dstKey string) {
@@ -926,6 +960,11 @@ func (ps *PackStore) ReadCatPoses(packID, variantID string) (CatPosesResponse, e
 	needExtract := false
 	for _, spec := range AllBatchPoseSpecs {
 		if _, ok := frames[spec.Key]; !ok { needExtract = true; break }
+	}
+	if !needExtract && chosenVar.JumpFrames >= 2 {
+		for _, jk := range [4]string{"jump_crouch", "jump_hop", "jump_leap", "jump_land"} {
+			if _, ok := frames[jk]; !ok { needExtract = true; break }
+		}
 	}
 	if needExtract {
 		var rawAsset []byte

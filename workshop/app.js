@@ -1,6 +1,7 @@
-// MeowPet 2.0 猫咪工坊主程序：陈列馆分组管理、核心 3 批 + 极简扩展动作切换栏、去尾爪底接触阴影压合与活体试播
+// MeowPet 2.0 猫咪工坊主程序：陈列馆分组管理、核心 3 批 + 5 项扩展动作（32 格）、多真照轻量单框、全自动统一大小与活体试播
 
 import {
+  MAX_REF_PHOTOS, PHOTO_TAG_OPTIONS,
   STYLE_PRESETS, BATCH_META, POSE_SLOTS, POSE_INDEX_BY_KEY,
   PREVIEW_MODES, AGENT_DEFAULTS, normalizeAgentItem,
   buildBatchPrompt, buildSingleCellPrompt, buildSinglePosePrompt, composeReferencePngDataUrl,
@@ -15,19 +16,23 @@ const PALETTES = ['sage', 'clay', 'slate', 'pebble'];
 const LEGACY_PALETTES = { forest: 'sage', amber: 'clay', ocean: 'slate', graphite: 'pebble' };
 const CORE_BATCHES = BATCH_META.filter((b) => b.isCore);
 const EXT_BATCHES = BATCH_META.filter((b) => !b.isCore);
+const PHOTO_TAG_BY_ID = Object.fromEntries(PHOTO_TAG_OPTIONS.map((t) => [t.id, t]));
 const makeEmptyCell = () => ({ dataUrl: '', img: null, bounds: null });
+let refPhotoSeq = 0;
 
 export const state = {
   packs: [], settings: {}, syncSeq: 0, menuEl: null,
   agentsLoaded: false, agentsLoading: false,
   createMode: 'batches', editingCat: null, styleId: 'dahei', colorTouched: false,
+  refPhotos: [], activeRefPhotoIndex: 0, refTagBarOpen: false,
   refPhotoUrl: '', refPhotoImg: null, demoThumbImg: null,
   activeBatch: 0, activeExtBatch: 3,
   batchPromptEdited: Array(BATCH_META.length).fill(false),
   batchPromptDrafts: Array(BATCH_META.length).fill(''),
   singlePromptEdited: false,
   cells: Array.from({ length: POSE_SLOTS.length }, makeEmptyCell),
-  selectedCell: -1, singleCellPasteArmedUntil: 0, normalizingPoses: false,
+  selectedCell: -1, singleCellPasteArmedUntil: 0,
+  normalizingPoses: false, normalizingPromise: null, lastNormalizedSig: '',
   stagePointer: { active: false, x: 130, y: 88 },
   singleCat: { dataUrl: '', img: null, bounds: null },
   previewMode: 'idle', stageRaf: 0, bounceAt: 0, blinkNextAt: 0, blinkUntil: 0, hearts: [],
@@ -53,6 +58,7 @@ const postJson = (path, body = {}) => api(path, { method: 'POST', body: JSON.str
 let toastTimer = 0;
 function showToast(text) {
   const el = $('toast');
+  if (!el) return;
   el.textContent = text; el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
@@ -61,8 +67,16 @@ function showToast(text) {
 
 function setStatus(id, text, kind = '') {
   const el = $(id);
+  if (!el) return;
   el.textContent = text;
   el.className = `status-msg${kind === 'ok' ? ' is-ok' : (kind === 'err' ? ' is-error' : '')}`;
+  el.hidden = !text;
+}
+
+function setNormStatusNote(text = '') {
+  const el = $('poses-norm-note');
+  if (!el) return;
+  el.textContent = text;
   el.hidden = !text;
 }
 
@@ -280,7 +294,7 @@ function renderGallery() {
   }
 }
 
-// ── 2. 制作猫咪工作台（核心 3 批 + 极简无框扩展动作切换栏 + 单图速成） ──────────
+// ── 2. 制作猫咪工作台（核心 3 批 + 5 枚扩展动作胶囊 + 多真照轻量单框 + 全自动统一大小） ──
 
 const getCellByKey = (key) => { const idx = POSE_INDEX_BY_KEY[key]; return idx !== undefined ? state.cells[idx] : null; };
 const getBatchSlots = (bIdx) => POSE_SLOTS.filter((s) => s.batch === bIdx);
@@ -289,6 +303,206 @@ const countCoreFilled = () => POSE_SLOTS.reduce((n, s) => n + (s.isCore && state
 const countExtFilled = () => POSE_SLOTS.reduce((n, s) => n + (!s.isCore && state.cells[s.index]?.img ? 1 : 0), 0);
 const countTotalFilled = () => state.cells.reduce((n, c) => n + (c.img ? 1 : 0), 0);
 const hasLockedCatRef = () => countCoreFilled() > 0 || countExtFilled() > 0;
+const computeFilledFramesSignature = () => POSE_SLOTS.map((s) => `${s.key}:${state.cells[s.index]?.dataUrl || ''}`).join('|');
+
+function syncLegacyRefPhotoState() {
+  const first = state.refPhotos[0] || null;
+  state.refPhotoUrl = first ? first.dataUrl : '';
+  state.refPhotoImg = first ? first.img : null;
+}
+
+export function renderRefPhotoSlot() {
+  syncLegacyRefPhotoState();
+  const count = state.refPhotos.length;
+  if (state.activeRefPhotoIndex >= count) state.activeRefPhotoIndex = Math.max(0, count - 1);
+
+  const [dropEl, imgEl, emptyEl, clearBtn, multiGrid, cornerTools, tagToggleBtn, tagBar] = [
+    $('ref-dropzone'), $('img-ref-preview'), $('ref-empty-copy'), $('btn-clear-ref'),
+    $('ref-multi-grid'), $('ref-corner-tools'), $('btn-ref-tag-toggle'), $('ref-tag-bar'),
+  ];
+  if (!dropEl || !imgEl || !emptyEl) return;
+
+  if (count === 0) {
+    state.refTagBarOpen = false;
+    dropEl.hidden = false;
+    imgEl.hidden = true; imgEl.removeAttribute('src');
+    emptyEl.hidden = false;
+    if (clearBtn) clearBtn.hidden = true;
+    if (multiGrid) { multiGrid.hidden = true; multiGrid.innerHTML = ''; }
+    if (cornerTools) cornerTools.hidden = true;
+    if (tagBar) { tagBar.hidden = true; tagBar.innerHTML = ''; }
+    return;
+  }
+
+  if (count === 1) {
+    const p0 = state.refPhotos[0];
+    const tagMeta = PHOTO_TAG_BY_ID[p0.tag];
+    dropEl.hidden = false;
+    imgEl.src = p0.dataUrl; imgEl.hidden = false;
+    emptyEl.hidden = true;
+    if (clearBtn) clearBtn.hidden = false;
+    if (multiGrid) { multiGrid.hidden = true; multiGrid.innerHTML = ''; }
+    if (cornerTools) cornerTools.hidden = false;
+    if (tagToggleBtn) {
+      tagToggleBtn.textContent = tagMeta ? tagMeta.label : '角度';
+      tagToggleBtn.classList.toggle('is-tagged', Boolean(tagMeta));
+    }
+    renderRefTagChips(tagBar, Boolean(state.refTagBarOpen));
+    return;
+  }
+
+  dropEl.hidden = true;
+  imgEl.hidden = true;
+  if (clearBtn) clearBtn.hidden = true;
+  if (cornerTools) cornerTools.hidden = true;
+  if (multiGrid) {
+    multiGrid.hidden = false;
+    multiGrid.innerHTML = '';
+    state.refPhotos.forEach((ph, idx) => {
+      const active = idx === state.activeRefPhotoIndex;
+      const tagMeta = PHOTO_TAG_BY_ID[ph.tag];
+      const cell = h('div', {
+        id: `ref-mini-cell-${idx}`,
+        className: `photo-mini-cell${active ? ' is-active' : ''}`,
+        role: 'button',
+        tabindex: '0',
+        title: `第 ${idx + 1} 张猫照${tagMeta ? `（${tagMeta.label}）` : ''} · 点击可切换角度标签`,
+        onclick: () => {
+          state.activeRefPhotoIndex = idx;
+          renderRefPhotoSlot();
+        },
+      },
+        h('img', { className: 'photo-mini-img', src: ph.dataUrl, alt: `猫照 ${idx + 1}` }),
+        tagMeta && h('span', { className: 'photo-mini-tag' }, tagMeta.short),
+        h('button', {
+          type: 'button',
+          id: `btn-ref-del-${idx}`,
+          className: 'photo-mini-del',
+          title: `移除第 ${idx + 1} 张猫照`,
+          'aria-label': `移除第 ${idx + 1} 张猫照`,
+          onclick: (e) => {
+            e.stopPropagation();
+            removeRefPhotoAt(idx);
+          },
+        }, '×')
+      );
+      multiGrid.appendChild(cell);
+    });
+    if (count < MAX_REF_PHOTOS) {
+      multiGrid.appendChild(h('button', {
+        type: 'button',
+        id: 'btn-ref-grid-add',
+        className: 'photo-mini-add',
+        title: `继续添加猫照（已放 ${count}/${MAX_REF_PHOTOS} 张）`,
+        'aria-label': '继续添加猫照',
+        onclick: () => $('inp-ref-photo')?.click(),
+      }, '+'));
+    }
+  }
+  renderRefTagChips(tagBar, true);
+}
+
+function renderRefTagChips(tagBar, visible) {
+  if (!tagBar) return;
+  tagBar.innerHTML = '';
+  if (!visible || state.refPhotos.length === 0) {
+    tagBar.hidden = true;
+    return;
+  }
+  tagBar.hidden = false;
+  const activePhoto = state.refPhotos[state.activeRefPhotoIndex] || state.refPhotos[0];
+  for (const opt of PHOTO_TAG_OPTIONS) {
+    const isSel = activePhoto?.tag === opt.id;
+    tagBar.appendChild(h('button', {
+      type: 'button',
+      id: `btn-ref-tag-${opt.id}`,
+      'data-ref-tag': opt.id,
+      className: `photo-tag-chip${isSel ? ' is-active' : ''}`,
+      'aria-pressed': String(isSel),
+      title: isSel ? `再次点击取消「${opt.label}」标签` : `标记为「${opt.label}」真照`,
+      onclick: (e) => {
+        e.stopPropagation();
+        setRefPhotoTag(state.activeRefPhotoIndex, opt.id, { toggle: true });
+      },
+    }, opt.label));
+  }
+}
+
+export function setRefPhotoTag(index, tag, { toggle = false } = {}) {
+  const item = state.refPhotos[index];
+  if (!item) return;
+  const cleanTag = PHOTO_TAG_BY_ID[tag] ? tag : '';
+  item.tag = (toggle && item.tag === cleanTag) ? '' : cleanTag;
+  if (state.refPhotos.length === 1) state.refTagBarOpen = false;
+  renderRefPhotoSlot();
+  syncAllPrompts(true);
+}
+
+export function removeRefPhotoAt(index) {
+  if (index < 0 || index >= state.refPhotos.length) return;
+  state.refPhotos.splice(index, 1);
+  if (state.activeRefPhotoIndex >= state.refPhotos.length) {
+    state.activeRefPhotoIndex = Math.max(0, state.refPhotos.length - 1);
+  }
+  renderRefPhotoSlot();
+  syncAllPrompts(true);
+}
+
+export function clearAllRefPhotos() {
+  state.refPhotos = [];
+  state.activeRefPhotoIndex = 0;
+  state.refTagBarOpen = false;
+  renderRefPhotoSlot();
+  syncAllPrompts(true);
+}
+
+export async function handleRefPhotoFiles(rawFiles) {
+  const files = Array.from(rawFiles || []).filter((f) => f && String(f.type || '').startsWith('image/'));
+  if (files.length === 0) return;
+
+  const remaining = MAX_REF_PHOTOS - state.refPhotos.length;
+  if (remaining <= 0) {
+    const f = files[0];
+    const dataUrl = await readFileAsDataURL(f, 1024);
+    const img = await loadImage(dataUrl);
+    const targetIdx = Math.max(0, Math.min(MAX_REF_PHOTOS - 1, state.activeRefPhotoIndex));
+    state.refPhotos[targetIdx] = {
+      ...state.refPhotos[targetIdx],
+      id: `ref-${++refPhotoSeq}`,
+      dataUrl,
+      img,
+      name: f.name || '',
+    };
+    if (files.length > 1) showToast(`最多支持 ${MAX_REF_PHOTOS} 张猫照参考，已替换当前选中猫照`);
+  } else {
+    const accepted = files.slice(0, remaining);
+    if (files.length > remaining) showToast(`最多支持放入 ${MAX_REF_PHOTOS} 张自家猫照`);
+    for (const file of accepted) {
+      const dataUrl = await readFileAsDataURL(file, 1024);
+      const img = await loadImage(dataUrl);
+      const wasEmpty = state.refPhotos.length === 0;
+      state.refPhotos.push({
+        id: `ref-${++refPhotoSeq}`,
+        dataUrl,
+        img,
+        tag: '',
+        name: file.name || '',
+      });
+      state.activeRefPhotoIndex = state.refPhotos.length - 1;
+      if (wasEmpty) {
+        if (!state.colorTouched) $('inp-cat-color').value = sampleDominantCatColor(img, '#5A6B5C');
+        if (!$('inp-cat-name').value.trim()) {
+          const clean = (file.name || '').replace(/\.[^.]+$/, '').replace(/[-_0-9]+$/g, '').trim().slice(0, 10);
+          if (clean && !/^(img|image|photo|screenshot|wechat|dsc)/i.test(clean)) $('inp-cat-name').value = clean;
+        }
+      }
+    }
+  }
+  renderRefPhotoSlot();
+  syncAllPrompts(true);
+}
+
+const handleRefPhotoFile = (file) => handleRefPhotoFiles(file ? [file] : []);
 
 function extractKeyedPoseMap(res = {}) {
   const map = {};
@@ -359,9 +573,11 @@ async function openCatInRefiner(pack, variant) {
     const keyMap = extractKeyedPoseMap(res);
     if (res.color && /^#[0-9a-fA-F]{6}$/.test(res.color)) $('inp-cat-color').value = res.color;
     await Promise.all(POSE_SLOTS.map((slot) => setCellDataUrl(slot.index, keyMap[slot.key] || '')));
+    state.lastNormalizedSig = computeFilledFramesSignature();
+    setNormStatusNote(countTotalFilled() > 0 ? '已自动统一大小' : '');
     const nextCore = [0, 1, 2].find((b) => countBatchFilled(b) < 4) ?? 0;
     state.activeBatch = nextCore;
-    const firstExt = [3, 4, 5, 6].find((b) => countBatchFilled(b) > 0);
+    const firstExt = EXT_BATCHES.map((b) => b.index).find((b) => countBatchFilled(b) > 0);
     state.activeExtBatch = firstExt ?? 3;
     buildExtPoseGridDom();
     const firstFilled = state.cells.findIndex((c) => Boolean(c.img));
@@ -376,7 +592,11 @@ function resetStudioToNewCat() {
   state.editingCat = null; $('editing-banner').hidden = true;
   $('inp-cat-name').value = ''; $('inp-cat-traits').value = ''; $('inp-cat-color').value = '#5A6B5C';
   state.colorTouched = false;
+  state.refPhotos = []; state.activeRefPhotoIndex = 0; state.refTagBarOpen = false;
+  renderRefPhotoSlot();
   state.cells = Array.from({ length: POSE_SLOTS.length }, makeEmptyCell);
+  state.lastNormalizedSig = '';
+  setNormStatusNote('');
   state.selectedCell = -1; state.activeBatch = 0; state.activeExtBatch = 3;
   state.batchPromptEdited = Array(BATCH_META.length).fill(false);
   state.singlePromptEdited = false;
@@ -407,10 +627,25 @@ function renderStyleChips() {
 }
 
 function syncAllPrompts(force = false) {
-  const [catName, traits, customStyle, hasPhoto, locked] = [$('inp-cat-name').value, $('inp-cat-traits').value, $('inp-custom-style').value, Boolean(state.refPhotoUrl), hasLockedCatRef()];
+  const [catName, traits, customStyle, hasPhoto, locked] = [
+    $('inp-cat-name').value,
+    $('inp-cat-traits').value,
+    $('inp-custom-style').value,
+    state.refPhotos.length > 0 || Boolean(state.refPhotoUrl),
+    hasLockedCatRef(),
+  ];
   for (let b = 0; b < BATCH_META.length; b++) {
     if (force || !state.batchPromptEdited[b]) {
-      state.batchPromptDrafts[b] = buildBatchPrompt({ batchIndex: b, catName, styleId: state.styleId, customStyle, traits, hasPhoto, hasLockedRef: locked });
+      state.batchPromptDrafts[b] = buildBatchPrompt({
+        batchIndex: b,
+        catName,
+        styleId: state.styleId,
+        customStyle,
+        traits,
+        hasPhoto,
+        hasLockedRef: locked,
+        refPhotos: state.refPhotos,
+      });
       if (force) state.batchPromptEdited[b] = false;
     }
   }
@@ -419,7 +654,14 @@ function syncAllPrompts(force = false) {
   $('batch-prompt-count').textContent = `当前指令 ${curBatchText.length} 字`;
   $('btn-reset-batch-prompt').hidden = !state.batchPromptEdited[state.activeBatch];
   if (force || !state.singlePromptEdited) {
-    const singleText = buildSinglePosePrompt({ catName, styleId: state.styleId, customStyle, traits, hasPhoto });
+    const singleText = buildSinglePosePrompt({
+      catName,
+      styleId: state.styleId,
+      customStyle,
+      traits,
+      hasPhoto,
+      refPhotos: state.refPhotos,
+    });
     $('txt-single-prompt').value = singleText;
     $('single-prompt-count').textContent = `当前指令 ${singleText.length} 字`;
     if (force) { state.singlePromptEdited = false; $('btn-reset-single-prompt').hidden = true; }
@@ -608,7 +850,7 @@ function updateCommitBarAndStageHint() {
   }
   const [coreN, extN, totalN] = [countCoreFilled(), countExtFilled(), countTotalFilled()];
   $('poses-count-label').textContent = extN > 0 ? `核心 ${coreN}/12 · 扩展 +${extN}` : `核心 ${coreN}/12 · 点任意格替换`;
-  $('btn-normalize-poses').disabled = totalN < 2 || state.normalizingPoses;
+  if (totalN < 1 && !state.normalizingPoses) setNormStatusNote('');
   $('stage-empty-hint').hidden = totalN > 0; btn.disabled = totalN < 1;
   if (totalN < 1) {
     btn.textContent = '贴入至少 1 批动作图即可送上桌面';
@@ -647,23 +889,12 @@ function pickLockedReferenceFrames() {
   return out;
 }
 
-async function handleRefPhotoFile(file) {
-  if (!file || !file.type.startsWith('image/')) return;
-  const dataUrl = await readFileAsDataURL(file, 1024), img = await loadImage(dataUrl);
-  state.refPhotoUrl = dataUrl; state.refPhotoImg = img;
-  if (!state.colorTouched) $('inp-cat-color').value = sampleDominantCatColor(img, '#5A6B5C');
-  $('img-ref-preview').src = dataUrl; $('img-ref-preview').hidden = false;
-  $('ref-empty-copy').hidden = true; $('btn-clear-ref').hidden = false;
-  if (!$('inp-cat-name').value.trim()) {
-    const clean = (file.name || '').replace(/\.[^.]+$/, '').replace(/[-_0-9]+$/g, '').trim().slice(0, 10);
-    if (clean && !/^(img|image|photo|screenshot|wechat|dsc)/i.test(clean)) $('inp-cat-name').value = clean;
-  }
-  syncAllPrompts(true);
-}
-
-const buildCurrentReferenceDataUrl = async (forBatchIndex = state.activeBatch) => composeReferencePngDataUrl({
-  batchIndex: forBatchIndex, catName: $('inp-cat-name').value,
-  demoImg: await ensureDemoThumbLoaded(), userPhotoImg: state.refPhotoImg,
+export const buildCurrentReferenceDataUrl = async (forBatchIndex = state.activeBatch) => composeReferencePngDataUrl({
+  batchIndex: forBatchIndex,
+  catName: $('inp-cat-name').value,
+  demoImg: await ensureDemoThumbLoaded(),
+  userPhotos: state.refPhotos,
+  userPhotoImg: state.refPhotos[0]?.img || state.refPhotoImg,
   lockedFrames: pickLockedReferenceFrames(),
 });
 
@@ -675,6 +906,64 @@ async function downloadBatchReferencePng(forBatchIndex = state.activeBatch) {
   const a = h('a', { href: dataUrl, download: `${name}-${suffix}.png` });
   document.body.appendChild(a); a.click(); a.remove();
   showToast('参考图已开始下载，发给生图工具时请一并附上');
+}
+
+export async function autoNormalizeFilledPoses() {
+  if (state.normalizingPromise) {
+    await state.normalizingPromise;
+  }
+  const filledSlots = POSE_SLOTS.filter((s) => Boolean(state.cells[s.index]?.dataUrl));
+  if (filledSlots.length < 1) {
+    state.lastNormalizedSig = '';
+    setNormStatusNote('');
+    return false;
+  }
+  const preSig = computeFilledFramesSignature();
+  if (preSig === state.lastNormalizedSig) {
+    setNormStatusNote('已自动统一大小');
+    return true;
+  }
+
+  const runTask = (async () => {
+    state.normalizingPoses = true;
+    setNormStatusNote('正在自动统一大小…');
+    try {
+      const curFilled = POSE_SLOTS.filter((s) => Boolean(state.cells[s.index]?.dataUrl));
+      if (curFilled.length < 1) {
+        state.lastNormalizedSig = '';
+        setNormStatusNote('');
+        return false;
+      }
+      const poseItems = curFilled.map((s) => ({ key: s.key, imageBase64: state.cells[s.index].dataUrl }));
+      const framesMap = Object.fromEntries(poseItems.map((it) => [it.key, it.imageBase64]));
+      const anchorKey = state.cells[0]?.dataUrl ? 'idle_open' : poseItems[0].key;
+      const res = await postJson('/api/workshop/normalize-poses', { anchorKey, frames: framesMap, poses: poseItems });
+      const keyMap = extractKeyedPoseMap(res);
+      const updates = [];
+      for (const s of curFilled) {
+        if (keyMap[s.key]) updates.push(setCellDataUrl(s.index, keyMap[s.key]));
+      }
+      if (updates.length === 0 && Array.isArray(res.poses) && res.poses.length === curFilled.length) {
+        curFilled.forEach((s, i) => {
+          const u = extractPoseUrl(res.poses[i]);
+          if (u) updates.push(setCellDataUrl(s.index, u));
+        });
+      }
+      await Promise.all(updates);
+      state.lastNormalizedSig = computeFilledFramesSignature();
+      setNormStatusNote('已自动统一大小');
+      return true;
+    } catch {
+      setNormStatusNote('');
+      return false;
+    } finally {
+      state.normalizingPoses = false;
+      state.normalizingPromise = null;
+    }
+  })();
+
+  state.normalizingPromise = runTask;
+  return runTask;
 }
 
 async function sliceIncomingBatchDataUrl(rawDataUrl, targetBatch = state.activeBatch) {
@@ -699,14 +988,16 @@ async function sliceIncomingBatchDataUrl(rawDataUrl, targetBatch = state.activeB
     if (!state.colorTouched && autoColor && /^#[0-9a-fA-F]{6}$/.test(autoColor)) $('inp-cat-color').value = autoColor;
     if (!meta.isCore && state.activeExtBatch !== targetBatch) { state.activeExtBatch = targetBatch; buildExtPoseGridDom(); }
     await Promise.all(slots.map((slot, k) => setCellDataUrl(slot.index, cellUrls[k] || '')));
+    const normed = await autoNormalizeFilledPoses();
+    const normTag = normed ? '（已自动统一大小）' : '';
     selectPoseCell(slots[0].index, true); syncAllPrompts(false); renderStudioState(); triggerStageBounce();
     const nextEmptyCore = [0, 1, 2].find((b) => countBatchFilled(b) < 4);
     if (meta.isCore && nextEmptyCore !== undefined && nextEmptyCore !== targetBatch) {
-      setStatus('batch-status-msg', `${meta.shortTitle} 4 格已就位，可继续切到「第 ${nextEmptyCore + 1} 批」或直接送上桌面`, 'ok');
+      setStatus('batch-status-msg', `${meta.shortTitle} 4 格已就位${normTag}，可继续切到「第 ${nextEmptyCore + 1} 批」或直接送上桌面`, 'ok');
     } else if (meta.isCore && nextEmptyCore === undefined) {
-      setStatus('batch-status-msg', '核心 12 格已齐备，可直接送上桌面，或点上方扩展动作按需补画', 'ok');
+      setStatus('batch-status-msg', `核心 12 格已齐备${normTag}，可直接送上桌面，或点上方扩展动作按需补画`, 'ok');
     } else {
-      setStatus('batch-status-msg', `${meta.title} 已切分就位，点右侧槽位可按格替换`, 'ok');
+      setStatus('batch-status-msg', `${meta.title} 已切分就位${normTag}，点右侧槽位可按格替换`, 'ok');
     }
   } catch (err) {
     if (err.code === 'messy_photo' || err.status === 422) $('batch-messy-card').hidden = false;
@@ -714,42 +1005,6 @@ async function sliceIncomingBatchDataUrl(rawDataUrl, targetBatch = state.activeB
   } finally { $('batch-loading').hidden = true; }
 }
 const handleBatchFile = async (file) => { if (file && file.type.startsWith('image/')) await sliceIncomingBatchDataUrl(await readFileAsDataURL(file, 2400), state.activeBatch); };
-
-async function normalizeAllFilledPoses() {
-  const filledSlots = POSE_SLOTS.filter((s) => Boolean(state.cells[s.index]?.dataUrl));
-  if (filledSlots.length < 2 || state.normalizingPoses) return;
-  const poseItems = filledSlots.map((s) => ({ key: s.key, imageBase64: state.cells[s.index].dataUrl }));
-  const framesMap = Object.fromEntries(poseItems.map((it) => [it.key, it.imageBase64]));
-  const anchorKey = state.cells[0]?.dataUrl ? 'idle_open' : poseItems[0].key;
-  const btn = $('btn-normalize-poses');
-  state.normalizingPoses = true;
-  btn.disabled = true; btn.textContent = '统一中…';
-  try {
-    const res = await postJson('/api/workshop/normalize-poses', { anchorKey, frames: framesMap, poses: poseItems });
-    const keyMap = extractKeyedPoseMap(res);
-    const updates = [];
-    for (const s of filledSlots) {
-      if (keyMap[s.key]) updates.push(setCellDataUrl(s.index, keyMap[s.key]));
-    }
-    if (updates.length === 0 && Array.isArray(res.poses) && res.poses.length === filledSlots.length) {
-      filledSlots.forEach((s, i) => {
-        const u = extractPoseUrl(res.poses[i]);
-        if (u) updates.push(setCellDataUrl(s.index, u));
-      });
-    }
-    await Promise.all(updates);
-    renderStudioState(); triggerStageBounce();
-    showToast('已按端坐基准统一全部动作大小');
-    if (!$('cell-refiner').hidden) setStatus('refiner-status', '已按端坐锚点拉齐全部已就位动作大小', 'ok');
-  } catch (err) {
-    showToast(err.message);
-    setStatus($('cell-refiner').hidden ? 'batch-status-msg' : 'refiner-status', err.message, 'err');
-  } finally {
-    state.normalizingPoses = false;
-    btn.textContent = '一键统一大小';
-    updateCommitBarAndStageHint();
-  }
-}
 
 async function normalizeSingleCellDataUrl(srcUrl) {
   const clean = toDataUrl(srcUrl);
@@ -772,7 +1027,7 @@ async function normalizeSingleCellDataUrl(srcUrl) {
 
 async function replaceSingleCellDataUrl(idx, rawDataUrl) {
   if (idx < 0 || idx >= POSE_SLOTS.length || !rawDataUrl) return;
-  setStatus('refiner-status', '正在自动去底并对齐当前格…');
+  setStatus('refiner-status', '正在自动去底并统一比例…');
   try {
     const res = await postJson('/api/workshop/cutout', { imageBase64: rawDataUrl, normalizeCell: true });
     const cutUrl = res.fallbackClientCanvas
@@ -781,8 +1036,9 @@ async function replaceSingleCellDataUrl(idx, rawDataUrl) {
     const alignedUrl = await normalizeSingleCellDataUrl(cutUrl);
     if (!alignedUrl) throw new Error('未能识别到清晰猫咪轮廓，请换一张纯色底全身图再试');
     await setCellDataUrl(idx, alignedUrl);
+    const normed = await autoNormalizeFilledPoses();
     renderStudioState(); triggerStageBounce();
-    setStatus('refiner-status', `已更新「${POSE_SLOTS[idx].full}」`, 'ok');
+    setStatus('refiner-status', `已更新「${POSE_SLOTS[idx].full}」${normed ? ' · 已自动统一大小' : ''}`, 'ok');
   } catch (err) {
     setStatus('refiner-status', (err.code === 'messy_photo' || err.status === 422) ? '这张像是实拍生活照，请先复制「本格单画指令」生成纯色底全身图再贴入' : err.message, 'err');
   }
@@ -818,8 +1074,14 @@ async function commitMainAction() {
       await postJson('/api/workshop/import-cat', { name, packId: 'my-cats', packName: '我的猫咪', color, imageBase64: state.singleCat.dataUrl, activate: true });
       await syncState(); showToast(`「${name}」已跳上桌面陪伴你`); switchTab('gallery'); return;
     }
-    const filledSlots = POSE_SLOTS.filter((s) => Boolean(state.cells[s.index]?.dataUrl));
+    let filledSlots = POSE_SLOTS.filter((s) => Boolean(state.cells[s.index]?.dataUrl));
     if (filledSlots.length < 1) return;
+    if (state.normalizingPromise || computeFilledFramesSignature() !== state.lastNormalizedSig) {
+      btn.textContent = '正在复核统一动作大小…';
+      await autoNormalizeFilledPoses();
+      btn.textContent = '正在同步到桌面…';
+      filledSlots = POSE_SLOTS.filter((s) => Boolean(state.cells[s.index]?.dataUrl));
+    }
     const edit = state.editingCat && !state.editingCat.isTemplate ? state.editingCat : null;
     const framesObj = Object.fromEntries(filledSlots.map((s) => [s.key, state.cells[s.index].dataUrl]));
     await postJson('/api/workshop/commit-batches', {
@@ -1050,15 +1312,23 @@ function pickGazeSprite(base, angleRad) {
   return { img: base.img, bounds: base.bounds, flip: false, isFallbackSingle: true };
 }
 
-function pickStageSprite(now, t, W = 260) {
+export const YARN_STAGE_DURATIONS = [0.28, 0.25, 0.26, 0.28];
+const YARN_TOTAL_DUR = YARN_STAGE_DURATIONS.reduce((a, b) => a + b, 0);
+
+export function pickStageSprite(now, t, W = 260) {
   if (state.createMode === 'single') {
     return state.singleCat.img ? { img: state.singleCat.img, bounds: state.singleCat.bounds, flip: false, isFallbackSingle: true } : null;
   }
   const hasK = (k) => { const c = getCellByKey(k); return c?.img ? c : null; };
-  const base = hasK('idle_open') || state.cells.find((c) => Boolean(c.img));
-  if (!base) return null;
+  const baseKey = hasK('idle_open') ? 'idle_open' : (POSE_SLOTS.find((s) => Boolean(state.cells[s.index]?.img))?.key || '');
+  const base = baseKey ? getCellByKey(baseKey) : null;
+  if (!base?.img) return null;
 
-  const pickK = (k, altK = 'idle_open') => hasK(k) || hasK(altK) || base;
+  const pickK = (k, altK = 'idle_open') => {
+    if (hasK(k)) return { cell: hasK(k), key: k };
+    if (hasK(altK)) return { cell: hasK(altK), key: altK };
+    return { cell: base, key: baseKey };
+  };
 
   switch (state.previewMode) {
     case 'walk':
@@ -1090,24 +1360,26 @@ function pickStageSprite(now, t, W = 260) {
       return { img: rb.img, bounds: rb.bounds, flip: true, isFallbackSingle: rightSeq.length === 0, multiStep: false };
     }
     case 'read': {
-      const c = pickK('read');
+      const { cell: c } = pickK('read');
       return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !hasK('read') };
     }
     case 'yarn': {
-      const yarnFrames = ['yarn_0', 'yarn_1', 'yarn_2', 'yarn_3'].map(hasK);
+      const yarnKeys = ['yarn_0', 'yarn_1', 'yarn_2', 'yarn_3'];
+      const yarnFrames = yarnKeys.map(hasK);
       const hasAnyYarn = yarnFrames.some(Boolean);
-      const durations = [0.46, 0.18, 0.34, 0.42], totalDur = 1.40;
-      let rem = t % totalDur, phaseIdx = 0;
+      let rem = ((t % YARN_TOTAL_DUR) + YARN_TOTAL_DUR) % YARN_TOTAL_DUR;
+      let phaseIdx = 0;
       for (let i = 0; i < 4; i++) {
-        if (rem < durations[i]) { phaseIdx = i; break; }
-        rem -= durations[i];
+        if (rem < YARN_STAGE_DURATIONS[i]) { phaseIdx = i; break; }
+        rem -= YARN_STAGE_DURATIONS[i];
       }
       if (hasAnyYarn) {
         const avail = yarnFrames[phaseIdx] || yarnFrames.find(Boolean) || base;
-        return { img: avail.img, bounds: avail.bounds, flip: false, isFallbackSingle: false, hasRealYarn: true, yarnPhase: phaseIdx };
+        const usedKey = yarnFrames[phaseIdx] ? yarnKeys[phaseIdx] : (yarnKeys.find((k) => Boolean(hasK(k))) || baseKey);
+        return { img: avail.img, bounds: avail.bounds, key: usedKey, flip: false, isFallbackSingle: false, hasRealYarn: true, yarnPhase: phaseIdx };
       }
-      const fb = phaseIdx % 2 === 0 ? pickK('wave', 'read') : pickK('read', 'tilt');
-      return { img: fb.img, bounds: fb.bounds, flip: false, isFallbackSingle: true, hasRealYarn: false, yarnPhase: phaseIdx };
+      const { cell: fb, key: fbKey } = phaseIdx % 2 === 0 ? pickK('wave', 'read') : pickK('read', 'tilt');
+      return { img: fb.img, bounds: fb.bounds, key: fbKey, flip: false, isFallbackSingle: true, hasRealYarn: false, yarnPhase: phaseIdx };
     }
     case 'gaze': {
       const ptr = state.stagePointer;
@@ -1117,19 +1389,102 @@ function pickStageSprite(now, t, W = 260) {
       return { ...pickGazeSprite(base, Math.atan2(dy, dx)), gazeTarget: { x: tx, y: ty } };
     }
     case 'wave': {
-      const c = Math.floor(t * 3.6) % 3 === 0 ? (hasK('idle_open') || pickK('wave')) : pickK('wave');
-      return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !hasK('wave') };
+      // 平滑 4 段：端坐起手 (idle_open) → 轻抬停留微呼吸 (wave) → 笑眼轻眨 (idle_blink) → 柔和落回端坐 (idle_open)
+      const cyc = ((t % 2.4) + 2.4) % 2.4;
+      let chosen = base, chosenKey = baseKey, waveStage = 'start';
+      if (cyc < 0.42) {
+        waveStage = 'start';
+        chosen = hasK('idle_open') || base;
+        chosenKey = hasK('idle_open') ? 'idle_open' : baseKey;
+      } else if (cyc < 1.56) {
+        waveStage = 'wave';
+        const p = pickK('wave');
+        chosen = p.cell; chosenKey = p.key;
+      } else if (cyc < 1.84) {
+        waveStage = 'blink';
+        if (hasK('idle_blink')) { chosen = hasK('idle_blink'); chosenKey = 'idle_blink'; }
+        else { const p = pickK('wave'); chosen = p.cell; chosenKey = p.key; }
+      } else {
+        waveStage = 'rest';
+        chosen = hasK('idle_open') || base;
+        chosenKey = hasK('idle_open') ? 'idle_open' : baseKey;
+      }
+      return { img: chosen.img, bounds: chosen.bounds, key: chosenKey, flip: false, isFallbackSingle: !hasK('wave'), waveStage };
     }
     case 'jump': {
-      const phase = (t * 0.95) % 1, c = (phase > 0.18 && phase < 0.76) ? pickK('jump') : base;
-      return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !hasK('jump'), jumpPhase: phase };
+      // 连续对称演示闭环（4.4s）：小跳轻蹦 → 向右大跳 4 段（蓄力→高弧飞跃→落地缓冲）→ 小跳轻蹦 → 向左镜像大跳 4 段
+      const totalCyc = 4.4;
+      const cyc = ((t % totalCyc) + totalCyc) % totalCyc;
+      const crouchC = hasK('jump_crouch');
+      const hopC = hasK('jump_hop');
+      const leapC = hasK('jump_leap') || hasK('jump');
+      const leapKey = hasK('jump_leap') ? 'jump_leap' : (hasK('jump') ? 'jump' : baseKey);
+      const landC = hasK('jump_land');
+
+      const isFirstHop = cyc < 0.95;
+      const isRightLeap = cyc >= 0.95 && cyc < 2.20;
+      const isSecondHop = cyc >= 2.20 && cyc < 3.15;
+
+      if (isFirstHop || isSecondHop) {
+        const u = (isFirstHop ? cyc : (cyc - 2.20)) / 0.95;
+        const xOff = isFirstHop ? -24 : 24;
+        let chosen = base, chosenKey = baseKey, jumpStage = 'rest';
+        if (u < 0.22) {
+          jumpStage = 'crouch';
+          if (crouchC) { chosen = crouchC; chosenKey = 'jump_crouch'; }
+        } else if (u < 0.70) {
+          jumpStage = 'hop';
+          // 仅有核心 12 格时小跳绝不切大飞扑图 jump，保持端坐原帧轻蹦；有 jump_hop 时展示 jump_hop
+          if (hopC) { chosen = hopC; chosenKey = 'jump_hop'; }
+        } else if (u < 0.88) {
+          jumpStage = 'land';
+          if (landC) { chosen = landC; chosenKey = 'jump_land'; }
+        }
+        return {
+          img: chosen.img, bounds: chosen.bounds, key: chosenKey,
+          flip: false, isFallbackSingle: !hopC && !leapC,
+          jumpKind: 'hop', jumpStage, jumpProgress: u, jumpXOffset: xOff,
+          hasRealCrouch: Boolean(crouchC), hasRealLand: Boolean(landC),
+        };
+      }
+
+      const dir = isRightLeap ? 1 : -1;
+      const dirFlip = dir < 0;
+      const u = (isRightLeap ? (cyc - 0.95) : (cyc - 3.15)) / 1.25;
+      const [fromX, toX] = isRightLeap ? [-24, 24] : [24, -24];
+      let chosen = base, chosenKey = baseKey, jumpStage = 'rest', flip = false, xOff = toX;
+
+      if (u < 0.22) {
+        jumpStage = 'crouch';
+        xOff = fromX;
+        if (crouchC) { chosen = crouchC; chosenKey = 'jump_crouch'; flip = dirFlip; }
+      } else if (u < 0.74) {
+        jumpStage = 'leap';
+        const airT = (u - 0.22) / 0.52;
+        xOff = fromX + (toX - fromX) * airT;
+        if (leapC) { chosen = leapC; chosenKey = leapKey; flip = dirFlip; }
+      } else if (u < 0.92) {
+        jumpStage = 'land';
+        xOff = toX;
+        if (landC) { chosen = landC; chosenKey = 'jump_land'; flip = dirFlip; }
+      } else {
+        jumpStage = 'rest';
+        xOff = toX;
+      }
+
+      return {
+        img: chosen.img, bounds: chosen.bounds, key: chosenKey,
+        flip, isFallbackSingle: !leapC,
+        jumpKind: 'leap', jumpStage, jumpDir: dir, jumpProgress: u, jumpXOffset: xOff,
+        hasRealCrouch: Boolean(crouchC), hasRealLand: Boolean(landC),
+      };
     }
     case 'hold': {
-      const c = pickK('hold', 'jump');
+      const { cell: c } = pickK('hold', 'jump');
       return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !hasK('hold') };
     }
     case 'sleep': {
-      const c = pickK('sleep', 'idle_blink');
+      const { cell: c } = pickK('sleep', 'idle_blink');
       return { img: c.img, bounds: c.bounds, flip: false, isFallbackSingle: !hasK('sleep') };
     }
     default: {
@@ -1230,25 +1585,54 @@ export function renderStageFrame(ctx, W, H, now, darkMq = null) {
     liftY = Math.abs(Math.sin(t * stepFreq)) * hop;
     tilt = Math.sin(t * stepFreq) * (isRun ? 0.05 : (sp.multiStep ? 0.015 : 0.035));
   } else if (mode === 'jump') {
-    const p = sp.jumpPhase ?? ((t * 0.95) % 1);
-    if (p <= 0.18) { const k = Math.sin((p / 0.18) * Math.PI); scaleX = 1 + k * 0.13; scaleY = 1 - k * 0.14; }
-    else if (p < 0.76) { liftY = Math.sin(((p - 0.18) / 0.58) * Math.PI) * 40; scaleX = 0.94; scaleY = 1.07; }
-    else { const k = Math.sin(((p - 0.76) / 0.24) * Math.PI) * Math.exp(-(p - 0.76) * 8); scaleX = 1 + k * 0.12; scaleY = 1 - k * 0.11; }
+    cx = W / 2 + (sp.jumpXOffset || 0);
+    const u = sp.jumpProgress ?? 0;
+    if (sp.jumpKind === 'hop') {
+      if (u < 0.22) {
+        const k = Math.sin((u / 0.22) * Math.PI);
+        scaleX = 1 + k * 0.055; scaleY = 1 - k * 0.065;
+      } else if (u < 0.70) {
+        const airT = (u - 0.22) / 0.48;
+        liftY = Math.sin(airT * Math.PI) * 14;
+        scaleX = 0.98; scaleY = 1.03;
+      } else if (u < 0.88) {
+        const k = Math.sin(((u - 0.70) / 0.18) * Math.PI);
+        scaleX = 1 + k * 0.06; scaleY = 1 - k * 0.06;
+      }
+    } else {
+      if (u < 0.22) {
+        const k = Math.sin((u / 0.22) * Math.PI);
+        scaleX = 1 + k * (sp.hasRealCrouch ? 0.06 : 0.13);
+        scaleY = 1 - k * (sp.hasRealCrouch ? 0.07 : 0.14);
+      } else if (u < 0.74) {
+        const airT = (u - 0.22) / 0.52;
+        liftY = Math.sin(airT * Math.PI) * 42;
+        scaleX = 0.94; scaleY = 1.06;
+      } else if (u < 0.92) {
+        const landT = (u - 0.74) / 0.18;
+        const k = Math.sin(landT * Math.PI) * Math.exp(-landT * 1.4);
+        scaleX = 1 + k * 0.13; scaleY = 1 - k * 0.12;
+      }
+    }
   } else if (mode === 'hold') {
     liftY = 22; tilt = Math.sin(t * 3.1) * 0.13; scaleY = 1.03; scaleX = 0.97;
   } else if (mode === 'wave') {
-    scaleY = 1 + Math.sin(t * 5.2) * 0.032; tilt = Math.sin(t * 6.4) * 0.05;
+    // 零纸片摇摆旋转（tilt 恒为 0），仅极轻柔和呼吸起伏
+    const br = Math.sin((t / 2.4) * Math.PI * 2);
+    scaleY = 1 + br * 0.013;
+    scaleX = 1 - br * 0.008;
+    tilt = 0;
+    if (sp.isFallbackSingle && sp.waveStage === 'blink') { scaleY *= 0.975; scaleX *= 1.015; }
   } else if (mode === 'read') {
     const br = Math.sin(t * 1.8); scaleX = 1 + br * 0.012; scaleY = 1 - br * 0.012;
   } else if (mode === 'sleep') {
     const br = Math.sin(t * 1.6); scaleX = (sp.isFallbackSingle ? 1.05 : 1) + br * 0.022; scaleY = (sp.isFallbackSingle ? 0.92 : 1) - br * 0.02;
   } else if (mode === 'yarn') {
-    if (sp.hasRealYarn) {
-      if (sp.yarnPhase === 2) { cx -= 4; liftY = 2.5; }
-      else if (sp.yarnPhase === 1) { scaleY = 0.985; scaleX = 1.015; }
-    } else {
-      tilt = Math.sin(t * 4.8) * 0.045; liftY = Math.abs(Math.sin(t * 4.8)) * 3;
-    }
+    // 后半身原地锁定，绝不生硬跳变或整身晃动，仅配合均匀 4 帧闭环节奏做极轻柔呼吸
+    const br = Math.sin((t / YARN_TOTAL_DUR) * Math.PI * 2);
+    scaleY = 1 + br * 0.01;
+    scaleX = 1 - br * 0.007;
+    tilt = 0;
   } else if (mode === 'gaze') {
     const br = Math.sin(t * 2.1); scaleY = 1 + br * 0.014; scaleX = 1 - br * 0.009;
     if (sp.isFallbackSingle && sp.gazeTarget) tilt = Math.max(-0.08, Math.min(0.08, (sp.gazeTarget.x - cx) * 0.0009));
@@ -1271,8 +1655,10 @@ export function renderStageFrame(ctx, W, H, now, darkMq = null) {
   drawStageCat(ctx, box, sp.img, { cx, groundY, liftY, scaleX, scaleY, tilt, flip: sp.flip, isHold: mode === 'hold' });
 
   if (mode === 'yarn' && !sp.hasRealYarn) {
-    const [yx, yy] = [cx - 34 - Math.sin(t * 4.8) * 11, groundY - 7 - Math.abs(Math.cos(t * 4.8)) * 5];
-    ctx.fillStyle = isDark ? '#D9896E' : '#C27358'; ctx.beginPath(); ctx.arc(yx, yy, 7.5, 0, Math.PI * 2); ctx.fill();
+    const phaseAngle = ((t % YARN_TOTAL_DUR) / YARN_TOTAL_DUR) * Math.PI * 2;
+    const [yx, yy] = [cx - 32 - Math.sin(phaseAngle) * 5, groundY - 7];
+    ctx.fillStyle = isDark ? '#E8CF5A' : '#DFBE3B';
+    ctx.beginPath(); ctx.arc(yx, yy, 7, 0, Math.PI * 2); ctx.fill();
   }
   if (mode === 'gaze' && sp.gazeTarget) {
     ctx.save();
@@ -1423,6 +1809,46 @@ function bindDropzone(el, inputEl, onFile) {
   inputEl.onchange = (e) => { onFile(e.target.files?.[0]); e.target.value = ''; };
 }
 
+function bindRefPhotoSlot() {
+  const [slotWrap, dropEl, multiGrid, inputEl] = [$('ref-photo-slot'), $('ref-dropzone'), $('ref-multi-grid'), $('inp-ref-photo')];
+  dropEl.onclick = () => inputEl.click();
+  dropEl.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputEl.click(); } };
+  for (const target of [dropEl, multiGrid, slotWrap].filter(Boolean)) {
+    target.ondragover = (e) => { e.preventDefault(); target.classList.add('is-dragover'); };
+    target.ondragleave = () => target.classList.remove('is-dragover');
+    target.ondrop = async (e) => {
+      e.preventDefault();
+      e.stopPropagation?.();
+      target.classList.remove('is-dragover');
+      await handleRefPhotoFiles(e.dataTransfer?.files || []);
+    };
+  }
+  inputEl.onchange = async (e) => {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    await handleRefPhotoFiles(picked);
+  };
+  const tagToggle = $('btn-ref-tag-toggle');
+  if (tagToggle) {
+    tagToggle.onclick = (e) => {
+      e.stopPropagation();
+      state.refTagBarOpen = !state.refTagBarOpen;
+      renderRefPhotoSlot();
+    };
+  }
+  const addMore = $('btn-ref-add-more');
+  if (addMore) {
+    addMore.onclick = (e) => {
+      e.stopPropagation();
+      inputEl.click();
+    };
+  }
+  $('btn-clear-ref').onclick = (e) => {
+    e.stopPropagation();
+    clearAllRefPhotos();
+  };
+}
+
 function bindPromptRelay({ copyBtn, copyLbl, copyDefault, getToast, messyBtn, toggleBtn, drawerId, txtId, countId, resetBtn, onEdit, onReset }) {
   $(copyBtn).onclick = async () => {
     const ok = await copyTextSafe($(txtId).value);
@@ -1440,7 +1866,7 @@ export function initWorkshop() {
   $('lbl-single-drop-main').textContent = `把画好的 1 张全身立绘拖到这里，或直接按 ${KBD_PASTE} 粘贴`;
   $('lbl-click-lock').textContent = IS_WIN ? '鼠标穿透锁定（Alt+Shift+W）' : '鼠标穿透锁定（⌥⇧W）';
 
-  renderStyleChips(); buildCorePoseGridDom(); buildExtPoseGridDom(); syncAllPrompts(true); renderStudioState();
+  renderRefPhotoSlot(); renderStyleChips(); buildCorePoseGridDom(); buildExtPoseGridDom(); syncAllPrompts(true); renderStudioState();
   startLiveStageLoop(); ensureDemoThumbLoaded();
 
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
@@ -1454,12 +1880,7 @@ export function initWorkshop() {
   ['inp-cat-name', 'inp-cat-traits', 'inp-custom-style'].forEach((id) => { $(id).oninput = () => syncAllPrompts(false); });
   $('inp-cat-color').oninput = () => { state.colorTouched = true; };
 
-  bindDropzone($('ref-dropzone'), $('inp-ref-photo'), handleRefPhotoFile);
-  $('btn-clear-ref').onclick = (e) => {
-    e.stopPropagation(); state.refPhotoUrl = ''; state.refPhotoImg = null;
-    $('img-ref-preview').hidden = true; $('img-ref-preview').removeAttribute('src');
-    $('ref-empty-copy').hidden = false; $('btn-clear-ref').hidden = true; syncAllPrompts(true);
-  };
+  bindRefPhotoSlot();
   $('btn-download-ref').onclick = () => downloadBatchReferencePng(state.activeBatch);
   $('btn-single-dl-ref').onclick = () => downloadBatchReferencePng(0);
   bindDropzone($('batch-dropzone'), $('inp-batch-image'), handleBatchFile);
@@ -1496,7 +1917,6 @@ export function initWorkshop() {
   });
   pedestal.addEventListener('pointerleave', () => { state.stagePointer.active = false; });
 
-  $('btn-normalize-poses').onclick = normalizeAllFilledPoses;
   $('btn-close-refiner').onclick = () => selectPoseCell(-1, false);
   $('btn-cell-replace').onclick = () => $('inp-cell-replace').click();
   $('inp-cell-replace').onchange = (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f && state.selectedCell >= 0) replaceSingleCellWithFile(state.selectedCell, f); };
@@ -1515,23 +1935,39 @@ export function initWorkshop() {
   };
   $('btn-cell-copy-prompt').onclick = async () => {
     if (state.selectedCell < 0) return;
-    const ok = await copyTextSafe(buildSingleCellPrompt({ cellIndex: state.selectedCell, styleId: state.styleId, customStyle: $('inp-custom-style').value, traits: $('inp-cat-traits').value }));
+    const ok = await copyTextSafe(buildSingleCellPrompt({
+      cellIndex: state.selectedCell,
+      styleId: state.styleId,
+      customStyle: $('inp-custom-style').value,
+      traits: $('inp-cat-traits').value,
+      refPhotos: state.refPhotos,
+    }));
     if (ok) flashButtonLabel($('btn-cell-copy-prompt'), '已复制 ✓', '复制本格单画指令');
     showToast(ok ? `已复制「${POSE_SLOTS[state.selectedCell].full}」单格指令` : '复制未成功');
   };
-  $('btn-cell-clear').onclick = async () => { if (state.selectedCell >= 0) { await setCellDataUrl(state.selectedCell, ''); renderStudioState(); setStatus('refiner-status', '已清空当前动作格'); } };
+  $('btn-cell-clear').onclick = async () => {
+    if (state.selectedCell >= 0) {
+      await setCellDataUrl(state.selectedCell, '');
+      if (countTotalFilled() < 1) { state.lastNormalizedSig = ''; setNormStatusNote(''); }
+      renderStudioState();
+      setStatus('refiner-status', '已清空当前动作格');
+    }
+  };
   $('btn-commit-main').onclick = commitMainAction;
 
   window.addEventListener('paste', (e) => {
-    const file = Array.from(e.clipboardData?.files || []).find((f) => f.type.startsWith('image/'));
-    if (!file) return;
+    const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) return;
     e.preventDefault();
-    if (document.activeElement === $('ref-dropzone')) return handleRefPhotoFile(file);
+    const refSlot = $('ref-photo-slot');
+    if (document.activeElement === $('ref-dropzone') || refSlot?.contains(document.activeElement)) {
+      return handleRefPhotoFiles(files);
+    }
     if ($('panel-create').hidden) switchTab('create');
     if (state.createMode === 'batches' && state.selectedCell >= 0 && (Date.now() < state.singleCellPasteArmedUntil || $('cell-refiner').contains(document.activeElement))) {
-      state.singleCellPasteArmedUntil = 0; return replaceSingleCellWithFile(state.selectedCell, file);
+      state.singleCellPasteArmedUntil = 0; return replaceSingleCellWithFile(state.selectedCell, files[0]);
     }
-    return state.createMode === 'single' ? handleSingleFile(file) : handleBatchFile(file);
+    return state.createMode === 'single' ? handleSingleFile(files[0]) : handleBatchFile(files[0]);
   });
 
   $('fold-geek-lab').addEventListener('toggle', () => { if ($('fold-geek-lab').open) refreshAgentsStatus(); });

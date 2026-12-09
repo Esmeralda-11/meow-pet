@@ -41,6 +41,7 @@ const (
 	FlightDrop FlightOrigin = iota
 	FlightLeap
 	FlightToss
+	FlightHop
 )
 
 type MicroGesture int
@@ -78,6 +79,7 @@ type SpriteAtlas struct {
 	Asymmetric, HasHoldCell           bool
 	HasHoldSwayLeft, HasHoldSwayRight bool
 	HasGazeRows, HasYarnRow           bool
+	HasFullJump                       bool
 	sheet                             *image.NRGBA
 	topYRatios                        []float64
 	bottomYRatios                     []float64
@@ -520,6 +522,9 @@ func (a *SpriteAtlas) computeBounds() {
 			a.HasYarnRow = a.cellsHaveVisualDiff(7, 0, 0, 0)
 		}
 	}
+	if a.Rows >= 5 && a.Variant.JumpFrames >= 2 {
+		a.HasFullJump = true
+	}
 }
 
 func (a *SpriteAtlas) AspectRatio() float64 {
@@ -706,12 +711,13 @@ const (
 )
 
 var (
-	blinkFrameMs   = []int{300, 95, 105, 125, 130, 310}
-	pawWaveFrameMs = []int{135, 130, 145, 260}
+	blinkFrameMs = []int{300, 95, 105, 125, 130, 310}
+	// 柔和连贯 4 拍招手节奏（8 列 1120ms）：端坐起手 (3,0) -> 轻抬停留微呼吸 (3,1..4) -> 笑眼轻眨 (3,5) -> 余韵轻招 (3,6) -> 柔和落回端坐 (3,7)
+	pawWaveFrameMs = []int{110, 150, 160, 140, 140, 130, 150, 140}
 	dazedFrameMs   = []int{200, 160, 160, 165, 165, 165, 165, 340}
 	napFrameMs     = []int{280, 240, 230, 230, 240, 440}
-	// 非均匀玩毛线节奏：慢蓄力 220ms -> 快拍 130ms -> 扑抓 180ms -> 搂回 260ms（适配 [0,0,1,1,2,2,3,3] 8 列）
-	yarnPlayFrameMs = []int{110, 110, 65, 65, 90, 90, 130, 130}
+	// 均匀流畅、略带弹性停顿的 4 拍闭环玩毛线节奏：240ms -> 220ms -> 230ms -> 260ms（每拍 220–260ms，适配 [0,0,1,1,2,2,3,3] 8 列平滑过渡）
+	yarnPlayFrameMs = []int{120, 120, 110, 110, 115, 115, 130, 130}
 	focusFrameMs    = []int{420, 200, 205, 225, 205, 490}
 	calmLookDirs    = []int{1, 2, 3, 4, 12, 13, 14, 15}
 )
@@ -910,6 +916,7 @@ type CatActor struct {
 
 	RelaxElapsed                     float64
 	LastInteractAt, LastNearCursorAt float64
+	IdlePlayStartAt                  float64
 	IdlePlayUntil, IdleTiltUntil     float64
 	NextMicroEventAt                 float64
 
@@ -1059,7 +1066,7 @@ func (b *CatActor) ResetToBottomRight() {
 	b.Y, b.VX, b.VY, b.Facing, b.Pressing = b.FloorY, 0, 0, -1, false
 	b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = 0, -1, -1
 	b.transition(StateResting)
-	b.SquashVel += 1.5
+	b.SquashVel += 0.55
 	b.TriggerGesture(GesturePawWave)
 	b.MarkDirty()
 }
@@ -1090,7 +1097,7 @@ func (b *CatActor) TriggerGesture(kind MicroGesture) {
 	b.Gesture, b.GestureElapsed = kind, 0
 	switch kind {
 	case GesturePawWave:
-		b.GestureDuration = 0.72
+		b.GestureDuration = pawWaveTotalSec()
 	case GestureNod:
 		b.GestureDuration = 0.48
 	case GestureHeadShake:
@@ -1168,12 +1175,12 @@ func (b *CatActor) UpdateCursor(px, py, now float64) {
 			if dist := math.Hypot(px-b.LastHoverX, py-b.LastHoverY); dist > 1.5 && dist < 80 {
 				b.PetStrokePx += dist
 				if b.PetStrokePx >= 76 && (now-b.LastPurrAt) >= 0.75 {
-					b.PetStrokePx, b.LastPurrAt, b.PettingUntil = 0, now, now+1.5
+					b.PetStrokePx, b.LastPurrAt, b.PettingUntil = 0, now, now+pawWaveTotalSec()
 					b.LastInteractAt, b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = now, 0, -1, -1
 					if b.State == StateNapping && b.ExternalStatus == "IDLE" {
 						b.transition(StateResting)
 					}
-					b.SquashVel += 0.9
+					b.SquashVel += 0.45
 					b.SpawnParticles(ParticleHeart, 2)
 				}
 			}
@@ -1298,14 +1305,14 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		b.MarkDirty()
 		if cnt >= 2 {
 			doubleClicked = true
-			b.beginCoilLeap(465, (rand.Float64()-0.5)*70)
+			b.beginSmallHop(495, (rand.Float64()-0.5)*65)
 			b.SpawnParticles(ParticleHeart, 3)
 		} else {
 			singleClicked = true
 			if b.State == StateNapping {
 				b.transition(StateResting)
 			}
-			b.SquashVel += 1.35
+			b.SquashVel += 0.45
 			b.TriggerGesture(GesturePawWave)
 			b.SpawnParticles(ParticleHeart, 1)
 		}
@@ -1346,6 +1353,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 				u := rand.Float64()
 				hasYarn := b.Atlas != nil && b.Atlas.HasYarnRow
 				if hasYarn && u < 0.25 {
+					b.IdlePlayStartAt = b.ElapsedT
 					b.IdlePlayUntil = b.ElapsedT + 6.0 + rand.Float64()*3.0
 					b.MarkDirty()
 				} else if roam == "free" && ((hasYarn && u >= 0.25 && u < 0.40) || (!hasYarn && u < 0.15)) {
@@ -1364,6 +1372,8 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 					}
 					b.DestinationX = target
 					b.transition(StateSprinting)
+				} else if roam == "free" && u >= 0.40 && u < 0.55 {
+					b.beginSmallHop(485+rand.Float64()*30, (rand.Float64()-0.5)*45)
 				} else {
 					if rand.Intn(2) == 0 {
 						b.IdleTiltUntil = b.ElapsedT + 1.35
@@ -1416,7 +1426,12 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		} else if b.X > maxX {
 			b.X, b.VX = maxX, -math.Abs(b.VX)*0.55
 		}
-		squashTarget, swayTarget = -math.Min(0.12, math.Abs(b.VY)/5600.0), clampFloat(b.VX*0.02, -8, 8)
+		if b.Flight == FlightHop {
+			squashTarget = -clampFloat(math.Abs(b.VY)/6800.0, 0.03, 0.08)
+			swayTarget = clampFloat(b.VX*0.012, -4, 4)
+		} else {
+			squashTarget, swayTarget = -math.Min(0.12, math.Abs(b.VY)/5600.0), clampFloat(b.VX*0.02, -8, 8)
+		}
 		if b.PerchAllowed && b.ActiveTopBar.Valid && b.VY > 0 &&
 			prevY <= b.ActiveTopBar.TopY+12 && b.Y >= b.ActiveTopBar.TopY &&
 			b.X >= b.ActiveTopBar.Left+w*0.35 && b.X <= b.ActiveTopBar.Right-w*0.35 {
@@ -1430,25 +1445,37 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 			}
 			impact := math.Abs(b.VY)
 			b.Y, b.VX, b.VY = floor, 0, 0
-			b.SquashVel += clampFloat(impact*0.0024, 0.85, 4.0)
-			if impact > 450 {
-				b.SpawnParticles(ParticleDust, 5)
+			if b.Flight == FlightHop {
+				// 小跳轻盈落地微回弹，不切夸张缓冲或大飞扑
+				b.Squash = math.Max(b.Squash, 0.06)
+				b.SquashVel += clampFloat(impact*0.0014, 0.55, 1.25)
+				if b.OnWindowPerch {
+					b.transition(StatePerched)
+				} else {
+					b.transition(StateResting)
+				}
 			} else {
-				b.SpawnParticles(ParticleDust, 2)
-			}
-			if b.Flight == FlightToss && impact > dazeImpactThreshold {
-				b.transition(StateDazed)
-				b.SpawnParticles(ParticleStar, 3)
-			} else if b.OnWindowPerch {
-				b.transition(StatePerched)
-			} else {
-				b.transition(StateTouchdown)
+				b.Squash = math.Max(b.Squash, 0.14)
+				b.SquashVel += clampFloat(impact*0.0025, 1.10, 4.0)
+				if impact > 450 {
+					b.SpawnParticles(ParticleDust, 5)
+				} else {
+					b.SpawnParticles(ParticleDust, 3)
+				}
+				if b.Flight == FlightToss && impact > dazeImpactThreshold {
+					b.transition(StateDazed)
+					b.SpawnParticles(ParticleStar, 3)
+				} else if b.OnWindowPerch && b.Flight != FlightLeap {
+					b.transition(StatePerched)
+				} else {
+					b.transition(StateTouchdown)
+				}
 			}
 		}
 	case StateCoiling:
 		b.MarkDirty()
-		squashTarget = 0.25
-		if b.StateElapsed >= 0.15 {
+		squashTarget = 0.26
+		if b.StateElapsed >= 0.18 {
 			if b.CoilLaunchVx < -15.0 {
 				b.Facing = -1
 			} else if b.CoilLaunchVx > 15.0 {
@@ -1460,9 +1487,13 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		}
 	case StateTouchdown:
 		b.MarkDirty()
-		squashTarget = 0.16
+		squashTarget = 0.18
 		if b.StateElapsed >= 0.20 {
-			b.transition(StateResting)
+			if b.OnWindowPerch {
+				b.transition(StatePerched)
+			} else {
+				b.transition(StateResting)
+			}
 		}
 	case StateDazed:
 		b.MarkDirty()
@@ -1619,8 +1650,29 @@ func (b *CatActor) isCompanionCrouchActive(now float64) bool {
 	return false
 }
 
+func (b *CatActor) beginSmallHop(hopVy, vx float64) {
+	// 小跳（Small Hop）：严格限制上升高度在 40–70pt，起跳干脆轻快、绝不走夸张大飞扑
+	hopVy = clampFloat(hopVy, 465.0, 525.0)
+	b.OnWindowPerch = false
+	if vx < -15.0 {
+		b.Facing = -1
+	} else if vx > 15.0 {
+		b.Facing = 1
+	}
+	b.VY, b.VX = -hopVy, vx
+	b.Squash, b.SquashVel = -0.05, -0.75
+	b.transition(StateAirborne)
+	b.Flight = FlightHop
+	b.MarkDirty()
+}
+
 func (b *CatActor) beginCoilLeap(jumpVy, vx float64) {
+	// 大跳（Big Leap）：严格保持高弧飞跃上升高度在 140–420pt，先进入明显蓄力下蹲 StateCoiling
+	jumpVy = clampFloat(jumpVy, 825.0, 1320.0)
+	b.OnWindowPerch = false
 	b.CoilLaunchVy, b.CoilLaunchVx = jumpVy, vx
+	b.Squash = math.Max(b.Squash, 0.14)
+	b.SquashVel = math.Max(b.SquashVel, 1.8)
 	b.transition(StateCoiling)
 	b.MarkDirty()
 }
@@ -1637,9 +1689,11 @@ func (b *CatActor) decideRoam(temperament string, minX, maxX float64) {
 		barW, dy := b.ActiveTopBar.Right-b.ActiveTopBar.Left, b.FloorY-b.ActiveTopBar.TopY
 		if barW >= w*1.4 && dy >= 40 && dy <= 420 {
 			targetX := clampFloat(b.X, b.ActiveTopBar.Left+w*0.5, b.ActiveTopBar.Right-w*0.5)
-			needVy := math.Sqrt(2.0*gravityAccel*(dy+38.0)) + 20.0
-			vx := clampFloat((targetX-b.X)/math.Max(0.35, needVy/gravityAccel*1.45), -340, 340)
-			b.beginCoilLeap(clampFloat(needVy, 380, 980), vx)
+			leapH := clampFloat(dy+38.0, 158.0, 418.0)
+			needVy := clampFloat(math.Sqrt(2.0*gravityAccel*leapH), 825.0, 1320.0)
+			tPerch := (needVy + math.Sqrt(math.Max(0, needVy*needVy-2.0*gravityAccel*dy))) / gravityAccel
+			vx := clampFloat((targetX-b.X)/math.Max(0.35, tPerch), -360, 360)
+			b.beginCoilLeap(needVy, vx)
 			return
 		}
 	}
@@ -1667,9 +1721,18 @@ func (b *CatActor) decideRoam(temperament string, minX, maxX float64) {
 		} else {
 			b.transition(StateStrolling)
 		}
-	} else if !working && roll < 0.88 {
-		b.OnWindowPerch = false
-		b.beginCoilLeap(440, (rand.Float64()-0.5)*50)
+	} else if !working && roll < 0.84 {
+		b.beginSmallHop(485+rand.Float64()*35, (rand.Float64()-0.5)*50)
+	} else if !working && temperament == "lively" && roll < 0.90 && (maxX-minX) >= 220 {
+		dir := 1.0
+		if b.X > (minX+maxX)*0.5 {
+			dir = -1.0
+		}
+		target := clampFloat(b.X+dir*(180.0+rand.Float64()*110.0), minX+16, maxX-16)
+		leapVy := 890.0 + rand.Float64()*180.0
+		tFlight := (2.0 * leapVy) / gravityAccel
+		vx := clampFloat((target-b.X)/math.Max(0.45, tFlight), -320, 320)
+		b.beginCoilLeap(leapVy, vx)
 	} else {
 		b.TriggerGesture(GesturePawWave)
 	}
@@ -1861,10 +1924,13 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 	}
 	if b.State == StateAirborne {
 		mir := b.jumpMirrored()
-		if b.VY < -130 {
-			return 4, 1, mir
+		if b.Flight == FlightHop {
+			if b.Atlas != nil && b.Atlas.HasFullJump {
+				return 4, 1, mir
+			}
+			return 0, 0, false
 		}
-		if b.VY > 130 {
+		if b.VY > 80 {
 			return 4, 3, mir
 		}
 		return 4, 2, mir
@@ -1893,12 +1959,11 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 		}
 		return 1, col, false
 	}
-	if b.State == StateCelebrating || b.Gesture == GesturePawWave {
-		t := b.StateElapsed
-		if b.Gesture == GesturePawWave {
-			t = b.GestureElapsed
-		}
-		return 3, pickTimedFrame(pawWaveFrameMs, t), false
+	if b.State == StateCelebrating {
+		return 3, pickTimedFrame(pawWaveFrameMs, b.StateElapsed), false
+	}
+	if b.Gesture == GesturePawWave {
+		return 3, pickClampedTimedFrame(pawWaveFrameMs, b.GestureElapsed), false
 	}
 	if b.State == StateNapping || b.ExternalStatus == "WAITING" {
 		return 6, pickTimedFrame(napFrameMs, b.StateElapsed), false
@@ -1925,13 +1990,17 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 		}
 	}
 	if now < b.PettingUntil && b.State != StateNapping {
-		return 3, pickTimedFrame(pawWaveFrameMs, now-b.LastPurrAt), false
+		return 3, pickClampedTimedFrame(pawWaveFrameMs, now-b.LastPurrAt), false
 	}
 
 	// 桌面底部 0..90s 自主微事件（自玩毛线 Row 7 / 轻歪头 Row 5）
 	if !b.OnWindowPerch && b.ExternalStatus == "IDLE" && b.State == StateResting && b.Gesture == GestureNone {
 		if b.IdlePlayUntil > 0 && b.ElapsedT < b.IdlePlayUntil && b.Atlas.HasYarnRow {
-			return 7, pickTimedFrame(yarnPlayFrameMs, b.ElapsedT), false
+			tPlay := b.ElapsedT
+			if b.IdlePlayStartAt > 0 && b.ElapsedT >= b.IdlePlayStartAt {
+				tPlay = b.ElapsedT - b.IdlePlayStartAt
+			}
+			return 7, pickTimedFrame(yarnPlayFrameMs, tPlay), false
 		}
 		if b.IdleTiltUntil > 0 && b.ElapsedT < b.IdleTiltUntil {
 			return 5, pickTimedFrame(dazedFrameMs, b.ElapsedT), false
@@ -2008,6 +2077,39 @@ func pickTimedFrame(durationsMs []int, tSec float64) int {
 		}
 	}
 	return len(durationsMs) - 1
+}
+
+func pickClampedTimedFrame(durationsMs []int, tSec float64) int {
+	total := 0
+	for _, d := range durationsMs {
+		total += d
+	}
+	if total <= 0 || len(durationsMs) == 0 {
+		return 0
+	}
+	ms := int(math.Floor(math.Max(0, tSec) * 1000.0))
+	if ms >= total {
+		return len(durationsMs) - 1
+	}
+	acc := 0
+	for i, d := range durationsMs {
+		acc += d
+		if ms < acc {
+			return i
+		}
+	}
+	return len(durationsMs) - 1
+}
+
+func pawWaveTotalSec() float64 {
+	totalMs := 0
+	for _, d := range pawWaveFrameMs {
+		totalMs += d
+	}
+	if totalMs <= 0 {
+		return 1.12
+	}
+	return float64(totalMs) / 1000.0
 }
 
 func normalizeStatus(raw string) string {

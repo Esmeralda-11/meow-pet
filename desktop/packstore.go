@@ -375,10 +375,22 @@ func generateSquareThumbPNG(srcBytes []byte, cols, rows int) ([]byte, error) {
 func (ps *PackStore) ImportSingleCat(req ImportSingleCatRequest) (PetPack, PetVariant, error) {
 	im, err := decodeNRGBAFromBase64(req.ImageBase64)
 	if err != nil { return PetPack{}, PetVariant{}, newWorkshopErr(400, "invalid_image", err.Error()) }
-	clean, _, _, domHex, messy := StripSolidBackground(im)
-	if messy { return PetPack{}, PetVariant{}, newWorkshopErr(422, "messy_photo", messyPhotoGuidance) }
-	cell, err := normalizePoseCell192x208(clean)
-	if err != nil { return PetPack{}, PetVariant{}, err }
+	var cell *image.NRGBA
+	var domHex string
+	if im.Bounds().Dx() == StandardCellW && im.Bounds().Dy() == StandardCellH && HasAlphaTransparency(im) {
+		cell = cloneNRGBACell(im)
+		domHex = dominantColorHex(cell)
+	} else {
+		clean, _, _, hexColor, messy := StripSolidBackground(im)
+		if messy { return PetPack{}, PetVariant{}, newWorkshopErr(422, "messy_photo", messyPhotoGuidance) }
+		cell, err = normalizePoseCell192x208(clean)
+		if err != nil { return PetPack{}, PetVariant{}, err }
+		domHex = hexColor
+	}
+	normPoses, _ := NormalizeAcrossPoses(map[string]*image.NRGBA{"idle_open": cell})
+	if aligned := normPoses["idle_open"]; aligned != nil {
+		cell = aligned
+	}
 	sheet := BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": cell})
 	pngBytes, err := encodePNGBytes(sheet)
 	if err != nil { return PetPack{}, PetVariant{}, err }
@@ -404,10 +416,17 @@ func (ps *PackStore) ImportSpriteSheet(req ImportSpriteRequest) (PetPack, PetVar
 	if !IsValidIdentifier(varID) { varID = MakeSafeSlug(varName, "cat") }
 
 	layout := firstNonEmpty(req.Layout, "codex-v2-8x11")
-	cols, rows, walkFrames := req.Cols, req.Rows, req.WalkFrames
+	cols, rows, walkFrames, jumpFrames := req.Cols, req.Rows, req.WalkFrames, req.JumpFrames
 	if layout == "single-image" || (cols == 1 && rows == 1) {
 		if im, _, derr := image.Decode(bytes.NewReader(imgBytes)); derr == nil {
-			sheet := BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": toNRGBA(im)})
+			baseCell := toNRGBA(im)
+			if normCell, nerr := normalizePoseCell192x208(baseCell); nerr == nil && normCell != nil {
+				normPoses, _ := NormalizeAcrossPoses(map[string]*image.NRGBA{"idle_open": normCell})
+				if aligned := normPoses["idle_open"]; aligned != nil {
+					baseCell = aligned
+				}
+			}
+			sheet := BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": baseCell})
 			if sb, serr := encodePNGBytes(sheet); serr == nil { imgBytes, ext = sb, ".png" }
 		}
 		layout, cols, rows, walkFrames = "codex-v2-8x11", 8, 11, 1
@@ -446,7 +465,8 @@ func (ps *PackStore) ImportSpriteSheet(req ImportSpriteRequest) (PetPack, PetVar
 
 	newVar := PetVariant{
 		ID: varID, Name: varName, Color: firstNonEmpty(req.Color, "#3c6117"), Thumb: thumbRel, Asset: assetRel,
-		Layout: layout, FrameWidth: fw, FrameHeight: fh, Cols: cols, Rows: rows, Asymmetric: req.Asymmetric, WalkFrames: walkFrames,
+		Layout: layout, FrameWidth: fw, FrameHeight: fh, Cols: cols, Rows: rows, Asymmetric: req.Asymmetric,
+		WalkFrames: walkFrames, JumpFrames: jumpFrames,
 	}
 	pjson := filepath.Join(packDir, "pack.json")
 	var pack PetPack
