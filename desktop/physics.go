@@ -87,6 +87,9 @@ type SpriteAtlas struct {
 	footLeftRatios                    []float64
 	footRightRatios                   []float64
 	restBottomYRatio                  float64
+	cellNonEmpty                      []bool
+	rowValidCols                      [][]int
+	fallbackRow, fallbackCol          int
 	frameCache                        map[uint64]*image.NRGBA
 	gpuPremul                         []byte
 	gpuW, gpuH, gpuCols, gpuRows      int
@@ -129,6 +132,8 @@ func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
 	a.footYRatios = make([]float64, totalCells)
 	a.footLeftRatios = make([]float64, totalCells)
 	a.footRightRatios = make([]float64, totalCells)
+	a.cellNonEmpty = make([]bool, totalCells)
+	a.rowValidCols = make([][]int, a.Rows)
 	for i := 0; i < totalCells; i++ {
 		a.topYRatios[i] = 0.14
 		a.footYRatios[i] = 0.94
@@ -384,6 +389,10 @@ func (a *SpriteAtlas) computeBounds() {
 			}
 
 			idx := r*a.Cols + c
+			if opaque >= 20 {
+				a.cellNonEmpty[idx] = true
+				a.rowValidCols[r] = append(a.rowValidCols[r], c)
+			}
 			if firstY >= 0 {
 				a.topYRatios[idx] = float64(firstY-y0) / float64(cellH)
 			}
@@ -498,6 +507,16 @@ func (a *SpriteAtlas) computeBounds() {
 		rest = clampFloat(rawBottom[0], 0.72, 1.00)
 	}
 	a.restBottomYRatio = rest
+	foundFallback := false
+	if a.IsCellNonEmpty(0, 0) {
+		a.fallbackRow, a.fallbackCol, foundFallback = 0, 0, true
+	} else {
+		for r := 0; r < a.Rows && !foundFallback; r++ {
+			if len(a.rowValidCols[r]) > 0 {
+				a.fallbackRow, a.fallbackCol, foundFallback = r, a.rowValidCols[r][0], true
+			}
+		}
+	}
 	for i, v := range rawBottom {
 		if v > 0 {
 			a.bottomYRatios[i] = clampFloat(v, 0.72, 1.00)
@@ -532,6 +551,113 @@ func (a *SpriteAtlas) AspectRatio() float64 {
 		return 192.0 / 208.0
 	}
 	return clampFloat(float64(a.CellW)/float64(a.CellH), 0.45, 1.85)
+}
+
+func (a *SpriteAtlas) IsCellNonEmpty(row, col int) bool {
+	if a == nil || a.Rows <= 0 || a.Cols <= 0 || row < 0 || row >= a.Rows || col < 0 || col >= a.Cols {
+		return false
+	}
+	idx := row*a.Cols + col
+	return idx >= 0 && idx < len(a.cellNonEmpty) && a.cellNonEmpty[idx]
+}
+
+// ResolveNonEmptyCell 保证任意渲染帧永不落到空白透明格：若目标格为空，优先回退到同行前一非空帧，其次同行后续非空帧，整行全空则回退全局首帧。
+func (a *SpriteAtlas) ResolveNonEmptyCell(row, col int) (int, int) {
+	if a == nil || a.Rows <= 0 || a.Cols <= 0 {
+		return maxInt(0, row), maxInt(0, col)
+	}
+	r := clampInt(row, 0, a.Rows-1)
+	c := clampInt(col, 0, a.Cols-1)
+	if a.IsCellNonEmpty(r, c) {
+		return r, c
+	}
+	for prev := c - 1; prev >= 0; prev-- {
+		if a.IsCellNonEmpty(r, prev) {
+			return r, prev
+		}
+	}
+	for next := c + 1; next < a.Cols; next++ {
+		if a.IsCellNonEmpty(r, next) {
+			return r, next
+		}
+	}
+	if a.IsCellNonEmpty(a.fallbackRow, a.fallbackCol) {
+		return a.fallbackRow, a.fallbackCol
+	}
+	return r, c
+}
+
+// PickTimedCol 按当前行真实非空列过滤节奏表，自动跳过空白帧无缝循环，彻底消除稀疏老猫包闪烁。
+func (a *SpriteAtlas) PickTimedCol(row int, durationsMs []int, tSec float64, clamped bool) int {
+	if a == nil || a.Rows <= 0 || a.Cols <= 0 || len(durationsMs) == 0 {
+		if clamped {
+			return pickClampedTimedFrame(durationsMs, tSec)
+		}
+		return pickTimedFrame(durationsMs, tSec)
+	}
+	r := clampInt(row, 0, a.Rows-1)
+	validCols := make([]int, 0, len(durationsMs))
+	validMs := make([]int, 0, len(durationsMs))
+	for i, d := range durationsMs {
+		if i < a.Cols && a.IsCellNonEmpty(r, i) && d > 0 {
+			validCols = append(validCols, i)
+			validMs = append(validMs, d)
+		}
+	}
+	if len(validCols) == 0 {
+		if clamped {
+			return pickClampedTimedFrame(durationsMs, tSec)
+		}
+		return pickTimedFrame(durationsMs, tSec)
+	}
+	if len(validCols) == 1 {
+		return validCols[0]
+	}
+	idx := 0
+	if clamped {
+		idx = pickClampedTimedFrame(validMs, tSec)
+	} else {
+		idx = pickTimedFrame(validMs, tSec)
+	}
+	return validCols[clampInt(idx, 0, len(validCols)-1)]
+}
+
+func (a *SpriteAtlas) TimedRowTotalSec(row int, durationsMs []int) float64 {
+	if a == nil || a.Rows <= 0 || a.Cols <= 0 || len(durationsMs) == 0 {
+		total := 0
+		for _, d := range durationsMs {
+			total += d
+		}
+		return float64(total) / 1000.0
+	}
+	r := clampInt(row, 0, a.Rows-1)
+	total := 0
+	for i, d := range durationsMs {
+		if i < a.Cols && a.IsCellNonEmpty(r, i) && d > 0 {
+			total += d
+		}
+	}
+	if total <= 0 {
+		for _, d := range durationsMs {
+			total += d
+		}
+	}
+	return float64(total) / 1000.0
+}
+
+func (a *SpriteAtlas) PickLoopCol(row, stepIdx int) int {
+	if a == nil || a.Rows <= 0 || a.Cols <= 0 {
+		return 0
+	}
+	r := clampInt(row, 0, a.Rows-1)
+	cols := a.rowValidCols[r]
+	if len(cols) == 0 {
+		return 0
+	}
+	if stepIdx < 0 {
+		stepIdx = -stepIdx
+	}
+	return cols[stepIdx%len(cols)]
 }
 
 func (a *SpriteAtlas) TopYRatio(row, col int) float64 {
@@ -601,7 +727,7 @@ func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, t
 	if a.sheet == nil || dstW < 2 || dstH < 2 {
 		return nil
 	}
-	row, col = clampInt(row, 0, a.Rows-1), clampInt(col, 0, a.Cols-1)
+	row, col = a.ResolveNonEmptyCell(row, col)
 	qTilt := int(math.Round(clampFloat(tiltDeg, -24, 24)*2.0)) + 64
 	var mirBit uint64
 	if mirrored {
@@ -1097,7 +1223,7 @@ func (b *CatActor) TriggerGesture(kind MicroGesture) {
 	b.Gesture, b.GestureElapsed = kind, 0
 	switch kind {
 	case GesturePawWave:
-		b.GestureDuration = pawWaveTotalSec()
+		b.GestureDuration = b.Atlas.TimedRowTotalSec(3, pawWaveFrameMs)
 	case GestureNod:
 		b.GestureDuration = 0.48
 	case GestureHeadShake:
@@ -1175,7 +1301,7 @@ func (b *CatActor) UpdateCursor(px, py, now float64) {
 			if dist := math.Hypot(px-b.LastHoverX, py-b.LastHoverY); dist > 1.5 && dist < 80 {
 				b.PetStrokePx += dist
 				if b.PetStrokePx >= 76 && (now-b.LastPurrAt) >= 0.75 {
-					b.PetStrokePx, b.LastPurrAt, b.PettingUntil = 0, now, now+pawWaveTotalSec()
+					b.PetStrokePx, b.LastPurrAt, b.PettingUntil = 0, now, now+b.Atlas.TimedRowTotalSec(3, pawWaveFrameMs)
 					b.LastInteractAt, b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = now, 0, -1, -1
 					if b.State == StateNapping && b.ExternalStatus == "IDLE" {
 						b.transition(StateResting)
@@ -1614,6 +1740,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 
 	if b.Atlas != nil && (b.State == StateResting || b.State == StatePerched) {
 		r, c, m := b.selectCell(now, temperament)
+		r, c = b.Atlas.ResolveNonEmptyCell(r, c)
 		sig := uint64(r)<<16 | uint64(c)<<8 | uint64(b.State)
 		if m {
 			sig |= 1 << 24
@@ -1783,6 +1910,9 @@ func (b *CatActor) CurrentPose(now float64, temperament string) PetPose {
 
 func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFrame bool) PetPose {
 	row, col, mirrored := b.selectCell(now, temperament)
+	if b.Atlas != nil {
+		row, col = b.Atlas.ResolveNonEmptyCell(row, col)
+	}
 	baseW, baseH := b.DisplaySize()
 
 	calm := (b.State == StateResting || b.State == StatePerched || b.State == StateNapping) && b.Gesture == GestureNone
@@ -1943,42 +2073,42 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 		if b.State == StateDazed {
 			t = b.StateElapsed
 		}
-		return 5, pickTimedFrame(dazedFrameMs, t), false
+		return 5, b.Atlas.PickTimedCol(5, dazedFrameMs, t, false), false
 	}
 	if b.State == StateStrolling || b.State == StateSprinting {
 		fps := 8.2
 		if b.State == StateSprinting {
 			fps = 12.5
 		}
-		col := int(math.Floor(b.ElapsedT*fps)) % 8
+		step := int(math.Floor(b.ElapsedT * fps))
 		if b.Facing < 0 {
 			if b.Atlas.Asymmetric {
-				return 2, col, false
+				return 2, b.Atlas.PickLoopCol(2, step), false
 			}
-			return 1, col, true
+			return 1, b.Atlas.PickLoopCol(1, step), true
 		}
-		return 1, col, false
+		return 1, b.Atlas.PickLoopCol(1, step), false
 	}
 	if b.State == StateCelebrating {
-		return 3, pickTimedFrame(pawWaveFrameMs, b.StateElapsed), false
+		return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, b.StateElapsed, false), false
 	}
 	if b.Gesture == GesturePawWave {
-		return 3, pickClampedTimedFrame(pawWaveFrameMs, b.GestureElapsed), false
+		return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, b.GestureElapsed, true), false
 	}
 	if b.State == StateNapping || b.ExternalStatus == "WAITING" {
-		return 6, pickTimedFrame(napFrameMs, b.StateElapsed), false
+		return 6, b.Atlas.PickTimedCol(6, napFrameMs, b.StateElapsed, false), false
 	}
 	if isActiveWork(b.ExternalStatus) && b.State == StateResting && b.Gesture == GestureNone {
 		planned := planWorkActivity(b.ExternalStatus, temperament, b.StatusElapsed, b.ActorSeed)
 		switch planned.kind {
 		case workPlay:
-			return 7, pickTimedFrame(yarnPlayFrameMs, planned.localElapsed), false
+			return 7, b.Atlas.PickTimedCol(7, yarnPlayFrameMs, planned.localElapsed, false), false
 		case workFocus:
-			return 8, pickTimedFrame(focusFrameMs, planned.localElapsed), false
+			return 8, b.Atlas.PickTimedCol(8, focusFrameMs, planned.localElapsed, false), false
 		case workRest:
-			return 6, pickTimedFrame(napFrameMs, planned.localElapsed), false
+			return 6, b.Atlas.PickTimedCol(6, napFrameMs, planned.localElapsed, false), false
 		case workGreet:
-			return 3, pickTimedFrame(pawWaveFrameMs, planned.localElapsed), false
+			return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, planned.localElapsed, false), false
 		case workGlance:
 			if b.Atlas.HasGazeRows {
 				if planned.glanceSector < 8 {
@@ -1990,7 +2120,7 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 		}
 	}
 	if now < b.PettingUntil && b.State != StateNapping {
-		return 3, pickClampedTimedFrame(pawWaveFrameMs, now-b.LastPurrAt), false
+		return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, now-b.LastPurrAt, true), false
 	}
 
 	// 桌面底部 0..90s 自主微事件（自玩毛线 Row 7 / 轻歪头 Row 5）
@@ -2000,10 +2130,10 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 			if b.IdlePlayStartAt > 0 && b.ElapsedT >= b.IdlePlayStartAt {
 				tPlay = b.ElapsedT - b.IdlePlayStartAt
 			}
-			return 7, pickTimedFrame(yarnPlayFrameMs, tPlay), false
+			return 7, b.Atlas.PickTimedCol(7, yarnPlayFrameMs, tPlay, false), false
 		}
 		if b.IdleTiltUntil > 0 && b.ElapsedT < b.IdleTiltUntil {
-			return 5, pickTimedFrame(dazedFrameMs, b.ElapsedT), false
+			return 5, b.Atlas.PickTimedCol(5, dazedFrameMs, b.ElapsedT, false), false
 		}
 	}
 
@@ -2013,7 +2143,7 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 		if !b.OnWindowPerch {
 			tCrouch = b.RelaxElapsed - 90.0
 		}
-		return 8, pickTimedFrame(focusFrameMs, math.Max(0, tCrouch)), false
+		return 8, b.Atlas.PickTimedCol(8, focusFrameMs, math.Max(0, tCrouch), false), false
 	}
 
 	isCalm := (b.State == StateResting || b.State == StatePerched) && b.Gesture == GestureNone
@@ -2048,15 +2178,13 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 	}
 
 	if b.BlinkStartAt >= 0 {
-		be, total := b.ElapsedT-b.BlinkStartAt, 0.0
-		for _, d := range blinkFrameMs {
-			total += float64(d) / 1000.0
-		}
+		be := b.ElapsedT - b.BlinkStartAt
+		total := b.Atlas.TimedRowTotalSec(0, blinkFrameMs)
 		if be >= total {
 			b.BlinkStartAt, b.BlinkNextAt = -1, b.ElapsedT+3.4+rand.Float64()*1.6
 			return 0, 0, false
 		}
-		return 0, pickTimedFrame(blinkFrameMs, be), false
+		return 0, b.Atlas.PickTimedCol(0, blinkFrameMs, be, false), false
 	}
 	return 0, 0, false
 }

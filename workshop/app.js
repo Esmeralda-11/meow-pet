@@ -1,8 +1,8 @@
-// MeowPet 2.0 猫咪工坊主程序：陈列馆分组管理、核心 3 批 + 5 项扩展动作（32 格）、多真照轻量单框、全自动统一大小与活体试播
+// MeowPet 2.0 猫咪工坊主程序：陈列馆分组管理、核心 3 批 + 5 项扩展动作（32 格）、11 套内置画风与勾选已有猫参考联动、多真照轻量单框、全自动统一大小与活体试播
 
 import {
   MAX_REF_PHOTOS, PHOTO_TAG_OPTIONS,
-  STYLE_PRESETS, BATCH_META, POSE_SLOTS, POSE_INDEX_BY_KEY,
+  STYLE_PRESETS, getStylePreset, BATCH_META, POSE_SLOTS, POSE_INDEX_BY_KEY,
   PREVIEW_MODES, AGENT_DEFAULTS, normalizeAgentItem,
   buildBatchPrompt, buildSingleCellPrompt, buildSinglePosePrompt, composeReferencePngDataUrl,
   h, toDataUrl, extractPoseUrl, loadImage, readFileAsDataURL, detectAlphaBounds,
@@ -23,7 +23,9 @@ let refPhotoSeq = 0;
 export const state = {
   packs: [], settings: {}, syncSeq: 0, menuEl: null,
   agentsLoaded: false, agentsLoading: false,
-  createMode: 'batches', editingCat: null, styleId: 'dahei', colorTouched: false,
+  createMode: 'batches', editingCat: null, styleId: 'cartoon', colorTouched: false,
+  styleRefCat: null, styleRefCatImgs: {},
+  styleDemoImgs: {},
   refPhotos: [], activeRefPhotoIndex: 0, refTagBarOpen: false,
   refPhotoUrl: '', refPhotoImg: null, demoThumbImg: null,
   activeBatch: 0, activeExtBatch: 3,
@@ -161,6 +163,7 @@ async function syncState() {
     $('btn-toggle-pet').classList.toggle('is-active', Boolean(s.petHidden));
 
     if (!state.menuEl) renderGallery();
+    reconcileStyleRefCatWithPacks();
     renderSettings();
   } catch {
     if (seq >= state.syncSeq) $('live-dot').classList.remove('is-online');
@@ -172,6 +175,11 @@ async function syncState() {
 function closeFloatingMenu() {
   if (state.menuEl) { state.menuEl.remove(); state.menuEl = null; }
   document.querySelectorAll('.cat-menu-btn.is-open').forEach((b) => b.classList.remove('is-open'));
+  const refBtn = $('btn-style-ref-cat');
+  if (refBtn) {
+    refBtn.classList.remove('is-open');
+    refBtn.setAttribute('aria-expanded', 'false');
+  }
 }
 
 function getVariantBadgeText(v) {
@@ -294,7 +302,7 @@ function renderGallery() {
   }
 }
 
-// ── 2. 制作猫咪工作台（核心 3 批 + 5 枚扩展动作胶囊 + 多真照轻量单框 + 全自动统一大小） ──
+// ── 2. 制作猫咪工作台（核心 3 批 + 5 枚扩展动作胶囊 + 多画风实时示范 + 多真照轻量单框 + 全自动统一大小） ──
 
 const getCellByKey = (key) => { const idx = POSE_INDEX_BY_KEY[key]; return idx !== undefined ? state.cells[idx] : null; };
 const getBatchSlots = (bIdx) => POSE_SLOTS.filter((s) => s.batch === bIdx);
@@ -303,7 +311,309 @@ const countCoreFilled = () => POSE_SLOTS.reduce((n, s) => n + (s.isCore && state
 const countExtFilled = () => POSE_SLOTS.reduce((n, s) => n + (!s.isCore && state.cells[s.index]?.img ? 1 : 0), 0);
 const countTotalFilled = () => state.cells.reduce((n, c) => n + (c.img ? 1 : 0), 0);
 const hasLockedCatRef = () => countCoreFilled() > 0 || countExtFilled() > 0;
+const hasStageUserCat = () => (state.createMode === 'single' ? Boolean(state.singleCat.img) : countTotalFilled() > 0);
 const computeFilledFramesSignature = () => POSE_SLOTS.map((s) => `${s.key}:${state.cells[s.index]?.dataUrl || ''}`).join('|');
+
+function styleRefCacheKey(refCat) {
+  if (!refCat) return '';
+  return `${refCat.packId || ''}/${refCat.variantId || ''}:${refCat.thumbUrl || refCat.assetUrl || ''}`;
+}
+
+export function listStyleRefCandidates() {
+  const ordered = [...state.packs].sort((a, b) => {
+    const aTpl = Boolean(a.isTemplate || a.id === 'dahei');
+    const bTpl = Boolean(b.isTemplate || b.id === 'dahei');
+    if (aTpl !== bTpl) return aTpl ? 1 : -1;
+    return (a.id || '').localeCompare(b.id || '');
+  });
+  const out = [];
+  for (const pack of ordered) {
+    for (const v of pack.variants || []) {
+      if (state.editingCat && state.editingCat.packId === pack.id && state.editingCat.variantId === v.id) continue;
+      const thumbUrl = v.thumbUrl || v.assetUrl || '';
+      if (!thumbUrl) continue;
+      out.push({
+        key: `${pack.id}/${v.id}`,
+        packId: pack.id,
+        variantId: v.id,
+        name: v.name || v.id || '猫咪',
+        thumbUrl,
+        assetUrl: v.assetUrl || '',
+        isTemplate: Boolean(pack.isTemplate || pack.id === 'dahei'),
+        cols: Number(v.cols || 1),
+        rows: Number(v.rows || 1),
+        frameWidth: Number(v.frameWidth || 0),
+        frameHeight: Number(v.frameHeight || 0),
+        hasSeparateThumb: Boolean(v.thumbUrl && v.thumbUrl !== v.assetUrl),
+      });
+    }
+  }
+  return out;
+}
+
+function reconcileStyleRefCatWithPacks() {
+  if (!state.styleRefCat) return;
+  const cands = listStyleRefCandidates();
+  const matched = cands.find((c) => c.key === state.styleRefCat.key);
+  if (!matched) {
+    state.styleRefCat = null;
+    renderStyleChips();
+    syncStylePreview();
+    syncAllPrompts(false);
+    return;
+  }
+  if (matched.name !== state.styleRefCat.name || matched.thumbUrl !== state.styleRefCat.thumbUrl) {
+    state.styleRefCat = matched;
+    syncStylePreview();
+  }
+}
+
+const styleRefLoadingMap = new Map();
+
+function cropFirstSheetCellIfNeeded(img, refCat) {
+  if (!img || !refCat || refCat.hasSeparateThumb || typeof document === 'undefined') return img;
+  const cols = Math.max(1, Number(refCat.cols || 1));
+  const rows = Math.max(1, Number(refCat.rows || 1));
+  const nw = img.naturalWidth || img.width || 0;
+  const nh = img.naturalHeight || img.height || 0;
+  if ((cols <= 1 && rows <= 1) || nw < cols * 48 || nh < rows * 48) return img;
+  try {
+    const cw = refCat.frameWidth > 0 ? Math.min(nw, refCat.frameWidth) : Math.floor(nw / cols);
+    const ch = refCat.frameHeight > 0 ? Math.min(nh, refCat.frameHeight) : Math.floor(nh / rows);
+    const cv = document.createElement('canvas');
+    cv.width = cw; cv.height = ch;
+    const ctx = cv.getContext('2d');
+    if (!ctx) return img;
+    ctx.drawImage(img, 0, 0, cw, ch, 0, 0, cw, ch);
+    return Object.assign(cv, { naturalWidth: cw, naturalHeight: ch, src: img.src });
+  } catch {
+    return img;
+  }
+}
+
+export async function ensureStyleRefCatLoaded(refCat = state.styleRefCat) {
+  if (!refCat) return null;
+  const cKey = styleRefCacheKey(refCat);
+  if (state.styleRefCatImgs[cKey]) {
+    if (state.styleRefCat && styleRefCacheKey(state.styleRefCat) === cKey) state.demoThumbImg = state.styleRefCatImgs[cKey];
+    return state.styleRefCatImgs[cKey];
+  }
+  if (styleRefLoadingMap.has(cKey)) return styleRefLoadingMap.get(cKey);
+  const task = (async () => {
+    const raw = await loadImage(refCat.thumbUrl || refCat.assetUrl, true).catch(() => null);
+    const img = cropFirstSheetCellIfNeeded(raw, refCat);
+    if (img) {
+      state.styleRefCatImgs[cKey] = img;
+      if (state.styleRefCat && styleRefCacheKey(state.styleRefCat) === cKey) state.demoThumbImg = img;
+    }
+    return img;
+  })();
+  styleRefLoadingMap.set(cKey, task);
+  try {
+    return await task;
+  } finally {
+    styleRefLoadingMap.delete(cKey);
+  }
+}
+
+export function setStyleRefCat(candidate = null) {
+  state.styleRefCat = candidate ? { ...candidate } : null;
+  renderStyleChips();
+  syncStylePreview();
+  syncAllPrompts(true);
+}
+
+function openStyleRefPopover(btnEl) {
+  const alreadyOpen = state.menuEl?.id === 'style-ref-popover';
+  closeFloatingMenu();
+  if (alreadyOpen || !btnEl) return;
+
+  btnEl.classList.add('is-open');
+  btnEl.setAttribute('aria-expanded', 'true');
+  const candidates = listStyleRefCandidates();
+  const pop = h('div', { id: 'style-ref-popover', className: 'style-ref-popover', role: 'listbox', 'aria-label': '勾选已有猫咪作为画风参考' });
+
+  if (candidates.length === 0) {
+    pop.appendChild(h('div', { className: 'style-ref-empty' }, '暂无可参考的已有猫咪'));
+  } else {
+    for (const c of candidates) {
+      const checked = Boolean(state.styleRefCat && state.styleRefCat.key === c.key);
+      pop.appendChild(h('button', {
+        type: 'button',
+        className: `style-ref-opt${checked ? ' is-checked' : ''}`,
+        role: 'option',
+        'aria-selected': String(checked),
+        'data-ref-cat-key': c.key,
+        onclick: (e) => {
+          e.stopPropagation();
+          closeFloatingMenu();
+          setStyleRefCat(checked ? null : c);
+        },
+      },
+        h('span', { className: 'style-ref-check', 'aria-hidden': 'true' }, checked ? '✓' : ''),
+        h('span', { className: 'style-ref-thumb' }, h('img', { src: c.thumbUrl, alt: '' })),
+        h('span', { className: 'style-ref-name' }, c.name),
+        c.isTemplate && h('span', { className: 'style-ref-kind' }, '内置')
+      ));
+    }
+  }
+
+  document.body.appendChild(pop);
+  state.menuEl = pop;
+  const r = btnEl.getBoundingClientRect();
+  const pw = pop.offsetWidth || 226;
+  const ph = Math.min(272, Math.max(48, candidates.length * 40 + 12));
+  pop.style.left = `${Math.min(window.innerWidth - pw - 12, Math.max(12, r.right - pw))}px`;
+  pop.style.top = `${r.bottom + ph + 12 <= window.innerHeight ? r.bottom + 6 : Math.max(12, r.top - ph - 6)}px`;
+}
+
+function getActiveStyleDemoImg(styleId = state.styleId) {
+  if (state.styleRefCat) {
+    return state.styleRefCatImgs[styleRefCacheKey(state.styleRefCat)] || null;
+  }
+  const preset = getStylePreset(styleId);
+  return state.styleDemoImgs[preset.id] || (preset.id === 'custom' ? state.styleDemoImgs.cartoon : null) || null;
+}
+
+const styleDemoLoadingMap = new Map();
+
+export async function ensureStyleDemoLoaded(styleId = state.styleId) {
+  const preset = getStylePreset(styleId);
+  const key = preset.id;
+  if (state.styleDemoImgs[key]) {
+    if (key === getStylePreset(state.styleId).id) state.demoThumbImg = state.styleDemoImgs[key];
+    return state.styleDemoImgs[key];
+  }
+  if (styleDemoLoadingMap.has(key)) return styleDemoLoadingMap.get(key);
+
+  const task = (async () => {
+    let img = await loadImage(preset.demoUrl, true).catch(() => null);
+    if (!img) {
+      img = await loadImage('/templates/dahei/thumbs/dahei.png', true).catch(() => null);
+    }
+    if (img) {
+      state.styleDemoImgs[key] = img;
+      if (key === getStylePreset(state.styleId).id) state.demoThumbImg = img;
+    }
+    return img;
+  })();
+
+  styleDemoLoadingMap.set(key, task);
+  try {
+    return await task;
+  } finally {
+    styleDemoLoadingMap.delete(key);
+  }
+}
+
+export const ensureDemoThumbLoaded = (styleId = state.styleId) => (
+  state.styleRefCat ? ensureStyleRefCatLoaded(state.styleRefCat) : ensureStyleDemoLoaded(styleId)
+);
+
+function syncStageChrome() {
+  const hasUserCat = hasStageUserCat();
+  const refCat = state.styleRefCat;
+  const preset = getStylePreset(state.styleId);
+  const demoImg = getActiveStyleDemoImg(preset.id);
+
+  const emptyEl = $('stage-empty-hint');
+  if (emptyEl) {
+    const hideEmpty = hasUserCat || Boolean(demoImg);
+    if (emptyEl.hidden !== hideEmpty) emptyEl.hidden = hideEmpty;
+  }
+
+  const motionBar = $('stage-motion-bar');
+  if (motionBar) {
+    const hideMotion = !hasUserCat;
+    if (motionBar.hidden !== hideMotion) motionBar.hidden = hideMotion;
+  }
+
+  const noteEl = $('stage-hint-note');
+  if (noteEl) {
+    const styleLabel = refCat ? `沿用：${refCat.name}` : preset.label;
+    const nextNote = !hasUserCat
+      ? `画风示范（${styleLabel}）· 贴入成图后切换为你的猫`
+      : ((state.previewMode === 'gaze' && state.createMode === 'batches')
+        ? '在舞台移动鼠标实时驱动猫咪转头'
+        : '点猫咪可互动回弹');
+    if (noteEl.textContent !== nextNote) noteEl.textContent = nextNote;
+  }
+}
+
+function redrawStageImmediate() {
+  const cv = $('live-cat-canvas');
+  if (!cv || $('panel-create')?.hidden) return;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  const dpr = Math.min(3, Math.max(1, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
+  const [W, H] = [260, 176];
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    [cv.width, cv.height] = [Math.round(W * dpr), Math.round(H * dpr)];
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  const darkMq = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-color-scheme: dark)') : null;
+  renderStageFrame(ctx, W, H, performance.now(), darkMq);
+}
+
+export function syncStylePreview() {
+  const refCat = state.styleRefCat;
+  const preset = getStylePreset(state.styleId);
+  state.styleId = preset.id;
+  const demoImgEl = $('img-style-demo');
+  const refBtn = $('btn-style-ref-cat');
+  const refLbl = $('lbl-style-ref-cat');
+  const refClear = $('btn-clear-style-ref');
+
+  if (refCat) {
+    if (demoImgEl) {
+      demoImgEl.src = refCat.thumbUrl;
+      demoImgEl.alt = `沿用「${refCat.name}」画风参考`;
+      demoImgEl.classList.remove('is-pixel');
+    }
+    if ($('style-demo-name')) $('style-demo-name').textContent = `沿用「${refCat.name}」`;
+    if ($('style-demo-tag')) $('style-demo-tag').textContent = '已有猫参考';
+    if ($('style-demo-desc')) $('style-demo-desc').textContent = '学习该猫的画风、线条与比例，毛色花纹按新猫照或特征画';
+    if ($('custom-style-wrap')) $('custom-style-wrap').hidden = true;
+    if (refBtn) refBtn.classList.add('is-active');
+    if (refLbl) refLbl.textContent = refCat.name;
+    if (refClear) refClear.hidden = false;
+
+    syncStageChrome();
+    redrawStageImmediate();
+    const expectedKey = styleRefCacheKey(refCat);
+    ensureStyleRefCatLoaded(refCat).then(() => {
+      if (state.styleRefCat && styleRefCacheKey(state.styleRefCat) === expectedKey) {
+        syncStageChrome();
+        redrawStageImmediate();
+      }
+    });
+    return;
+  }
+
+  if (demoImgEl) {
+    demoImgEl.src = preset.demoUrl;
+    demoImgEl.alt = `${preset.label}画风示范`;
+    demoImgEl.classList.toggle('is-pixel', preset.id === 'pixel');
+  }
+  if ($('style-demo-name')) $('style-demo-name').textContent = preset.label;
+  if ($('style-demo-tag')) $('style-demo-tag').textContent = preset.tag || '';
+  if ($('style-demo-desc')) $('style-demo-desc').textContent = preset.desc || '';
+  if ($('custom-style-wrap')) $('custom-style-wrap').hidden = preset.id !== 'custom';
+  if (refBtn) refBtn.classList.remove('is-active');
+  if (refLbl) refLbl.textContent = '沿用已有猫';
+  if (refClear) refClear.hidden = true;
+
+  syncStageChrome();
+  redrawStageImmediate();
+  ensureStyleDemoLoaded(preset.id).then(() => {
+    if (!state.styleRefCat && getStylePreset(state.styleId).id === preset.id) {
+      syncStageChrome();
+      redrawStageImmediate();
+    }
+  });
+}
 
 function syncLegacyRefPhotoState() {
   const first = state.refPhotos[0] || null;
@@ -502,8 +812,6 @@ export async function handleRefPhotoFiles(rawFiles) {
   syncAllPrompts(true);
 }
 
-const handleRefPhotoFile = (file) => handleRefPhotoFiles(file ? [file] : []);
-
 function extractKeyedPoseMap(res = {}) {
   const map = {};
   if (res.frames && typeof res.frames === 'object' && !Array.isArray(res.frames)) {
@@ -564,6 +872,11 @@ function setActiveBatch(bIdx, { focusFirstCell = false } = {}) {
 async function openCatInRefiner(pack, variant) {
   switchTab('create'); setCreateMode('batches');
   state.editingCat = { packId: pack.id, packName: pack.name || '我的猫咪', variantId: variant.id, name: variant.name || '猫咪', isTemplate: Boolean(pack.isTemplate) };
+  if (state.styleRefCat && state.styleRefCat.packId === pack.id && state.styleRefCat.variantId === variant.id) {
+    state.styleRefCat = null;
+    renderStyleChips();
+    syncStylePreview();
+  }
   $('inp-cat-name').value = variant.name || '';
   if (variant.color && /^#[0-9a-fA-F]{6}$/.test(variant.color)) { $('inp-cat-color').value = variant.color; state.colorTouched = true; }
   $('editing-banner').hidden = false; $('editing-label').textContent = `正在编辑：${variant.name}`;
@@ -590,18 +903,21 @@ async function openCatInRefiner(pack, variant) {
 
 function resetStudioToNewCat() {
   state.editingCat = null; $('editing-banner').hidden = true;
+  state.styleRefCat = null;
   $('inp-cat-name').value = ''; $('inp-cat-traits').value = ''; $('inp-cat-color').value = '#5A6B5C';
   state.colorTouched = false;
   state.refPhotos = []; state.activeRefPhotoIndex = 0; state.refTagBarOpen = false;
   renderRefPhotoSlot();
   state.cells = Array.from({ length: POSE_SLOTS.length }, makeEmptyCell);
+  state.singleCat = makeEmptyCell();
   state.lastNormalizedSig = '';
   setNormStatusNote('');
   state.selectedCell = -1; state.activeBatch = 0; state.activeExtBatch = 3;
   state.batchPromptEdited = Array(BATCH_META.length).fill(false);
   state.singlePromptEdited = false;
   $('cell-refiner').hidden = true; $('batch-status-msg').hidden = true; $('batch-messy-card').hidden = true;
-  buildCorePoseGridDom(); buildExtPoseGridDom(); syncAllPrompts(true); renderStudioState();
+  $('single-status-msg').hidden = true; $('single-messy-card').hidden = true;
+  buildCorePoseGridDom(); buildExtPoseGridDom(); renderStyleChips(); syncStylePreview(); syncAllPrompts(true); renderStudioState();
 }
 
 function setCreateMode(mode) {
@@ -611,28 +927,45 @@ function setCreateMode(mode) {
   $('btn-mode-single').classList.toggle('is-active', !isBatch); $('btn-mode-single').setAttribute('aria-selected', String(!isBatch));
   $('pane-batches-left').hidden = !isBatch; $('pane-single-left').hidden = isBatch; $('poses-panel').hidden = !isBatch;
   renderStudioState();
+  redrawStageImmediate();
 }
 
 function renderStyleChips() {
   const wrap = $('style-chips');
+  if (!wrap) return;
   wrap.innerHTML = '';
+  const activeId = getStylePreset(state.styleId).id;
+  state.styleId = activeId;
   for (const preset of STYLE_PRESETS) {
-    const active = preset.id === state.styleId;
-    wrap.appendChild(h('button', { type: 'button', className: `style-chip${active ? ' is-active' : ''}`, role: 'radio', 'aria-checked': String(active), onclick: () => {
-      state.styleId = preset.id; $('custom-style-wrap').hidden = preset.id !== 'custom';
-      renderStyleChips(); syncAllPrompts(true);
-      if (preset.id === 'custom') $('inp-custom-style').focus();
-    } }, preset.label));
+    const active = !state.styleRefCat && preset.id === activeId;
+    wrap.appendChild(h('button', {
+      type: 'button',
+      'data-style-id': preset.id,
+      className: `style-chip${active ? ' is-active' : ''}`,
+      role: 'radio',
+      'aria-checked': String(active),
+      title: `${preset.label} · ${preset.tag}`,
+      onclick: () => {
+        closeFloatingMenu();
+        state.styleRefCat = null;
+        state.styleId = preset.id;
+        renderStyleChips();
+        syncStylePreview();
+        syncAllPrompts(true);
+        if (preset.id === 'custom') $('inp-custom-style')?.focus();
+      },
+    }, preset.label));
   }
 }
 
 function syncAllPrompts(force = false) {
-  const [catName, traits, customStyle, hasPhoto, locked] = [
+  const [catName, traits, customStyle, hasPhoto, locked, isEditingLocked] = [
     $('inp-cat-name').value,
     $('inp-cat-traits').value,
     $('inp-custom-style').value,
     state.refPhotos.length > 0 || Boolean(state.refPhotoUrl),
     hasLockedCatRef(),
+    Boolean(state.editingCat),
   ];
   for (let b = 0; b < BATCH_META.length; b++) {
     if (force || !state.batchPromptEdited[b]) {
@@ -641,9 +974,11 @@ function syncAllPrompts(force = false) {
         catName,
         styleId: state.styleId,
         customStyle,
+        styleRefCat: state.styleRefCat,
         traits,
         hasPhoto,
         hasLockedRef: locked,
+        isEditingLocked,
         refPhotos: state.refPhotos,
       });
       if (force) state.batchPromptEdited[b] = false;
@@ -658,6 +993,7 @@ function syncAllPrompts(force = false) {
       catName,
       styleId: state.styleId,
       customStyle,
+      styleRefCat: state.styleRefCat,
       traits,
       hasPhoto,
       refPhotos: state.refPhotos,
@@ -710,15 +1046,16 @@ function renderBatchTabsAndRelay() {
     ));
   }
 
-  const [curMeta, locked] = [BATCH_META[state.activeBatch], hasLockedCatRef()];
+  const [curMeta, locked, isEditingLocked] = [BATCH_META[state.activeBatch], hasLockedCatRef(), Boolean(state.editingCat)];
+  const batchLocked = locked && (state.activeBatch > 0 || isEditingLocked);
   $('batch-guide-text').textContent = state.activeBatch === 0
-    ? (locked && state.editingCat ? curMeta.guideLocked : curMeta.guideNew)
-    : (locked ? curMeta.guideLocked : curMeta.guideUnlocked);
+    ? (batchLocked ? curMeta.guideLocked : curMeta.guideNew)
+    : (batchLocked ? curMeta.guideLocked : curMeta.guideUnlocked);
   const subEl = $('batch-subnote');
   subEl.textContent = curMeta.subnote || '';
   subEl.hidden = !curMeta.subnote;
 
-  $('lbl-download-ref').textContent = (state.activeBatch > 0 && locked) ? '下载角色锁定图' : '下载本批参考图';
+  $('lbl-download-ref').textContent = batchLocked ? '下载角色锁定图' : '下载本批参考图';
   $('lbl-batch-drop-main').textContent = `把「${curMeta.shortTitle} · ${curMeta.subtitle}」画好的 2×2 四格图拖到这里，或按 ${KBD_PASTE} 粘贴`;
 
   const tagsWrap = $('batch-pose-tags');
@@ -738,10 +1075,7 @@ function renderBatchTabsAndRelay() {
 }
 
 function syncStageHeaderNote() {
-  const noteEl = $('stage-hint-note');
-  noteEl.textContent = (state.previewMode === 'gaze' && state.createMode === 'batches')
-    ? '在舞台移动鼠标实时驱动猫咪转头'
-    : '点猫咪可互动回弹';
+  syncStageChrome();
 }
 
 function renderMotionPills() {
@@ -844,14 +1178,15 @@ function updateCommitBarAndStageHint() {
   const btn = $('btn-commit-main');
   if (state.createMode === 'single') {
     const ready = Boolean(state.singleCat.img);
-    $('stage-empty-hint').hidden = ready; btn.disabled = !ready;
+    btn.disabled = !ready;
     btn.textContent = ready ? '送上桌面陪伴我' : '贴入 1 张猫咪全身图即可送上桌面';
+    syncStageChrome();
     return;
   }
   const [coreN, extN, totalN] = [countCoreFilled(), countExtFilled(), countTotalFilled()];
   $('poses-count-label').textContent = extN > 0 ? `核心 ${coreN}/12 · 扩展 +${extN}` : `核心 ${coreN}/12 · 点任意格替换`;
   if (totalN < 1 && !state.normalizingPoses) setNormStatusNote('');
-  $('stage-empty-hint').hidden = totalN > 0; btn.disabled = totalN < 1;
+  btn.disabled = totalN < 1;
   if (totalN < 1) {
     btn.textContent = '贴入至少 1 批动作图即可送上桌面';
   } else {
@@ -860,14 +1195,10 @@ function updateCommitBarAndStageHint() {
       : `核心 ${coreN}/12${extN > 0 ? ` + 扩展 ${extN} 格` : ''}`;
     btn.textContent = state.editingCat ? `保存修改并更新桌面（${detail}）` : `送上桌面（${detail}）`;
   }
+  syncStageChrome();
 }
 
 const renderStudioState = () => { renderBatchTabsAndRelay(); renderMotionPills(); syncRefinerToolButtons(); updateCommitBarAndStageHint(); };
-
-async function ensureDemoThumbLoaded() {
-  if (!state.demoThumbImg) state.demoThumbImg = await loadImage('/templates/dahei/thumbs/dahei.png', true).catch(() => null);
-  return state.demoThumbImg;
-}
 
 function pickLockedReferenceFrames() {
   const candidates = [
@@ -889,20 +1220,28 @@ function pickLockedReferenceFrames() {
   return out;
 }
 
-export const buildCurrentReferenceDataUrl = async (forBatchIndex = state.activeBatch) => composeReferencePngDataUrl({
-  batchIndex: forBatchIndex,
-  catName: $('inp-cat-name').value,
-  demoImg: await ensureDemoThumbLoaded(),
-  userPhotos: state.refPhotos,
-  userPhotoImg: state.refPhotos[0]?.img || state.refPhotoImg,
-  lockedFrames: pickLockedReferenceFrames(),
-});
+export const buildCurrentReferenceDataUrl = async (forBatchIndex = state.activeBatch, { singleMode = false } = {}) => {
+  const isSingle = Boolean(singleMode || state.createMode === 'single');
+  return composeReferencePngDataUrl({
+    batchIndex: isSingle ? 0 : forBatchIndex,
+    catName: $('inp-cat-name').value,
+    demoImg: await ensureDemoThumbLoaded(state.styleId),
+    userPhotos: state.refPhotos,
+    userPhotoImg: state.refPhotos[0]?.img || state.refPhotoImg,
+    lockedFrames: isSingle ? [] : pickLockedReferenceFrames(),
+    isEditingLocked: isSingle ? false : Boolean(state.editingCat),
+  });
+};
 
-async function downloadBatchReferencePng(forBatchIndex = state.activeBatch) {
-  const meta = BATCH_META[forBatchIndex] || BATCH_META[0];
-  const dataUrl = await buildCurrentReferenceDataUrl(forBatchIndex);
+async function downloadBatchReferencePng(forBatchIndex = state.activeBatch, { singleMode = false } = {}) {
+  const isSingle = Boolean(singleMode || state.createMode === 'single');
+  const effBatch = isSingle ? 0 : forBatchIndex;
+  const meta = BATCH_META[effBatch] || BATCH_META[0];
+  const dataUrl = await buildCurrentReferenceDataUrl(effBatch, { singleMode: isSingle });
   const name = ($('inp-cat-name').value.trim() || '猫咪').replace(/[\\/:*?"<>|]/g, '');
-  const suffix = (forBatchIndex > 0 && hasLockedCatRef()) ? `角色锁定图-${meta.shortTitle}` : `${meta.shortTitle}参考图`;
+  const isEditingLocked = isSingle ? false : Boolean(state.editingCat);
+  const isLocked = !isSingle && (effBatch > 0 || isEditingLocked) && hasLockedCatRef();
+  const suffix = isLocked ? `角色锁定图-${meta.shortTitle}` : `${meta.shortTitle}参考图`;
   const a = h('a', { href: dataUrl, download: `${name}-${suffix}.png` });
   document.body.appendChild(a); a.click(); a.remove();
   showToast('参考图已开始下载，发给生图工具时请一并附上');
@@ -1099,9 +1438,24 @@ async function commitMainAction() {
   } finally { btn.disabled = false; updateCommitBarAndStageHint(); }
 }
 
-// ── 右栏：活体动态试播舞台（去尾爪底基线探测 + 柔化径向渐变接触阴影压合 + 10 模式） ──
+// ── 右栏：活体动态试播舞台（空态多画风大黑示范 + 去尾爪底基线探测 + 柔化径向渐变接触阴影压合 + 10 模式） ──
 
 const footContactCache = new WeakMap();
+const demoBoundsCache = new WeakMap();
+
+function getCachedDemoBounds(img) {
+  if (!img || (typeof img !== 'object' && typeof img !== 'function')) return null;
+  if (demoBoundsCache.has(img)) return demoBoundsCache.get(img);
+  let bounds = null;
+  try {
+    const b = detectAlphaBounds(img);
+    if (b && !b.empty) bounds = b;
+  } catch {
+    bounds = null;
+  }
+  demoBoundsCache.set(img, bounds);
+  return bounds;
+}
 
 export function probeFootContact(img, sx = 0, sy = 0, sw = 0, sh = 0, isStdCell = false) {
   const nw = img?.naturalWidth || img?.width || 1;
@@ -1374,8 +1728,16 @@ export function pickStageSprite(now, t, W = 260) {
         rem -= YARN_STAGE_DURATIONS[i];
       }
       if (hasAnyYarn) {
-        const avail = yarnFrames[phaseIdx] || yarnFrames.find(Boolean) || base;
-        const usedKey = yarnFrames[phaseIdx] ? yarnKeys[phaseIdx] : (yarnKeys.find((k) => Boolean(hasK(k))) || baseKey);
+        let pickIdx = phaseIdx;
+        if (!yarnFrames[pickIdx]) {
+          pickIdx = -1;
+          for (let j = phaseIdx - 1; j >= 0; j--) {
+            if (yarnFrames[j]) { pickIdx = j; break; }
+          }
+          if (pickIdx < 0) pickIdx = yarnFrames.findIndex(Boolean);
+        }
+        const avail = (pickIdx >= 0 && yarnFrames[pickIdx]) || base;
+        const usedKey = (pickIdx >= 0 && yarnFrames[pickIdx]) ? yarnKeys[pickIdx] : baseKey;
         return { img: avail.img, bounds: avail.bounds, key: usedKey, flip: false, isFallbackSingle: false, hasRealYarn: true, yarnPhase: phaseIdx };
       }
       const { cell: fb, key: fbKey } = phaseIdx % 2 === 0 ? pickK('wave', 'read') : pickK('read', 'tilt');
@@ -1389,7 +1751,6 @@ export function pickStageSprite(now, t, W = 260) {
       return { ...pickGazeSprite(base, Math.atan2(dy, dx)), gazeTarget: { x: tx, y: ty } };
     }
     case 'wave': {
-      // 平滑 4 段：端坐起手 (idle_open) → 轻抬停留微呼吸 (wave) → 笑眼轻眨 (idle_blink) → 柔和落回端坐 (idle_open)
       const cyc = ((t % 2.4) + 2.4) % 2.4;
       let chosen = base, chosenKey = baseKey, waveStage = 'start';
       if (cyc < 0.42) {
@@ -1412,7 +1773,6 @@ export function pickStageSprite(now, t, W = 260) {
       return { img: chosen.img, bounds: chosen.bounds, key: chosenKey, flip: false, isFallbackSingle: !hasK('wave'), waveStage };
     }
     case 'jump': {
-      // 连续对称演示闭环（4.4s）：小跳轻蹦 → 向右大跳 4 段（蓄力→高弧飞跃→落地缓冲）→ 小跳轻蹦 → 向左镜像大跳 4 段
       const totalCyc = 4.4;
       const cyc = ((t % totalCyc) + totalCyc) % totalCyc;
       const crouchC = hasK('jump_crouch');
@@ -1434,7 +1794,6 @@ export function pickStageSprite(now, t, W = 260) {
           if (crouchC) { chosen = crouchC; chosenKey = 'jump_crouch'; }
         } else if (u < 0.70) {
           jumpStage = 'hop';
-          // 仅有核心 12 格时小跳绝不切大飞扑图 jump，保持端坐原帧轻蹦；有 jump_hop 时展示 jump_hop
           if (hopC) { chosen = hopC; chosenKey = 'jump_hop'; }
         } else if (u < 0.88) {
           jumpStage = 'land';
@@ -1571,11 +1930,47 @@ export function drawStageCat(ctx, box, img, { cx, groundY, liftY = 0, scaleX = 1
 
 export function renderStageFrame(ctx, W, H, now, darkMq = null) {
   ctx.clearRect(0, 0, W, H);
+  syncStageChrome();
   if (now >= state.blinkNextAt) { state.blinkUntil = now + 170; state.blinkNextAt = now + 2900 + Math.random() * 1700; }
   const t = now / 1000, sp = pickStageSprite(now, t, W);
-  if (!sp) return false;
   const rootTheme = document.documentElement.dataset.theme;
   const isDark = rootTheme === 'dark' || (!rootTheme && Boolean(darkMq?.matches));
+
+  if (!sp) {
+    const preset = getStylePreset(state.styleId);
+    const demoImg = getActiveStyleDemoImg(preset.id);
+    if (!demoImg) return false;
+    const cx = W / 2;
+    const groundY = 156;
+    const br = Math.sin(t * 2.1);
+    let scaleY = 1 + br * 0.016;
+    let scaleX = 1 - br * 0.010;
+    let liftY = 0;
+    const dt = (now - state.bounceAt) / 1000;
+    if (state.bounceAt > 0 && dt >= 0 && dt < 0.75) {
+      const env = Math.exp(-6.2 * dt), wv = Math.sin(dt * 21);
+      scaleY += wv * env * 0.12;
+      scaleX -= wv * env * 0.09;
+      liftY += Math.max(0, Math.sin(dt * 11)) * env * 10;
+    }
+    const box = computeSpriteBox(demoImg, getCachedDemoBounds(demoImg));
+    drawContactShadow(ctx, box, { cx, groundY, liftY, scaleX, flip: false, isDark });
+    const prevSmooth = ctx.imageSmoothingEnabled;
+    if (!state.styleRefCat && preset.id === 'pixel') ctx.imageSmoothingEnabled = false;
+    try {
+      drawStageCat(ctx, box, demoImg, { cx, groundY, liftY, scaleX, scaleY, tilt: 0, flip: false, isHold: false });
+    } finally {
+      ctx.imageSmoothingEnabled = prevSmooth;
+    }
+    state.hearts = state.hearts.filter((p) => now - p.born < 850);
+    for (const p of state.hearts) {
+      const age = (now - p.born) / 850;
+      ctx.globalAlpha = 1 - age; ctx.fillStyle = isDark ? '#DF8B7C' : '#C46858'; ctx.font = '13px -apple-system, sans-serif';
+      ctx.fillText('♥', p.x, p.y - age * 22); ctx.globalAlpha = 1;
+    }
+    return true;
+  }
+
   let [cx, groundY, liftY, scaleX, scaleY, tilt] = [W / 2, 156, 0, 1, 1, 0];
   const mode = state.previewMode;
   if (mode === 'walk' || mode === 'run') {
@@ -1617,7 +2012,6 @@ export function renderStageFrame(ctx, W, H, now, darkMq = null) {
   } else if (mode === 'hold') {
     liftY = 22; tilt = Math.sin(t * 3.1) * 0.13; scaleY = 1.03; scaleX = 0.97;
   } else if (mode === 'wave') {
-    // 零纸片摇摆旋转（tilt 恒为 0），仅极轻柔和呼吸起伏
     const br = Math.sin((t / 2.4) * Math.PI * 2);
     scaleY = 1 + br * 0.013;
     scaleX = 1 - br * 0.008;
@@ -1628,7 +2022,6 @@ export function renderStageFrame(ctx, W, H, now, darkMq = null) {
   } else if (mode === 'sleep') {
     const br = Math.sin(t * 1.6); scaleX = (sp.isFallbackSingle ? 1.05 : 1) + br * 0.022; scaleY = (sp.isFallbackSingle ? 0.92 : 1) - br * 0.02;
   } else if (mode === 'yarn') {
-    // 后半身原地锁定，绝不生硬跳变或整身晃动，仅配合均匀 4 帧闭环节奏做极轻柔呼吸
     const br = Math.sin((t / YARN_TOTAL_DUR) * Math.PI * 2);
     scaleY = 1 + br * 0.01;
     scaleX = 1 - br * 0.007;
@@ -1648,10 +2041,7 @@ export function renderStageFrame(ctx, W, H, now, darkMq = null) {
   }
 
   const box = computeSpriteBox(sp.img, sp.bounds);
-
-  // 严格在 ctx.drawImage 之前绘制柔化径向渐变接触阴影，中心上收至 groundY - 4.5，实现“主体压住阴影”
   drawContactShadow(ctx, box, { cx, groundY, liftY, scaleX, flip: sp.flip, isDark });
-
   drawStageCat(ctx, box, sp.img, { cx, groundY, liftY, scaleX, scaleY, tilt, flip: sp.flip, isHold: mode === 'hold' });
 
   if (mode === 'yarn' && !sp.hasRealYarn) {
@@ -1866,8 +2256,8 @@ export function initWorkshop() {
   $('lbl-single-drop-main').textContent = `把画好的 1 张全身立绘拖到这里，或直接按 ${KBD_PASTE} 粘贴`;
   $('lbl-click-lock').textContent = IS_WIN ? '鼠标穿透锁定（Alt+Shift+W）' : '鼠标穿透锁定（⌥⇧W）';
 
-  renderRefPhotoSlot(); renderStyleChips(); buildCorePoseGridDom(); buildExtPoseGridDom(); syncAllPrompts(true); renderStudioState();
-  startLiveStageLoop(); ensureDemoThumbLoaded();
+  renderRefPhotoSlot(); renderStyleChips(); syncStylePreview(); buildCorePoseGridDom(); buildExtPoseGridDom(); syncAllPrompts(true); renderStudioState();
+  startLiveStageLoop();
 
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
   $('btn-toggle-pet').onclick = () => patchSettings({ petHidden: !state.settings.petHidden });
@@ -1879,10 +2269,12 @@ export function initWorkshop() {
 
   ['inp-cat-name', 'inp-cat-traits', 'inp-custom-style'].forEach((id) => { $(id).oninput = () => syncAllPrompts(false); });
   $('inp-cat-color').oninput = () => { state.colorTouched = true; };
+  if ($('btn-style-ref-cat')) $('btn-style-ref-cat').onclick = (e) => { e.stopPropagation(); openStyleRefPopover($('btn-style-ref-cat')); };
+  if ($('btn-clear-style-ref')) $('btn-clear-style-ref').onclick = (e) => { e.stopPropagation(); closeFloatingMenu(); setStyleRefCat(null); };
 
   bindRefPhotoSlot();
-  $('btn-download-ref').onclick = () => downloadBatchReferencePng(state.activeBatch);
-  $('btn-single-dl-ref').onclick = () => downloadBatchReferencePng(0);
+  $('btn-download-ref').onclick = () => downloadBatchReferencePng(state.activeBatch, { singleMode: false });
+  $('btn-single-dl-ref').onclick = () => downloadBatchReferencePng(0, { singleMode: true });
   bindDropzone($('batch-dropzone'), $('inp-batch-image'), handleBatchFile);
   bindDropzone($('single-dropzone'), $('inp-single-image'), handleSingleFile);
 
@@ -1935,11 +2327,18 @@ export function initWorkshop() {
   };
   $('btn-cell-copy-prompt').onclick = async () => {
     if (state.selectedCell < 0) return;
+    const slotBatch = POSE_SLOTS[state.selectedCell]?.batch ?? 0;
+    const isEditingLocked = Boolean(state.editingCat);
     const ok = await copyTextSafe(buildSingleCellPrompt({
       cellIndex: state.selectedCell,
+      catName: $('inp-cat-name').value,
       styleId: state.styleId,
       customStyle: $('inp-custom-style').value,
+      styleRefCat: state.styleRefCat,
       traits: $('inp-cat-traits').value,
+      hasPhoto: state.refPhotos.length > 0 || Boolean(state.refPhotoUrl),
+      hasLockedRef: hasLockedCatRef() && (slotBatch > 0 || isEditingLocked),
+      isEditingLocked,
       refPhotos: state.refPhotos,
     }));
     if (ok) flashButtonLabel($('btn-cell-copy-prompt'), '已复制 ✓', '复制本格单画指令');
@@ -1950,6 +2349,7 @@ export function initWorkshop() {
       await setCellDataUrl(state.selectedCell, '');
       if (countTotalFilled() < 1) { state.lastNormalizedSig = ''; setNormStatusNote(''); }
       renderStudioState();
+      redrawStageImmediate();
       setStatus('refiner-status', '已清空当前动作格');
     }
   };

@@ -3311,3 +3311,148 @@ func TestStage2UnifiedCanonicalIdleSizeAcrossAllWorkshopPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestSparseLegacySpriteSheetSkipsBlankFramesAndFallsBack(t *testing.T) {
+	const cols, rows = 8, 11
+	sheet := image.NewNRGBA(image.Rect(0, 0, cols*StandardCellW, rows*StandardCellH))
+	fillCell := func(r, c int, col color.NRGBA) {
+		x0, y0 := c*StandardCellW, r*StandardCellH
+		for y := y0 + 60; y < y0+196; y++ {
+			for x := x0 + 50; x < x0+142; x++ {
+				sheet.SetNRGBA(x, y, col)
+			}
+		}
+	}
+
+	// 复现现网老猫包稀疏排布：Row 3 仅 0..3，Row 7 仅 0..5，Row 5 中间留洞（缺 col 2），Row 10 全空
+	for c := 0; c <= 5; c++ {
+		fillCell(0, c, color.NRGBA{40, 80, 120, 255})
+		fillCell(6, c, color.NRGBA{90, 90, 130, 255})
+		fillCell(7, c, color.NRGBA{180, 130, 60, 255})
+		fillCell(8, c, color.NRGBA{60, 130, 110, 255})
+	}
+	for c := 0; c < cols; c++ {
+		fillCell(1, c, color.NRGBA{70, 140, 70, 255})
+		fillCell(2, c, color.NRGBA{70, 120, 90, 255})
+	}
+	for c := 0; c <= 3; c++ {
+		fillCell(3, c, color.NRGBA{210, 90, 90, 255})
+		fillCell(9, c, color.NRGBA{120, 110, 150, 255})
+	}
+	for c := 0; c <= 4; c++ {
+		fillCell(4, c, color.NRGBA{140, 100, 80, 255})
+	}
+	for _, c := range []int{0, 1, 3} {
+		fillCell(5, c, color.NRGBA{170, 140, 80, 255})
+	}
+
+	rawPNG, err := encodePNGBytes(sheet)
+	if err != nil {
+		t.Fatalf("encode sparse sheet failed: %v", err)
+	}
+	atlas := NewSpriteAtlas(PetVariant{
+		ID: "legacy-sparse", Layout: "codex-v2-8x11",
+		FrameWidth: StandardCellW, FrameHeight: StandardCellH,
+		Cols: cols, Rows: rows, WalkFrames: 8, YarnFrames: 4, GazeDirs: 16,
+	}, rawPNG)
+
+	// 1) ResolveNonEmptyCell：中间空洞回退同行前一非空帧；末尾空白回退同行末非空帧；整行全空回退 (0,0)
+	if r, c := atlas.ResolveNonEmptyCell(5, 2); r != 5 || c != 1 {
+		t.Fatalf("expected middle blank (5,2) to fall back to prev non-empty (5,1), got (%d,%d)", r, c)
+	}
+	if r, c := atlas.ResolveNonEmptyCell(3, 6); r != 3 || c != 3 {
+		t.Fatalf("expected trailing blank (3,6) to fall back to (3,3), got (%d,%d)", r, c)
+	}
+	if r, c := atlas.ResolveNonEmptyCell(10, 4); r != 0 || c != 0 {
+		t.Fatalf("expected empty row (10,4) to fall back to (0,0), got (%d,%d)", r, c)
+	}
+	if sf := atlas.ScaledFrame(3, 7, false, 96, 104, 0); sf == nil || countOpaquePixels(sf) < 100 {
+		t.Fatalf("expected ScaledFrame on blank cell (3,7) to render fallback non-empty pixels")
+	}
+
+	// 2) GesturePawWave 在仅 4 帧的 Row 3 上自动缩短时长并仅遍历 0..3，不出现透明闪烁
+	actor := NewCatActor("legacy-actor", atlas, 0, 0, 1440, 900, 1.0, 640, false)
+	actor.TriggerGesture(GesturePawWave)
+	wantWaveSec := float64(pawWaveFrameMs[0]+pawWaveFrameMs[1]+pawWaveFrameMs[2]+pawWaveFrameMs[3]) / 1000.0
+	if math.Abs(actor.GestureDuration-wantWaveSec) > 1e-6 {
+		t.Fatalf("expected sparse Row 3 GesturePawWave duration %.3fs, got %.3fs", wantWaveSec, actor.GestureDuration)
+	}
+	seenWave := map[int]bool{}
+	for step := 0; step < 80; step++ {
+		now := 10.0 + float64(step)*0.015
+		pose := actor.CurrentPoseMode(now, "daily", true)
+		if !atlas.IsCellNonEmpty(pose.Row, pose.Col) || pose.Frame == nil || countOpaquePixels(pose.Frame) < 100 {
+			t.Fatalf("GesturePawWave step %d rendered blank cell (%d,%d)", step, pose.Row, pose.Col)
+		}
+		if actor.Gesture == GesturePawWave {
+			if pose.Row != 3 || pose.Col > 3 {
+				t.Fatalf("sparse Row 3 emitted invalid cell (%d,%d)", pose.Row, pose.Col)
+			}
+			seenWave[pose.Col] = true
+		}
+		actor.Step(0.015, now, "off", "daily")
+	}
+	for c := 0; c <= 3; c++ {
+		if !seenWave[c] {
+			t.Fatalf("expected sparse Row 3 to visit col %d, seen=%v", c, seenWave)
+		}
+	}
+
+	// 3) 扫过庆祝、摸头、玩毛线（6 帧）、晕眩/歪头（中间缺 col 2）、打盹、工作态与全空 Row 10 视线，严禁任何空白帧
+	checkSweep := func(name string, setup func(), steps int, dt float64) {
+		t.Helper()
+		setup()
+		for i := 0; i < steps; i++ {
+			now := 30.0 + float64(i)*dt
+			actor.ElapsedT = now
+			actor.StateElapsed = float64(i) * dt
+			actor.StatusElapsed = float64(i) * dt
+			pose := actor.CurrentPoseMode(now, "daily", false)
+			if !atlas.IsCellNonEmpty(pose.Row, pose.Col) {
+				t.Fatalf("%s step %d selected blank cell (%d,%d)", name, i, pose.Row, pose.Col)
+			}
+			if name == "dazed" && pose.Row == 5 && pose.Col == 2 {
+				t.Fatalf("dazed should skip blank middle col 2, got (5,2)")
+			}
+			if name == "yarn" && (pose.Row != 7 || pose.Col > 5) {
+				t.Fatalf("sparse yarn row should only emit cols 0..5, got (%d,%d)", pose.Row, pose.Col)
+			}
+		}
+	}
+	checkSweep("celebrate", func() {
+		actor.State = StateCelebrating
+		actor.Gesture = GestureNone
+		actor.ExternalStatus = "IDLE"
+	}, 40, 0.05)
+	checkSweep("yarn", func() {
+		actor.State = StateResting
+		actor.ExternalStatus = "IDLE"
+		actor.OnWindowPerch = false
+		actor.IdlePlayStartAt = 30.0
+		actor.IdlePlayUntil = 40.0
+	}, 40, 0.05)
+	checkSweep("dazed", func() {
+		actor.State = StateDazed
+		actor.IdlePlayUntil = -1
+	}, 50, 0.05)
+	checkSweep("nap", func() {
+		actor.State = StateNapping
+	}, 40, 0.08)
+	checkSweep("work-coding", func() {
+		actor.State = StateResting
+		actor.ExternalStatus = "CODING"
+	}, 60, 0.25)
+}
+
+func countOpaquePixels(im *image.NRGBA) int {
+	if im == nil {
+		return 0
+	}
+	cnt := 0
+	for i := 3; i < len(im.Pix); i += 4 {
+		if im.Pix[i] > 20 {
+			cnt++
+		}
+	}
+	return cnt
+}

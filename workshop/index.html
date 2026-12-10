@@ -95,13 +95,10 @@
                   <input id="inp-cat-traits" class="input input-sm" type="text" placeholder="选填花纹特征，如：左脸黑斑、右前爪白袜、绿眼，避免画成通用模板猫" maxlength="60" autocomplete="off" spellcheck="false" />
                 </div>
                 <div id="style-chips" class="chip-row" role="radiogroup" aria-label="选择画风"></div>
-                <div id="custom-style-wrap" class="custom-style-row" hidden>
-                  <input id="inp-custom-style" class="input input-sm" type="text" placeholder="输入自定义画风词，如：吉卜力动画风、水墨淡彩" maxlength="24" aria-label="自定义画风词" autocomplete="off" spellcheck="false" />
-                </div>
               </div>
               <div id="ref-photo-slot" class="photo-slot-wrap">
                 <input id="inp-ref-photo" type="file" accept="image/png,image/webp,image/jpeg,image/gif" multiple hidden />
-                <button type="button" id="ref-dropzone" class="photo-tile" title="放入自家猫照（最多 4 张，可选标正脸/特写/右侧/左侧），仅在本地提取毛色与拼合参考图">
+                <button type="button" id="ref-dropzone" class="photo-tile" title="放入自家猫照（最多 4 张，可选标正面/特写/右侧/左侧），仅在本地提取毛色与拼合参考图">
                   <img id="img-ref-preview" class="photo-tile-img" alt="自家猫照预览" hidden />
                   <span id="ref-empty-copy" class="photo-tile-empty">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15.5l-4.6-4.4a1.4 1.4 0 0 0-2 0L6 19.5"/></svg>
@@ -116,6 +113,22 @@
                 <button type="button" id="btn-clear-ref" class="photo-clear-btn" title="移除自家猫照" aria-label="移除自家猫照" hidden>×</button>
                 <div id="ref-tag-bar" class="photo-tag-bar" role="group" aria-label="猫照角度标签" hidden></div>
               </div>
+            </div>
+            <div id="style-preview-strip" class="style-preview-strip">
+              <div class="style-demo-thumb"><img id="img-style-demo" class="style-demo-img" src="/workshop/style-demos/cartoon.png" alt="当前画风示范" /></div>
+              <div class="style-demo-copy">
+                <div class="style-demo-head"><span id="style-demo-name" class="style-demo-name">Q萌卡通</span><span class="style-demo-sep" aria-hidden="true">·</span><span id="style-demo-tag" class="style-demo-tag">清爽百搭</span></div>
+                <p id="style-demo-desc" class="style-demo-desc">线条干净、色块清爽柔和，最百搭耐看</p>
+              </div>
+              <div class="style-ref-controls">
+                <button type="button" id="btn-style-ref-cat" class="style-ref-btn" aria-haspopup="listbox" aria-expanded="false" title="勾选已生成的猫咪作为画风参考">
+                  <span id="lbl-style-ref-cat">沿用已有猫</span><span class="style-ref-caret" aria-hidden="true">▾</span>
+                </button>
+                <button type="button" id="btn-clear-style-ref" class="style-ref-clear" title="取消沿用已有猫画风" aria-label="取消沿用已有猫画风" hidden>×</button>
+              </div>
+            </div>
+            <div id="custom-style-wrap" class="custom-style-row" hidden>
+              <input id="inp-custom-style" class="input input-sm" type="text" placeholder="输入自定义画风词，如：厚涂油画、针织毛线（要白边可直接写明）" maxlength="36" aria-label="自定义画风词" autocomplete="off" spellcheck="false" />
             </div>
           </div>
 
@@ -153,7 +166,7 @@
                   <span id="batch-prompt-count" class="quiet-note"></span>
                   <button type="button" id="btn-reset-batch-prompt" class="link-btn" hidden>恢复默认推荐词</button>
                 </div>
-                <textarea id="txt-batch-prompt" class="drawer-textarea" rows="3" aria-label="本批绘画指令" autocomplete="off" spellcheck="false"></textarea>
+                <textarea id="txt-batch-prompt" class="drawer-textarea" rows="6" aria-label="本批绘画指令" autocomplete="off" spellcheck="false"></textarea>
               </div>
             </div>
 
@@ -198,7 +211,7 @@
                   <span id="single-prompt-count" class="quiet-note"></span>
                   <button type="button" id="btn-reset-single-prompt" class="link-btn" hidden>恢复默认推荐词</button>
                 </div>
-                <textarea id="txt-single-prompt" class="drawer-textarea" rows="2" aria-label="单图绘画指令" autocomplete="off" spellcheck="false"></textarea>
+                <textarea id="txt-single-prompt" class="drawer-textarea" rows="4" aria-label="单图绘画指令" autocomplete="off" spellcheck="false"></textarea>
               </div>
             </div>
 
@@ -225,12 +238,12 @@
         <aside class="workbench-right">
           <div class="sticky-studio">
             <div class="panel-card stage-panel">
-              <div class="stage-header"><span class="stage-title">活体动态试播舞台</span><span id="stage-hint-note" class="quiet-note">点猫咪可互动回弹</span></div>
+              <div class="stage-header"><span class="stage-title">活体动态试播舞台</span><span id="stage-hint-note" class="quiet-note">画风示范（Q萌卡通）· 贴入成图后切换为你的猫</span></div>
               <div id="live-stage-pedestal" class="stage-pedestal" title="点一下猫咪试试互动，鼠标跟随模式下移动指针可实时驱动转头">
                 <canvas id="live-cat-canvas" width="260" height="176"></canvas>
                 <div id="stage-empty-hint" class="stage-empty"><span>等待贴入猫咪画作</span><small>贴入任意一批或单张全身图即可实时预览</small></div>
               </div>
-              <div id="stage-motion-bar" class="motion-pills" role="group" aria-label="试播动作切换"></div>
+              <div id="stage-motion-bar" class="motion-pills" role="group" aria-label="试播动作切换" hidden></div>
             </div>
 
             <div id="poses-panel" class="panel-card poses-panel">
