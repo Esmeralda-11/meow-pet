@@ -46,8 +46,8 @@ function parseImageHeader(filePath) {
 }
 
 function listRepoFiles() {
-  const tracked = execFileSync('git', ['ls-files'], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
-  const extra = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
+  const tracked = execFileSync('git', ['-c', 'core.quotepath=false', 'ls-files'], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
+  const extra = execFileSync('git', ['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard'], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
   return [...new Set([...tracked, ...extra])].filter((f) => fs.existsSync(path.join(REPO_ROOT, f)));
 }
 
@@ -84,7 +84,10 @@ test('仓库隐私防泄露门禁：仅含内置 dahei 模板，零私有猫包�
     'aHd0Njc1MjE3L2hhY2hpbWktcGV0',
     'cGFsLWFpLWxhYi9jb29wYW5pb24=',
   ].map((b64) => Buffer.from(b64, 'base64').toString('utf8'));
-  const readmeCreditsHeading = '## 致谢与灵感来源';
+  const readmeCreditsHeadings = {
+    'README.md': '## 致谢与灵感来源',
+    'README.en.md': '## Credits & Inspiration',
+  };
   const textExtRe = /\.(?:mjs|js|cjs|ts|swift|go|json|md|html|css|sh|ps1|yml|yaml|txt|toml)$/i;
 
   for (const rel of allFiles) {
@@ -98,25 +101,28 @@ test('仓库隐私防泄露门禁：仅含内置 dahei 模板，零私有猫包�
     }
     assert.equal(/\bpet-0[1-9]\b/i.test(normalized), false, `文件 ${rel} 含有私有角色槽位编号`);
     assert.equal(/\/Users\/[a-zA-Z0-9_.-]+/.test(normalized), false, `文件 ${rel} 含有本机个人用户目录路径`);
+    assert.equal(/[A-Za-z]:\\Users\\[a-zA-Z0-9_.-]+/.test(normalized), false, `文件 ${rel} 含有 Windows 本机用户目录路径`);
+    assert.equal(/\/home\/[a-zA-Z0-9_.-]+/.test(normalized), false, `文件 ${rel} 含有 Linux 本机用户目录路径`);
 
-    if (rel === 'README.md') {
-      const headingMarker = `\n${readmeCreditsHeading}\n`;
+    if (Object.hasOwn(readmeCreditsHeadings, rel)) {
+      const heading = readmeCreditsHeadings[rel];
+      const headingMarker = `\n${heading}\n`;
       const idx = normalized.lastIndexOf(headingMarker);
-      assert.equal(idx > 0, true, 'README.md 缺少末尾「## 致谢与灵感来源」小节');
+      assert.equal(idx > 0, true, `${rel} 缺少末尾「${heading}」小节`);
       const beforeCredits = normalized.slice(0, idx).toLowerCase();
       const creditsSection = normalized.slice(idx + headingMarker.length);
-      assert.equal(/\n##\s+/.test(creditsSection), false, 'README.md「## 致谢与灵感来源」必须位于文档末尾');
+      assert.equal(/\n##\s+/.test(creditsSection), false, `${rel}「${heading}」必须位于文档末尾`);
 
       for (const token of inspirationTokens) {
-        assert.equal(beforeCredits.includes(token), false, `README.md 正文（非致谢小节）含有违禁标识 "${token}"`);
+        assert.equal(beforeCredits.includes(token), false, `${rel} 正文（非致谢小节）含有违禁标识 "${token}"`);
       }
       let scrubbedCredits = creditsSection.toLowerCase();
       for (const ref of allowedReadmeInspirationRefs) {
-        assert.equal(scrubbedCredits.includes(ref), true, `README.md 致谢小节未提及灵感项目 "${ref}"`);
+        assert.equal(scrubbedCredits.includes(ref), true, `${rel} 致谢小节未提及灵感项目 "${ref}"`);
         scrubbedCredits = scrubbedCredits.split(ref).join('');
       }
       for (const token of inspirationTokens) {
-        assert.equal(scrubbedCredits.includes(token), false, `README.md 致谢小节含有超范围标识 "${token}"`);
+        assert.equal(scrubbedCredits.includes(token), false, `${rel} 致谢小节含有超范围标识 "${token}"`);
       }
     } else {
       for (const token of allForbiddenTokens) {

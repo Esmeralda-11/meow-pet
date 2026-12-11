@@ -1,12 +1,11 @@
-# 喵宠（MeowPet）WorkBuddy 薄适配说明
+# MeowPet × WorkBuddy 联动说明
 
-## 一键接入（零脚本 · 原生单文件）
+## 接入方式
 
-1. **内置工坊一键配置（推荐）**：直接双击运行原生单文件 `MeowPet`（macOS 为 `MeowPet.app`，Windows 为 `MeowPet.exe`），在猫咪工坊「设置 → AI 助手联动」中点击 WorkBuddy 右侧的 **「一键接入」**，即可自动备份并无损合并模型上下文协议配置 `~/.workbuddy/mcp.json`。
-2. **手动配置**：只需将命令指向本机 `MeowPet` 可执行文件、参数填 `["mcp"]`（参考同目录 `mcp-snippet.json`）；如需生命周期钩子，命令同样调用 `MeowPet hook <事件名> --source workbuddy`。
+1. **在猫咪工坊一键接入（推荐）**：双击运行 `MeowPet`（macOS 为 `MeowPet.app`，Windows 为 `MeowPet.exe`），打开猫咪工坊进入「设置 → AI 助手联动」，点击 WorkBuddy 右侧的 **「一键接入」**（会自动备份并合并 `~/.workbuddy/mcp.json`），并打开同一面板的 **「开启伴读联动」** 开关。
+2. **手动配置**：在客户端配置中将 MCP 命令指向本机 `MeowPet` 可执行文件、参数填 `["mcp"]`（参考同目录 `mcp-snippet.json`）；如需生命周期状态同步钩子，命令填 `MeowPet hook <事件名> --source workbuddy`，并在工坊设置里开启「开启伴读联动」。
 
-## 免买密钥做自家猫宠
+## 支持的功能
 
-1. 把自家猫咪照片发给 WorkBuddy，告诉它「帮我做成桌面猫宠并换上桌」。
-2. WorkBuddy 会参照内置示范猫「大黑」（标识 `dahei`）用自带生图额度绘制全身立绘或统一 `8×11` 精灵图，并调用精灵图入库工具 `meow_pet_import_sheet` 自动完成视觉抠图与桌面热加载。
-3. 如需分批精绘补画扩展动作或一键统一动作大小，可让助手调用打开工坊工具 `meow_pet_open_workshop` 进入按需浏览器工坊操作。
+1. **用照片做自家小猫**：把自家猫咪照片发给 WorkBuddy 并说明想做成桌面猫宠，优先生成单张纯色底全身图直接去底上桌；需要完整走路、玩毛线、跟鼠标转头与跳跃动作时，可让助手调用 `meow_pet_open_workshop` 打开「猫咪工坊」，按 16 动作（最高 40 格）分批生成并粘贴回来，后台会自动去底、切分并统一所有动作大小。
+2. **安静伴读**：同步思考、阅读与任务完成状态，头顶只显示轻量气泡与简短状态。
