@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	_ "image/gif"
@@ -78,8 +79,21 @@ type SpriteAtlas struct {
 	Cols, Rows, CellW, CellH          int
 	Asymmetric, HasHoldCell           bool
 	HasHoldSwayLeft, HasHoldSwayRight bool
-	HasGazeRows, HasYarnRow           bool
+	HasBlink                          bool
+	HasWalk                           bool
+	HasWave                           bool
+	HasHopCell                        bool
 	HasFullJump                       bool
+	HasCustomHold                     bool
+	HasTilt                           bool
+	HasSleep                          bool
+	HasYarnRow                        bool
+	HasRead                           bool
+	HasGazeRows                       bool
+	HasDirectionalJump, HasFrontJump  bool
+	IsSingleImage                     bool
+	hasDedicatedHop                   bool
+	hasValidFallback                  bool
 	sheet                             *image.NRGBA
 	topYRatios                        []float64
 	bottomYRatios                     []float64
@@ -95,28 +109,14 @@ type SpriteAtlas struct {
 	gpuW, gpuH, gpuCols, gpuRows      int
 }
 
-func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
-	var src *image.NRGBA
-	if len(raw) > 0 {
-		if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
-			src = toNRGBA(img)
-		}
-	}
-	if src == nil || v.Layout == "single-image" || (v.Cols == 1 && v.Rows == 1) {
-		if src == nil {
-			src = makeFallbackCatImage()
-		}
-		src = BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": src})
-		v.Layout, v.Cols, v.Rows = "codex-v2-8x11", 8, 11
-		v.FrameWidth, v.FrameHeight, v.WalkFrames = StandardCellW, StandardCellH, 1
-	}
+func buildSpriteAtlasInstance(atlasID uint64, v PetVariant, src *image.NRGBA) *SpriteAtlas {
 	if v.Layout == "" {
 		v.Layout = "codex-v2-8x11"
 	}
 	cols, rows := maxInt(1, v.Cols), maxInt(1, v.Rows)
-	asym := v.Asymmetric || (v.Layout == "codex-v2-8x11" && v.WalkFrames == 0)
+	asym := v.Asymmetric || (v.Layout == "codex-v2-8x11" && v.WalkFrames == 0 && v.PoseSchema == 0 && len(v.ProvidedPoses) == 0 && !v.SingleImage)
 	a := &SpriteAtlas{
-		AtlasID:    atomic.AddUint64(&nextSpriteAtlasID, 1),
+		AtlasID:    atlasID,
 		Variant:    v,
 		Cols:       cols,
 		Rows:       rows,
@@ -143,6 +143,42 @@ func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
 	a.restBottomYRatio = 0.94
 	a.computeBounds()
 	return a
+}
+
+func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
+	var src *image.NRGBA
+	if len(raw) > 0 {
+		if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+			src = toNRGBA(img)
+		}
+	}
+	if src == nil || v.Layout == "single-image" || (v.Cols == 1 && v.Rows == 1) {
+		if src == nil {
+			src = makeFallbackCatImage()
+		}
+		src = BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": src})
+		v.Layout, v.Cols, v.Rows = "codex-v2-8x11", 8, 11
+		v.FrameWidth, v.FrameHeight, v.WalkFrames, v.SingleImage = StandardCellW, StandardCellH, 1, true
+	}
+	atlasID := atomic.AddUint64(&nextSpriteAtlasID, 1)
+	a := buildSpriteAtlasInstance(atlasID, v, src)
+	// 全空图集防消失：若整表无任何有效非空像素格（!foundFallback），立即用 makeFallbackCatImage() 重建兜底图集
+	if !a.hasValidFallback {
+		fbSheet := BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": makeFallbackCatImage()})
+		fv := v
+		fv.Layout, fv.Cols, fv.Rows = "codex-v2-8x11", 8, 11
+		fv.FrameWidth, fv.FrameHeight, fv.WalkFrames, fv.SingleImage = StandardCellW, StandardCellH, 1, true
+		fv.PoseSchema, fv.ProvidedPoses = 0, nil
+		a = buildSpriteAtlasInstance(atlasID, fv, fbSheet)
+	}
+	return a
+}
+
+func (a *SpriteAtlas) HasAnyNonEmptyCell() bool {
+	if a == nil || a.sheet == nil || !a.hasValidFallback {
+		return false
+	}
+	return a.IsCellNonEmpty(a.fallbackRow, a.fallbackCol)
 }
 
 func premultiplyNRGBAToRGBA(src *image.NRGBA) ([]byte, int, int) {
@@ -198,7 +234,7 @@ func (a *SpriteAtlas) GPUPremulSheet() (rgba []byte, imgW, imgH, cols, rows, cel
 }
 
 func (a *SpriteAtlas) HitTestPoseOpaque(pose PetPose, px, py float64) bool {
-	if a == nil || a.sheet == nil || pose.DrawW <= 0 || pose.DrawH <= 0 {
+	if a == nil || a.sheet == nil || pose.DrawW <= 0 || pose.DrawH <= 0 || !isFiniteFloat(px) || !isFiniteFloat(py) {
 		return false
 	}
 	dw, dh := float64(pose.DrawW), float64(pose.DrawH)
@@ -315,6 +351,14 @@ func (a *SpriteAtlas) computeBounds() {
 	if a.sheet == nil {
 		return
 	}
+	a.HasHoldCell, a.HasHoldSwayLeft, a.HasHoldSwayRight = false, false, false
+	a.HasBlink, a.HasWalk, a.HasWave = false, false, false
+	a.HasHopCell, a.HasFullJump, a.HasCustomHold = false, false, false
+	a.HasTilt, a.HasSleep, a.HasYarnRow = false, false, false
+	a.HasRead, a.HasGazeRows = false, false
+	a.HasDirectionalJump, a.HasFrontJump = false, false
+	a.IsSingleImage, a.hasDedicatedHop, a.hasValidFallback = false, false, false
+
 	b := a.sheet.Bounds()
 	w, h := b.Dx(), b.Dy()
 	rawBottom := make([]float64, a.Rows*a.Cols)
@@ -329,6 +373,7 @@ func (a *SpriteAtlas) computeBounds() {
 	colHist := make([]int, maxInt(1, a.CellW))
 
 	for r := 0; r < a.Rows; r++ {
+		a.rowValidCols[r] = a.rowValidCols[r][:0]
 		y0, y1 := r*a.CellH, minInt(h, (r+1)*a.CellH)
 		cellH := y1 - y0
 		if cellH <= 0 {
@@ -389,6 +434,7 @@ func (a *SpriteAtlas) computeBounds() {
 			}
 
 			idx := r*a.Cols + c
+			a.cellNonEmpty[idx] = false
 			if opaque >= 20 {
 				a.cellNonEmpty[idx] = true
 				a.rowValidCols[r] = append(a.rowValidCols[r], c)
@@ -491,6 +537,7 @@ func (a *SpriteAtlas) computeBounds() {
 				}
 			}
 
+			// 保留既有物理非空探测语义以兼容既有单测（实际拎起门控统一由 HasCustomHold 控制）
 			if r == 4 && opaque >= 24 {
 				if c == 5 {
 					a.HasHoldCell = true
@@ -502,6 +549,7 @@ func (a *SpriteAtlas) computeBounds() {
 			}
 		}
 	}
+
 	rest := 0.94
 	if len(rawBottom) > 0 && rawBottom[0] > 0 {
 		rest = clampFloat(rawBottom[0], 0.72, 1.00)
@@ -517,6 +565,7 @@ func (a *SpriteAtlas) computeBounds() {
 			}
 		}
 	}
+	a.hasValidFallback = foundFallback
 	for i, v := range rawBottom {
 		if v > 0 {
 			a.bottomYRatios[i] = clampFloat(v, 0.72, 1.00)
@@ -525,29 +574,124 @@ func (a *SpriteAtlas) computeBounds() {
 		}
 	}
 
-	if a.Rows >= 11 {
-		if a.Variant.GazeDirs >= 4 {
-			a.HasGazeRows = true
-		} else if a.Variant.GazeDirs == 0 {
-			a.HasGazeRows = a.cellsHaveVisualDiff(9, 0, 9, 4) ||
-				a.cellsHaveVisualDiff(9, 0, 10, 0) ||
-				a.cellsHaveVisualDiff(9, 4, 10, 4)
+	if a.Rows >= 5 {
+		a.HasDirectionalJump = a.Variant.DirectionalJump
+		a.HasFrontJump = a.Variant.FrontJump
+	}
+
+	rowNonEmptyCount := func(r int) int {
+		if r < 0 || r >= a.Rows {
+			return 0
 		}
+		return len(a.rowValidCols[r])
 	}
-	if a.Rows >= 8 {
-		if a.Variant.YarnFrames > 0 {
-			a.HasYarnRow = true
-		} else if a.Variant.WalkFrames == 0 {
-			a.HasYarnRow = a.cellsHaveVisualDiff(7, 0, 0, 0)
+	rowHasNonEmpty := func(r int) bool {
+		return rowNonEmptyCount(r) > 0
+	}
+
+	isSchema2 := a.Variant.PoseSchema >= 2 || len(a.Variant.ProvidedPoses) > 0
+	if a.Variant.SingleImage {
+		a.IsSingleImage = true
+	} else if !isSchema2 && a.Variant.WalkFrames == 1 && a.Variant.JumpFrames == 0 && a.Variant.YarnFrames == 0 && a.Variant.GazeDirs == 0 {
+		hasAnyDiff := false
+		for _, rc := range [][2]int{{0, 2}, {1, 0}, {1, 1}, {3, 1}, {4, 1}, {4, 5}, {5, 1}, {6, 0}, {7, 0}, {8, 1}, {9, 0}, {9, 4}, {10, 0}, {10, 4}} {
+			if rc[0] < a.Rows && rc[1] < a.Cols && a.IsCellNonEmpty(rc[0], rc[1]) && a.cellsHaveVisualDiff(rc[0], rc[1], 0, 0) {
+				hasAnyDiff = true
+				break
+			}
 		}
+		a.IsSingleImage = !hasAnyDiff
 	}
-	if a.Rows >= 5 && a.Variant.JumpFrames >= 2 {
-		a.HasFullJump = true
+
+	// 三级能力推导规则：
+	// 1) 单图猫：全部进阶动作能力位严格为 false（HasWalk=false）
+	if a.IsSingleImage {
+		return
 	}
+
+	// 2) 新版 Schema-2 猫：动作键在 providedSet 中 AND 精灵表对应格非空才点亮
+	if isSchema2 {
+		providedSet := make(map[string]bool, len(a.Variant.ProvidedPoses))
+		for _, rawKey := range a.Variant.ProvidedPoses {
+			trimmed := strings.TrimSpace(rawKey)
+			if trimmed == "" {
+				continue
+			}
+			providedSet[trimmed] = true
+			if ck := CanonicalPoseKey(trimmed); ck != "" {
+				providedSet[ck] = true
+			}
+		}
+
+		a.HasBlink = providedSet["idle_blink"] && a.IsCellNonEmpty(0, 2)
+
+		wrCnt, wlCnt := 0, 0
+		for i := 0; i < 8; i++ {
+			if providedSet[fmt.Sprintf("walk_right_%d", i)] {
+				wrCnt++
+			}
+			if providedSet[fmt.Sprintf("walk_left_%d", i)] {
+				wlCnt++
+			}
+		}
+		a.HasWalk = (wrCnt >= 2 || wlCnt >= 2) && rowNonEmptyCount(1) >= 2
+		a.HasWave = providedSet["wave"] && a.IsCellNonEmpty(3, 1)
+
+		fullJumpCnt := 0
+		for _, jk := range [4]string{"jump_rise", "jump_apex", "jump_fall", "jump_land"} {
+			if providedSet[jk] {
+				fullJumpCnt++
+			}
+		}
+		a.HasFullJump = fullJumpCnt >= 2 && rowHasNonEmpty(4)
+		a.hasDedicatedHop = (providedSet["jump"] || providedSet["jump_hop"]) && a.IsCellNonEmpty(4, 1)
+		a.HasHopCell = a.hasDedicatedHop || a.HasFullJump
+
+		a.HasCustomHold = providedSet["hold"] && a.IsCellNonEmpty(4, 5)
+		a.HasTilt = providedSet["tilt"] && a.IsCellNonEmpty(5, 1)
+		a.HasSleep = providedSet["sleep"] && a.IsCellNonEmpty(6, 0)
+
+		yarnCnt := 0
+		for i := 0; i < 4; i++ {
+			if providedSet[fmt.Sprintf("yarn_%d", i)] {
+				yarnCnt++
+			}
+		}
+		a.HasYarnRow = yarnCnt >= 2 && rowHasNonEmpty(7)
+		a.HasRead = providedSet["read"] && a.IsCellNonEmpty(8, 1)
+
+		gazeCnt := 0
+		for _, gk := range [8]string{"gaze_up", "gaze_right", "gaze_down", "gaze_left", "gaze_ur", "gaze_dr", "gaze_dl", "gaze_ul"} {
+			if providedSet[gk] {
+				gazeCnt++
+			}
+		}
+		a.HasGazeRows = (gazeCnt >= 2 || providedSet["gaze_right"] || providedSet["gaze_left"]) && (rowHasNonEmpty(9) || rowHasNonEmpty(10))
+		return
+	}
+
+	// 3) 历史 8×11 老猫包 & 新版默认大黑：结合 Variant 计数与 IsCellNonEmpty + cellsHaveVisualDiff 自动探测
+	a.HasWalk = a.Rows >= 2 && (a.Variant.WalkFrames >= 2 ||
+		(a.Variant.WalkFrames == 0 && rowNonEmptyCount(1) >= 2 &&
+			(a.cellsHaveVisualDiff(1, 0, 0, 0) || a.cellsHaveVisualDiff(1, 1, 1, 0) ||
+				a.cellsHaveVisualDiff(1, 2, 1, 0) || a.cellsHaveVisualDiff(1, 4, 1, 0))))
+	a.HasBlink = a.IsCellNonEmpty(0, 2) && a.cellsHaveVisualDiff(0, 2, 0, 0)
+	a.HasWave = a.IsCellNonEmpty(3, 1) && a.cellsHaveVisualDiff(3, 1, 0, 0)
+	a.HasFullJump = a.Rows >= 5 && a.Variant.JumpFrames >= 2 && rowHasNonEmpty(4)
+	a.hasDedicatedHop = a.Rows >= 5 && a.IsCellNonEmpty(4, 1) && a.cellsHaveVisualDiff(4, 1, 0, 0)
+	a.HasHopCell = a.HasFullJump || a.hasDedicatedHop
+	a.HasCustomHold = a.IsCellNonEmpty(4, 5) && a.cellsHaveVisualDiff(4, 5, 0, 0)
+	a.HasTilt = a.IsCellNonEmpty(5, 1) && a.cellsHaveVisualDiff(5, 1, 0, 0)
+	a.HasSleep = a.IsCellNonEmpty(6, 0) && a.cellsHaveVisualDiff(6, 0, 0, 0)
+	a.HasYarnRow = a.Rows >= 8 && rowHasNonEmpty(7) && (a.Variant.YarnFrames >= 2 ||
+		(a.Variant.WalkFrames == 0 && a.IsCellNonEmpty(7, 0) && a.cellsHaveVisualDiff(7, 0, 0, 0)))
+	a.HasRead = a.IsCellNonEmpty(8, 1) && a.cellsHaveVisualDiff(8, 1, 0, 0)
+	a.HasGazeRows = a.Rows >= 11 && (rowHasNonEmpty(9) || rowHasNonEmpty(10)) && (a.Variant.GazeDirs >= 4 ||
+		(a.Variant.GazeDirs == 0 && (a.cellsHaveVisualDiff(9, 0, 9, 4) || a.cellsHaveVisualDiff(9, 0, 10, 0) || a.cellsHaveVisualDiff(9, 4, 10, 4))))
 }
 
 func (a *SpriteAtlas) AspectRatio() float64 {
-	if a.CellH <= 0 {
+	if a == nil || a.CellH <= 0 {
 		return 192.0 / 208.0
 	}
 	return clampFloat(float64(a.CellW)/float64(a.CellH), 0.45, 1.85)
@@ -724,7 +868,7 @@ func (a *SpriteAtlas) FootBottomRatio(row, col int) float64 {
 }
 
 func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, tiltDeg float64) *image.NRGBA {
-	if a.sheet == nil || dstW < 2 || dstH < 2 {
+	if a == nil || a.sheet == nil || dstW < 2 || dstH < 2 {
 		return nil
 	}
 	row, col = a.ResolveNonEmptyCell(row, col)
@@ -760,21 +904,6 @@ func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, t
 	a.frameCache[key] = out
 	a.mu.Unlock()
 	return out
-}
-
-func applyProceduralBlinkHint(im *image.NRGBA) {
-	w, h := im.Bounds().Dx(), im.Bounds().Dy()
-	y0, y1 := int(float64(h)*0.30), int(float64(h)*0.44)
-	if y1 <= y0+2 {
-		return
-	}
-	src := image.NewNRGBA(im.Bounds())
-	copy(src.Pix, im.Pix)
-	mid := float64(y0+y1) * 0.5
-	for y := y0; y < y1; y++ {
-		sy := clampInt(int(math.Round(mid+(float64(y)-mid)*0.72)), 0, h-1)
-		copy(im.Pix[y*im.Stride:y*im.Stride+w*4], src.Pix[sy*src.Stride:sy*src.Stride+w*4])
-	}
 }
 
 func rotateNRGBAAroundAnchor(src *image.NRGBA, deg float64) *image.NRGBA {
@@ -1061,9 +1190,10 @@ type CatActor struct {
 	CoilLaunchVy, CoilLaunchVx   float64
 	NextSleepZAt, NextDustAt     float64
 
-	Particles      []PetParticle
-	PendingClickAt float64
-	ClickCount     int
+	Particles          []PetParticle
+	PendingClickAt     float64
+	ClickCount         int
+	ClickCooldownUntil float64
 
 	dirtyFlag     bool
 	lastPoseSig   uint64
@@ -1071,6 +1201,24 @@ type CatActor struct {
 }
 
 func NewCatActor(actorID string, atlas *SpriteAtlas, workL, workT, workR, workB, scale, startX float64, skyDrop bool) *CatActor {
+	if !isFiniteFloat(workL) {
+		workL = 0
+	}
+	if !isFiniteFloat(workT) {
+		workT = 0
+	}
+	if !isFiniteFloat(workR) || workR <= workL {
+		workR = workL + 1440
+	}
+	if !isFiniteFloat(workB) || workB <= workT {
+		workB = workT + 860
+	}
+	if !isFiniteFloat(scale) || scale <= 0 {
+		scale = 1.0
+	}
+	if !isFiniteFloat(startX) {
+		startX = workR - 120.0
+	}
 	floorY := workB - 2.0
 	b := &CatActor{
 		ActorID: actorID, ActorSeed: fnv1a64(actorID), Atlas: atlas, Scale: scale,
@@ -1081,8 +1229,12 @@ func NewCatActor(actorID string, atlas *SpriteAtlas, workL, workT, workR, workB,
 		NextMicroEventAt: 45.0 + rand.Float64()*75.0,
 		IdlePlayUntil:    -1, IdleTiltUntil: -1,
 		LastInteractAt: -999, LastNearCursorAt: -999,
-		CursorUpdatedAt: -999, LastPurrAt: -99, PettingUntil: -99, dirtyFlag: true,
+		CursorUpdatedAt: -999, LastPurrAt: -99, PettingUntil: -99, ClickCooldownUntil: -99, dirtyFlag: true,
 	}
+	w, _ := b.DisplaySize()
+	minX := workL + w*0.5 + 14
+	maxX := math.Max(minX, workR-w*0.5-14)
+	b.X = clampFloat(b.X, minX, maxX)
 	if skyDrop {
 		b.Y, b.VY, b.State, b.Flight = math.Max(workT+90, floorY-320), 120, StateAirborne, FlightDrop
 	} else {
@@ -1091,16 +1243,138 @@ func NewCatActor(actorID string, atlas *SpriteAtlas, workL, workT, workR, workB,
 	return b
 }
 
+func (b *CatActor) isSingle() bool      { return b != nil && b.Atlas != nil && b.Atlas.IsSingleImage }
+func (b *CatActor) hasBlink() bool      { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasBlink }
+func (b *CatActor) hasWalk() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasWalk }
+func (b *CatActor) hasWave() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasWave }
+func (b *CatActor) hasHop() bool        { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasHopCell }
+func (b *CatActor) hasFullJump() bool   { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasFullJump }
+func (b *CatActor) hasDedicatedHop() bool { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.hasDedicatedHop }
+func (b *CatActor) hasCustomHold() bool { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasCustomHold }
+func (b *CatActor) hasTilt() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasTilt }
+func (b *CatActor) hasSleep() bool      { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasSleep }
+func (b *CatActor) hasYarn() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasYarnRow }
+func (b *CatActor) hasRead() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasRead }
+func (b *CatActor) hasGaze() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasGazeRows }
+func (b *CatActor) canEnterNapping() bool {
+	return b.hasSleep() || b.hasRead()
+}
+
+func (b *CatActor) sanitizeCoordinates() {
+	if b == nil {
+		return
+	}
+	if !isFiniteFloat(b.Scale) || b.Scale <= 0 {
+		b.Scale = 1.0
+	} else {
+		b.Scale = clampFloat(b.Scale, 0.25, 4.50)
+	}
+	if !isFiniteFloat(b.WorkLeft) {
+		b.WorkLeft = 0
+	}
+	if !isFiniteFloat(b.WorkTop) {
+		b.WorkTop = 0
+	}
+	if !isFiniteFloat(b.WorkRight) || b.WorkRight < b.WorkLeft {
+		b.WorkRight = b.WorkLeft + 1440
+	}
+	if !isFiniteFloat(b.WorkBottom) || b.WorkBottom < b.WorkTop {
+		b.WorkBottom = b.WorkTop + 860
+	}
+	if !isFiniteFloat(b.FloorY) {
+		b.FloorY = b.WorkBottom - 2.0
+	}
+	w, _ := b.DisplaySize()
+	minX := b.WorkLeft + w*0.5 + 14
+	maxX := math.Max(minX, b.WorkRight-w*0.5-14)
+	if !isFiniteFloat(b.X) {
+		b.X = clampFloat(b.WorkRight-w*0.5-64, minX, maxX)
+	} else if b.State != StateHeld {
+		b.X = clampFloat(b.X, minX, maxX)
+	}
+	floor := b.ActiveFloorY()
+	if !isFiniteFloat(floor) {
+		floor = b.FloorY
+	}
+	if !isFiniteFloat(b.Y) {
+		b.Y = floor
+	} else if b.State != StateHeld && b.State != StateAirborne {
+		b.Y = floor
+	} else if b.State == StateAirborne {
+		b.Y = clampFloat(b.Y, b.WorkTop-480, math.Max(b.WorkTop, b.FloorY+64))
+	}
+	if !isFiniteFloat(b.VX) {
+		b.VX = 0
+	}
+	if !isFiniteFloat(b.VY) {
+		b.VY = 0
+	}
+	if !isFiniteFloat(b.HoldX) {
+		b.HoldX = b.X
+	}
+	if !isFiniteFloat(b.HoldY) {
+		b.HoldY = b.Y
+	}
+	if !isFiniteFloat(b.HoldTargetX) {
+		b.HoldTargetX = b.HoldX
+	}
+	if !isFiniteFloat(b.HoldTargetY) {
+		b.HoldTargetY = b.HoldY
+	}
+	if !isFiniteFloat(b.HoldVX) {
+		b.HoldVX = 0
+	}
+	if !isFiniteFloat(b.HoldVY) {
+		b.HoldVY = 0
+	}
+	if !isFiniteFloat(b.HoldSmoothVX) {
+		b.HoldSmoothVX = 0
+	}
+	if !isFiniteFloat(b.DestinationX) {
+		b.DestinationX = b.X
+	}
+	if !isFiniteFloat(b.Squash) {
+		b.Squash = 0
+	}
+	if !isFiniteFloat(b.SquashVel) {
+		b.SquashVel = 0
+	}
+	if !isFiniteFloat(b.SwayAngle) {
+		b.SwayAngle = 0
+	}
+	if !isFiniteFloat(b.SwayVel) {
+		b.SwayVel = 0
+	}
+	if !isFiniteFloat(b.SmoothedHeadY) {
+		b.SmoothedHeadY, b.HasInitHeadY = b.Y, false
+	}
+	if !isFiniteFloat(b.ElapsedT) || b.ElapsedT < 0 {
+		b.ElapsedT = 0
+	}
+	if !isFiniteFloat(b.StateElapsed) || b.StateElapsed < 0 {
+		b.StateElapsed = 0
+	}
+	if !isFiniteFloat(b.StatusElapsed) || b.StatusElapsed < 0 {
+		b.StatusElapsed = 0
+	}
+}
+
 func (b *CatActor) MarkDirty()            { b.dirtyFlag, b.settledFrames = true, 0 }
 func (b *CatActor) IsVisuallyDirty() bool { return b.dirtyFlag }
 func (b *CatActor) ActiveFloorY() float64 {
-	if b.OnWindowPerch && b.PerchAllowed && b.ActiveTopBar.Valid {
+	if b.OnWindowPerch && b.PerchAllowed && b.ActiveTopBar.Valid && isFiniteFloat(b.ActiveTopBar.TopY) {
 		return b.ActiveTopBar.TopY
 	}
 	return b.FloorY
 }
 
 func (b *CatActor) SetActiveWindowTopBar(bar ActiveWindowTopBar, allowed bool) {
+	if b == nil {
+		return
+	}
+	if bar.Valid && (!isFiniteFloat(bar.Left) || !isFiniteFloat(bar.Right) || !isFiniteFloat(bar.TopY) || bar.Right <= bar.Left) {
+		bar = ActiveWindowTopBar{}
+	}
 	b.PerchAllowed, b.ActiveTopBar = allowed, bar
 	if !allowed || !bar.Valid {
 		if b.OnWindowPerch {
@@ -1130,6 +1404,15 @@ func (b *CatActor) SetActiveWindowTopBar(bar ActiveWindowTopBar, allowed bool) {
 }
 
 func (b *CatActor) SetWorkArea(l, t, r, bot float64) {
+	if b == nil || !isFiniteFloat(l) || !isFiniteFloat(t) || !isFiniteFloat(r) || !isFiniteFloat(bot) {
+		return
+	}
+	if r < l {
+		r = l
+	}
+	if bot < t {
+		bot = t
+	}
 	b.WorkLeft, b.WorkTop, b.WorkRight, b.WorkBottom, b.FloorY = l, t, r, bot, bot-2.0
 	floor := b.ActiveFloorY()
 	if b.State != StateAirborne && b.State != StateHeld {
@@ -1148,13 +1431,30 @@ func (b *CatActor) SetWorkArea(l, t, r, bot float64) {
 }
 
 func (b *CatActor) UpdateDragWorkArea(l, t, r, bot float64) {
+	if b == nil || !isFiniteFloat(l) || !isFiniteFloat(t) || !isFiniteFloat(r) || !isFiniteFloat(bot) {
+		return
+	}
+	if r < l {
+		r = l
+	}
+	if bot < t {
+		bot = t
+	}
 	b.WorkLeft, b.WorkTop, b.WorkRight, b.WorkBottom, b.FloorY = l, t, r, bot, bot-2.0
 	b.MarkDirty()
 }
 
 func (b *CatActor) DisplaySize() (float64, float64) {
-	h := math.Max(44.0, 132.0*b.Scale)
-	return h * b.Atlas.AspectRatio(), h
+	sc := 1.0
+	if b != nil && isFiniteFloat(b.Scale) && b.Scale > 0 {
+		sc = b.Scale
+	}
+	h := math.Max(44.0, 132.0*sc)
+	var ar float64 = 192.0 / 208.0
+	if b != nil && b.Atlas != nil {
+		ar = b.Atlas.AspectRatio()
+	}
+	return h * ar, h
 }
 
 func (b *CatActor) BoundsRect() (left, top, right, bottom float64) {
@@ -1181,23 +1481,39 @@ func (b *CatActor) BoundsRect() (left, top, right, bottom float64) {
 }
 
 func (b *CatActor) HitTest(px, py float64) bool {
+	if b == nil || !isFiniteFloat(px) || !isFiniteFloat(py) {
+		return false
+	}
 	l, t, r, bot := b.BoundsRect()
 	return px >= l && px <= r && py >= t && py <= bot
 }
 
 func (b *CatActor) ResetToBottomRight() {
+	if b == nil {
+		return
+	}
+	b.sanitizeCoordinates()
 	w, _ := b.DisplaySize()
 	b.OnWindowPerch = false
-	b.X = clampFloat(b.WorkRight-w*0.5-64, b.WorkLeft+w*0.5+20, b.WorkRight-w*0.5-20)
+	minX := b.WorkLeft + w*0.5 + 20
+	maxX := math.Max(minX, b.WorkRight-w*0.5-20)
+	b.X = clampFloat(b.WorkRight-w*0.5-64, minX, maxX)
 	b.Y, b.VX, b.VY, b.Facing, b.Pressing = b.FloorY, 0, 0, -1, false
 	b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = 0, -1, -1
 	b.transition(StateResting)
-	b.SquashVel += 0.55
-	b.TriggerGesture(GesturePawWave)
+	if !b.isSingle() {
+		b.SquashVel += 0.55
+	}
+	if b.hasWave() {
+		b.TriggerGesture(GesturePawWave)
+	}
 	b.MarkDirty()
 }
 
 func (b *CatActor) SetExternalStatus(raw string) {
+	if b == nil {
+		return
+	}
 	norm := normalizeStatus(raw)
 	if norm != b.ExternalStatus {
 		b.ExternalStatus, b.StatusElapsed = norm, 0
@@ -1208,11 +1524,21 @@ func (b *CatActor) SetExternalStatus(raw string) {
 	}
 	if norm == "WAITING" || norm == "SLEEP" {
 		if b.State != StateHeld && b.State != StateAirborne {
-			b.transition(StateNapping)
+			if b.canEnterNapping() {
+				b.transition(StateNapping)
+			} else if b.State == StateNapping {
+				if b.OnWindowPerch {
+					b.transition(StatePerched)
+				} else {
+					b.transition(StateResting)
+				}
+			}
 		}
 	} else if b.State == StateNapping && isActiveWork(norm) {
 		b.transition(StateResting)
-		b.SquashVel += 1.0
+		if !b.isSingle() {
+			b.SquashVel += 1.0
+		}
 	}
 	if norm == "ERROR" && b.State != StateHeld {
 		b.TriggerGesture(GestureTremble)
@@ -1220,6 +1546,12 @@ func (b *CatActor) SetExternalStatus(raw string) {
 }
 
 func (b *CatActor) TriggerGesture(kind MicroGesture) {
+	if b == nil {
+		return
+	}
+	if kind == GesturePawWave && !b.hasWave() {
+		return
+	}
 	b.Gesture, b.GestureElapsed = kind, 0
 	switch kind {
 	case GesturePawWave:
@@ -1239,6 +1571,9 @@ func (b *CatActor) TriggerGesture(kind MicroGesture) {
 }
 
 func (b *CatActor) SpawnParticles(kind PetParticleKind, count int) {
+	if b == nil || count <= 0 {
+		return
+	}
 	w, h := b.DisplaySize()
 	cx, cy := b.X, b.Y-h*0.72
 	if b.State == StateHeld {
@@ -1270,11 +1605,14 @@ func (b *CatActor) SpawnParticles(kind PetParticleKind, count int) {
 }
 
 func (b *CatActor) UpdateCursor(px, py, now float64) {
-	moved := math.Hypot(px-b.CursorX, py-b.CursorY) > 2.0
+	if b == nil || !isFiniteFloat(px) || !isFiniteFloat(py) || !isFiniteFloat(now) {
+		return
+	}
+	moved := !isFiniteFloat(b.CursorX) || !isFiniteFloat(b.CursorY) || math.Hypot(px-b.CursorX, py-b.CursorY) > 2.0
 	b.CursorX, b.CursorY = px, py
 	if moved {
 		b.CursorUpdatedAt = now
-		if b.Atlas != nil && b.Atlas.HasGazeRows {
+		if b.hasGaze() {
 			b.MarkDirty()
 		}
 		_, h := b.DisplaySize()
@@ -1283,11 +1621,18 @@ func (b *CatActor) UpdateCursor(px, py, now float64) {
 			b.LastNearCursorAt = now
 			b.LastInteractAt = now
 			if b.State == StateNapping && b.ExternalStatus == "IDLE" {
-				// 从 >240s 日常熟睡中因鼠标靠近温和醒来进入趴卧陪伴态
+				// 从 >240s 日常熟睡中因鼠标靠近温和醒来进入趴卧陪伴态（无 read 时保持端坐）
 				b.transition(StateResting)
-				b.RelaxElapsed = 105.0
+				if b.hasRead() {
+					b.RelaxElapsed = 105.0
+				} else {
+					b.RelaxElapsed = 0
+				}
 				b.MarkDirty()
 			} else if b.OnWindowPerch || b.RelaxElapsed >= 90.0 {
+				if !b.hasRead() && !b.hasSleep() && b.RelaxElapsed > 240.0 {
+					b.RelaxElapsed = 0
+				}
 				b.MarkDirty()
 			}
 		}
@@ -1301,12 +1646,25 @@ func (b *CatActor) UpdateCursor(px, py, now float64) {
 			if dist := math.Hypot(px-b.LastHoverX, py-b.LastHoverY); dist > 1.5 && dist < 80 {
 				b.PetStrokePx += dist
 				if b.PetStrokePx >= 76 && (now-b.LastPurrAt) >= 0.75 {
-					b.PetStrokePx, b.LastPurrAt, b.PettingUntil = 0, now, now+b.Atlas.TimedRowTotalSec(3, pawWaveFrameMs)
+					b.PetStrokePx, b.LastPurrAt = 0, now
 					b.LastInteractAt, b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = now, 0, -1, -1
 					if b.State == StateNapping && b.ExternalStatus == "IDLE" {
 						b.transition(StateResting)
 					}
-					b.SquashVel += 0.45
+					if b.hasWave() {
+						b.PettingUntil = now + b.Atlas.TimedRowTotalSec(3, pawWaveFrameMs)
+						if !b.isSingle() {
+							b.SquashVel += 0.45
+						}
+					} else {
+						b.PettingUntil = -99
+						if !b.isSingle() {
+							b.SquashVel += 0.35
+							if b.hasBlink() && b.BlinkStartAt < 0 {
+								b.BlinkStartAt = b.ElapsedT
+							}
+						}
+					}
 					b.SpawnParticles(ParticleHeart, 2)
 				}
 			}
@@ -1319,6 +1677,9 @@ func (b *CatActor) UpdateCursor(px, py, now float64) {
 }
 
 func (b *CatActor) PointerDown(px, py, now float64) {
+	if b == nil || !isFiniteFloat(px) || !isFiniteFloat(py) || !isFiniteFloat(now) {
+		return
+	}
 	b.Pressing, b.PressStartAt, b.PressX, b.PressY = true, now, px, py
 	b.LastInteractAt, b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = now, 0, -1, -1
 	b.holdSamples = append(b.holdSamples[:0], holdSample{t: now, x: px, y: py})
@@ -1329,6 +1690,9 @@ func (b *CatActor) PointerDown(px, py, now float64) {
 }
 
 func (b *CatActor) PointerMove(px, py, now float64) {
+	if b == nil || !isFiniteFloat(px) || !isFiniteFloat(py) || !isFiniteFloat(now) {
+		return
+	}
 	if !b.Pressing {
 		b.UpdateCursor(px, py, now)
 		return
@@ -1370,15 +1734,33 @@ func (b *CatActor) engageHold(px, py float64) {
 }
 
 func (b *CatActor) PointerUp(px, py, now float64) bool {
+	if b == nil {
+		return false
+	}
+	if !isFiniteFloat(px) || !isFiniteFloat(py) || !isFiniteFloat(now) {
+		if b.Pressing || b.State == StateHeld {
+			b.Pressing = false
+			b.sanitizeCoordinates()
+			b.Y, b.VX, b.VY = b.ActiveFloorY(), 0, 0
+			if b.OnWindowPerch {
+				b.transition(StatePerched)
+			} else {
+				b.transition(StateResting)
+			}
+			b.MarkDirty()
+		}
+		return false
+	}
 	wasHeld := b.State == StateHeld
 	b.Pressing = false
 	b.LastInteractAt, b.RelaxElapsed = now, 0
 	b.MarkDirty()
 	if wasHeld {
+		b.sanitizeCoordinates()
 		vx, vy := 0.0, 0.0
 		if len(b.holdSamples) >= 2 {
 			first, last := b.holdSamples[0], b.holdSamples[len(b.holdSamples)-1]
-			if dt := last.t - first.t; dt > 0.01 {
+			if dt := last.t - first.t; dt > 0.01 && isFiniteFloat(dt) {
 				vx, vy = clampFloat((last.x-first.x)/dt, -900, 900), clampFloat((last.y-first.y)/dt, -950, 950)
 			}
 		}
@@ -1392,13 +1774,22 @@ func (b *CatActor) PointerUp(px, py, now float64) bool {
 			math.Abs(b.Y-b.ActiveTopBar.TopY) <= 44.0 {
 			b.OnWindowPerch, b.Y, b.VX, b.VY = true, b.ActiveTopBar.TopY, 0, 0
 			b.transition(StatePerched)
-			b.SquashVel += 1.3
+			if !b.isSingle() {
+				b.SquashVel += 1.3
+			}
 			return false
 		}
 		if b.Y >= b.FloorY {
 			b.Y, b.VX, b.VY = b.FloorY, 0, 0
-			b.transition(StateTouchdown)
-			b.SquashVel += 1.4
+			if !b.hasFullJump() {
+				b.transition(StateResting)
+				if !b.isSingle() {
+					b.SquashVel += 1.1
+				}
+			} else {
+				b.transition(StateTouchdown)
+				b.SquashVel += 1.4
+			}
 		} else {
 			b.VX, b.VY = vx*0.72, vy*0.72
 			b.transition(StateAirborne)
@@ -1416,13 +1807,54 @@ func (b *CatActor) PointerUp(px, py, now float64) bool {
 }
 
 func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicked, doubleClicked bool) {
-	if dt <= 0 {
+	if b == nil {
+		return false, false
+	}
+	b.sanitizeCoordinates()
+	if !isFiniteFloat(dt) || !isFiniteFloat(now) || dt <= 0 {
 		return false, false
 	}
 	dt = clampFloat(dt, 0.001, 0.05)
 	b.ElapsedT += dt
 	b.StateElapsed += dt
 	b.StatusElapsed += dt
+
+	isSingle := b.isSingle()
+
+	// 异常状态自愈：若猫咪不具备对应动作能力却处于受限状态，立即平稳回落
+	if (b.State == StateStrolling || b.State == StateSprinting) && !b.hasWalk() {
+		if b.OnWindowPerch {
+			b.transition(StatePerched)
+		} else {
+			b.transition(StateResting)
+		}
+	}
+	if b.State == StateNapping && !b.canEnterNapping() {
+		if b.OnWindowPerch {
+			b.transition(StatePerched)
+		} else {
+			b.transition(StateResting)
+		}
+	}
+	if b.State == StateDazed && !b.hasTilt() {
+		if b.OnWindowPerch {
+			b.transition(StatePerched)
+		} else {
+			b.transition(StateResting)
+		}
+	}
+	if b.Gesture == GesturePawWave && !b.hasWave() {
+		b.Gesture, b.GestureElapsed = GestureNone, 0
+	}
+	if !b.hasBlink() {
+		b.BlinkStartAt = -1
+	}
+	if !b.hasYarn() {
+		b.IdlePlayUntil = -1
+	}
+	if !b.hasTilt() {
+		b.IdleTiltUntil = -1
+	}
 
 	if b.PendingClickAt > 0 && now >= b.PendingClickAt {
 		cnt := b.ClickCount
@@ -1431,16 +1863,35 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		b.MarkDirty()
 		if cnt >= 2 {
 			doubleClicked = true
-			b.beginSmallHop(495, (rand.Float64()-0.5)*65)
-			b.SpawnParticles(ParticleHeart, 3)
+			if isSingle {
+				b.SpawnParticles(ParticleHeart, 2)
+			} else if b.hasHop() || b.hasFullJump() {
+				b.beginSmallHop(495, (rand.Float64()-0.5)*65)
+				b.SpawnParticles(ParticleHeart, 3)
+			} else {
+				// 2A: !HasFullJump && !HasHopCell 禁止双击腾空，原地冒爱心 + 轻微弹性回弹
+				if b.State == StateNapping {
+					b.transition(StateResting)
+				}
+				b.SquashVel += 0.35
+				b.SpawnParticles(ParticleHeart, 2)
+			}
 		} else {
 			singleClicked = true
 			if b.State == StateNapping {
 				b.transition(StateResting)
 			}
-			b.SquashVel += 0.45
-			b.TriggerGesture(GesturePawWave)
-			b.SpawnParticles(ParticleHeart, 1)
+			if now >= b.ClickCooldownUntil {
+				b.ClickCooldownUntil = now + 1.5
+				if isSingle {
+					b.SpawnParticles(ParticleHeart, 1)
+				} else {
+					b.SquashVel += 0.35
+					if b.hasBlink() && b.BlinkStartAt < 0 {
+						b.BlinkStartAt = b.ElapsedT
+					}
+				}
+			}
 		}
 	}
 	if b.Gesture != GestureNone {
@@ -1460,8 +1911,8 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		}
 	}
 
-	// 桌面底部三段渐进放松计时（0..90s 端坐+微事件 -> 90..240s 趴卧陪伴 -> >240s 熟睡）
-	if b.ExternalStatus == "IDLE" && !b.OnWindowPerch && !b.Pressing &&
+	// 桌面底部三段渐进放松计时（单图速成不切压扁睡姿、不触发多余小动作）
+	if !isSingle && b.ExternalStatus == "IDLE" && !b.OnWindowPerch && !b.Pressing &&
 		b.State != StateHeld && b.State != StateAirborne && now >= b.PettingUntil {
 		if (now - b.LastNearCursorAt) >= 3.0 {
 			prevRelax := b.RelaxElapsed
@@ -1470,19 +1921,19 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 				b.MarkDirty()
 			}
 		}
-		if b.RelaxElapsed > 240.0 && b.State == StateResting {
+		if b.RelaxElapsed > 240.0 && b.State == StateResting && b.canEnterNapping() {
 			b.transition(StateNapping)
 		}
 		if b.RelaxElapsed < 90.0 && b.State == StateResting && b.Gesture == GestureNone && b.ElapsedT >= b.NextMicroEventAt {
 			b.NextMicroEventAt = b.ElapsedT + 45.0 + rand.Float64()*75.0
 			if (now-b.LastInteractAt) >= 15.0 && temperament != "quiet" {
 				u := rand.Float64()
-				hasYarn := b.Atlas != nil && b.Atlas.HasYarnRow
+				hasYarn := b.hasYarn()
 				if hasYarn && u < 0.25 {
 					b.IdlePlayStartAt = b.ElapsedT
 					b.IdlePlayUntil = b.ElapsedT + 6.0 + rand.Float64()*3.0
 					b.MarkDirty()
-				} else if roam == "free" && ((hasYarn && u >= 0.25 && u < 0.40) || (!hasYarn && u < 0.15)) {
+				} else if roam == "free" && b.hasWalk() && ((hasYarn && u >= 0.25 && u < 0.40) || (!hasYarn && u < 0.15)) {
 					dir := 1.0
 					if rand.Intn(2) == 0 {
 						dir = -1.0
@@ -1498,15 +1949,16 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 					}
 					b.DestinationX = target
 					b.transition(StateSprinting)
-				} else if roam == "free" && u >= 0.40 && u < 0.55 {
+				} else if roam == "free" && (b.hasHop() || b.hasFullJump()) && u >= 0.40 && u < 0.55 {
 					b.beginSmallHop(485+rand.Float64()*30, (rand.Float64()-0.5)*45)
 				} else {
-					if rand.Intn(2) == 0 {
+					if b.hasTilt() && (!b.hasBlink() || rand.Intn(2) == 0) {
 						b.IdleTiltUntil = b.ElapsedT + 1.35
-					} else if b.BlinkStartAt < 0 {
+						b.MarkDirty()
+					} else if b.hasBlink() && b.BlinkStartAt < 0 {
 						b.BlinkStartAt = b.ElapsedT
+						b.MarkDirty()
 					}
-					b.MarkDirty()
 				}
 			}
 		}
@@ -1540,7 +1992,10 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 			b.HoldSmoothVX = 0
 		}
 		b.HoldVX, b.HoldVY, b.X = b.HoldSmoothVX, rawVY, b.HoldX
-		squashTarget, swayTarget = -0.06, clampFloat(-b.HoldSmoothVX*0.032, -16.0, 16.0)
+		squashTarget = -0.06
+		if b.hasCustomHold() {
+			swayTarget = clampFloat(-b.HoldSmoothVX*0.032, -16.0, 16.0)
+		}
 	case StateAirborne:
 		b.MarkDirty()
 		prevY := b.Y
@@ -1589,8 +2044,21 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 					b.SpawnParticles(ParticleDust, 3)
 				}
 				if b.Flight == FlightToss && impact > dazeImpactThreshold {
-					b.transition(StateDazed)
 					b.SpawnParticles(ParticleStar, 3)
+					if b.hasTilt() {
+						b.transition(StateDazed)
+					} else if b.OnWindowPerch {
+						b.transition(StatePerched)
+					} else {
+						b.transition(StateResting)
+					}
+				} else if !b.hasFullJump() {
+					// 2A: 未提供完整四段大跳时，自由落体落地跳过 StateTouchdown 直接回 StateResting/StatePerched
+					if b.OnWindowPerch {
+						b.transition(StatePerched)
+					} else {
+						b.transition(StateResting)
+					}
 				} else if b.OnWindowPerch && b.Flight != FlightLeap {
 					b.transition(StatePerched)
 				} else {
@@ -1600,8 +2068,9 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		}
 	case StateCoiling:
 		b.MarkDirty()
-		squashTarget = 0.26
-		if b.StateElapsed >= 0.18 {
+		// 轻量 0.06s 原地微压弹性起势（直接基于端坐弹性压缩，去掉生硬冗长的静态蓄力蹲图）
+		squashTarget = 0.14
+		if b.StateElapsed >= 0.06 {
 			if b.CoilLaunchVx < -15.0 {
 				b.Facing = -1
 			} else if b.CoilLaunchVx > 15.0 {
@@ -1613,8 +2082,8 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		}
 	case StateTouchdown:
 		b.MarkDirty()
-		squashTarget = 0.18
-		if b.StateElapsed >= 0.20 {
+		squashTarget = 0.16
+		if !b.hasFullJump() || b.StateElapsed >= 0.16 {
 			if b.OnWindowPerch {
 				b.transition(StatePerched)
 			} else {
@@ -1635,6 +2104,15 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 			b.transition(StateResting)
 		}
 	case StateStrolling, StateSprinting:
+		if !b.hasWalk() {
+			b.Y = floor
+			if b.OnWindowPerch {
+				b.transition(StatePerched)
+			} else {
+				b.transition(StateResting)
+			}
+			break
+		}
 		b.MarkDirty()
 		b.Y = floor
 		speed := strollSpeed
@@ -1671,6 +2149,14 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		}
 	case StateNapping:
 		b.Y = floor
+		if !b.canEnterNapping() {
+			if b.OnWindowPerch {
+				b.transition(StatePerched)
+			} else {
+				b.transition(StateResting)
+			}
+			break
+		}
 		b.NextSleepZAt -= dt
 		if b.NextSleepZAt <= 0 {
 			b.NextSleepZAt = 1.60
@@ -1687,37 +2173,57 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		}
 	}
 
-	b.SwayVel += ((swayTarget-b.SwayAngle)*155.0 - b.SwayVel*14.5) * dt
-	b.SwayAngle += b.SwayVel * dt
-	if math.Abs(b.SwayAngle) < 0.05 && math.Abs(b.SwayVel) < 0.1 && swayTarget == 0 {
-		b.SwayAngle, b.SwayVel = 0, 0
+	if isSingle {
+		squashTarget, swayTarget = 0, 0
+		b.Squash, b.SquashVel, b.SwayAngle, b.SwayVel, b.BlinkStartAt = 0, 0, 0, 0, -1
+		if b.State == StateDazed || b.State == StateTouchdown || b.State == StateCelebrating ||
+			b.State == StateNapping || b.State == StateStrolling || b.State == StateSprinting {
+			if b.OnWindowPerch {
+				b.transition(StatePerched)
+			} else {
+				b.transition(StateResting)
+			}
+		}
 	} else {
-		b.MarkDirty()
-	}
-
-	b.SquashVel += ((squashTarget-b.Squash)*squashStiffness - b.SquashVel*squashDamping) * dt
-	b.Squash += b.SquashVel * dt
-	if math.Abs(b.Squash) < 0.001 && math.Abs(b.SquashVel) < 0.005 && squashTarget == 0 {
-		b.Squash, b.SquashVel = 0, 0
-	} else {
-		b.MarkDirty()
-	}
-	if b.Gesture == GestureNod {
-		b.Squash += math.Sin((b.GestureElapsed/math.Max(0.01, b.GestureDuration))*math.Pi*2.0) * 0.05
-		b.MarkDirty()
-	}
-
-	inCrouchCompanion := b.isCompanionCrouchActive(now)
-	if (b.State == StateResting || b.State == StatePerched) && b.Gesture == GestureNone && !inCrouchCompanion {
-		if b.BlinkStartAt < 0 && b.ElapsedT >= b.BlinkNextAt {
-			b.BlinkStartAt = b.ElapsedT
+		b.SwayVel += ((swayTarget-b.SwayAngle)*155.0 - b.SwayVel*14.5) * dt
+		b.SwayAngle += b.SwayVel * dt
+		if math.Abs(b.SwayAngle) < 0.05 && math.Abs(b.SwayVel) < 0.1 && swayTarget == 0 {
+			b.SwayAngle, b.SwayVel = 0, 0
+		} else {
 			b.MarkDirty()
 		}
-		if b.BlinkStartAt >= 0 {
+
+		b.SquashVel += ((squashTarget-b.Squash)*squashStiffness - b.SquashVel*squashDamping) * dt
+		b.Squash += b.SquashVel * dt
+		if math.Abs(b.Squash) < 0.001 && math.Abs(b.SquashVel) < 0.005 && squashTarget == 0 {
+			b.Squash, b.SquashVel = 0, 0
+		} else {
 			b.MarkDirty()
-			if b.ElapsedT-b.BlinkStartAt >= 0.36 {
-				b.BlinkStartAt, b.BlinkNextAt = -1, b.ElapsedT+3.0+rand.Float64()*2.0
+		}
+		if b.Gesture == GestureNod {
+			b.Squash += math.Sin((b.GestureElapsed/math.Max(0.01, b.GestureDuration))*math.Pi*2.0) * 0.05
+			b.MarkDirty()
+		}
+
+		inCrouchCompanion := b.isCompanionCrouchActive(now)
+		inDeepCalmFallback := !b.canEnterNapping() && (b.ExternalStatus == "WAITING" || (!b.OnWindowPerch && b.ExternalStatus == "IDLE" && b.RelaxElapsed > 240.0))
+		if b.hasBlink() && (b.State == StateResting || b.State == StatePerched) && b.Gesture == GestureNone && !inCrouchCompanion && !inDeepCalmFallback {
+			if b.BlinkStartAt < 0 && b.ElapsedT >= b.BlinkNextAt {
+				b.BlinkStartAt = b.ElapsedT
+				b.MarkDirty()
 			}
+			if b.BlinkStartAt >= 0 {
+				b.MarkDirty()
+				blinkDur := 0.36
+				if b.Atlas != nil {
+					blinkDur = b.Atlas.TimedRowTotalSec(0, blinkFrameMs)
+				}
+				if b.ElapsedT-b.BlinkStartAt >= blinkDur {
+					b.BlinkStartAt, b.BlinkNextAt = -1, b.ElapsedT+3.0+rand.Float64()*2.0
+				}
+			}
+		} else if inDeepCalmFallback {
+			b.BlinkStartAt = -1
 		}
 	}
 
@@ -1726,17 +2232,21 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		kept := b.Particles[:0]
 		for _, p := range b.Particles {
 			p.Age += dt
-			if p.Age < p.Life {
+			if p.Age < p.Life && isFiniteFloat(p.X) && isFiniteFloat(p.Y) {
 				p.X += p.VX * dt
 				p.Y += p.VY * dt
 				if p.Kind == ParticleHeart || p.Kind == ParticleZ {
 					p.X += math.Sin(p.Age*4.0+p.Phase) * 14 * dt
 				}
-				kept = append(kept, p)
+				if isFiniteFloat(p.X) && isFiniteFloat(p.Y) {
+					kept = append(kept, p)
+				}
 			}
 		}
 		b.Particles = kept
 	}
+
+	b.sanitizeCoordinates()
 
 	if b.Atlas != nil && (b.State == StateResting || b.State == StatePerched) {
 		r, c, m := b.selectCell(now, temperament)
@@ -1761,7 +2271,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 }
 
 func (b *CatActor) isCompanionCrouchActive(now float64) bool {
-	if b == nil || b.Pressing || b.Gesture != GestureNone || now < b.PettingUntil {
+	if b == nil || !b.hasRead() || b.Pressing || b.Gesture != GestureNone || now < b.PettingUntil {
 		return false
 	}
 	if (now - b.LastNearCursorAt) < 3.0 {
@@ -1778,6 +2288,9 @@ func (b *CatActor) isCompanionCrouchActive(now float64) bool {
 }
 
 func (b *CatActor) beginSmallHop(hopVy, vx float64) {
+	if b == nil || (!b.hasHop() && !b.hasFullJump()) {
+		return
+	}
 	// 小跳（Small Hop）：严格限制上升高度在 40–70pt，起跳干脆轻快、绝不走夸张大飞扑
 	hopVy = clampFloat(hopVy, 465.0, 525.0)
 	b.OnWindowPerch = false
@@ -1794,25 +2307,36 @@ func (b *CatActor) beginSmallHop(hopVy, vx float64) {
 }
 
 func (b *CatActor) beginCoilLeap(jumpVy, vx float64) {
-	// 大跳（Big Leap）：严格保持高弧飞跃上升高度在 140–420pt，先进入明显蓄力下蹲 StateCoiling
+	if b == nil || (!b.hasHop() && !b.hasFullJump()) {
+		return
+	}
+	// 大跳（Big Leap）：保持高弧飞跃上升高度在 140–420pt，以极短 0.06s 端坐弹性微压自然衔接流畅四段弧线
 	jumpVy = clampFloat(jumpVy, 825.0, 1320.0)
 	b.OnWindowPerch = false
 	b.CoilLaunchVy, b.CoilLaunchVx = jumpVy, vx
-	b.Squash = math.Max(b.Squash, 0.14)
-	b.SquashVel = math.Max(b.SquashVel, 1.8)
+	b.Squash = math.Max(b.Squash, 0.10)
+	b.SquashVel = math.Max(b.SquashVel, 1.4)
 	b.transition(StateCoiling)
 	b.MarkDirty()
 }
 
 func (b *CatActor) decideRoam(temperament string, minX, maxX float64) {
+	if b == nil {
+		return
+	}
 	working := isActiveWork(b.ExternalStatus)
 	if temperament == "lively" {
 		b.NextDecisionAt = b.ElapsedT + 8.0 + rand.Float64()*8.0
 	} else {
 		b.NextDecisionAt = b.ElapsedT + 24.0 + rand.Float64()*22.0
 	}
+	// 1A: 单图猫保留呼吸与拖拽/窗顶/抚摸/点击，绝不自己平移滑冰
+	if b.isSingle() {
+		return
+	}
 	w, _ := b.DisplaySize()
-	if !b.OnWindowPerch && b.PerchAllowed && b.ActiveTopBar.Valid && rand.Float64() < 0.34 {
+	// 2A: 仅在 HasFullJump == true 时允许自主跃上活动窗口顶边
+	if b.hasFullJump() && !b.OnWindowPerch && b.PerchAllowed && b.ActiveTopBar.Valid && rand.Float64() < 0.22 {
 		barW, dy := b.ActiveTopBar.Right-b.ActiveTopBar.Left, b.FloorY-b.ActiveTopBar.TopY
 		if barW >= w*1.4 && dy >= 40 && dy <= 420 {
 			targetX := clampFloat(b.X, b.ActiveTopBar.Left+w*0.5, b.ActiveTopBar.Right-w*0.5)
@@ -1825,7 +2349,7 @@ func (b *CatActor) decideRoam(temperament string, minX, maxX float64) {
 		}
 	}
 	roll := rand.Float64()
-	if roll < 0.72 {
+	if b.hasWalk() && roll < 0.66 {
 		dir := 1.0
 		if rand.Intn(2) == 0 {
 			dir = -1.0
@@ -1848,9 +2372,14 @@ func (b *CatActor) decideRoam(temperament string, minX, maxX float64) {
 		} else {
 			b.transition(StateStrolling)
 		}
-	} else if !working && roll < 0.84 {
+		return
+	}
+	if !working && (b.hasHop() || b.hasFullJump()) && ((b.hasWalk() && roll >= 0.66 && roll < 0.84) || (!b.hasWalk() && roll < 0.30)) {
 		b.beginSmallHop(485+rand.Float64()*35, (rand.Float64()-0.5)*50)
-	} else if !working && temperament == "lively" && roll < 0.90 && (maxX-minX) >= 220 {
+		return
+	}
+	// 2A: 平地远距大跳同样严格限定 HasFullJump == true
+	if b.hasFullJump() && !working && temperament == "lively" && roll >= 0.84 && roll < 0.90 && (maxX-minX) >= 220 {
 		dir := 1.0
 		if b.X > (minX+maxX)*0.5 {
 			dir = -1.0
@@ -1860,8 +2389,14 @@ func (b *CatActor) decideRoam(temperament string, minX, maxX float64) {
 		tFlight := (2.0 * leapVy) / gravityAccel
 		vx := clampFloat((target-b.X)/math.Max(0.45, tFlight), -320, 320)
 		b.beginCoilLeap(leapVy, vx)
-	} else {
-		b.TriggerGesture(GesturePawWave)
+		return
+	}
+	if !working && b.hasTilt() && (!b.hasBlink() || rand.Intn(2) == 0) {
+		b.IdleTiltUntil = b.ElapsedT + 1.35
+		b.MarkDirty()
+	} else if b.hasBlink() && b.BlinkStartAt < 0 {
+		b.BlinkStartAt = b.ElapsedT
+		b.MarkDirty()
 	}
 }
 
@@ -1909,31 +2444,62 @@ func (b *CatActor) CurrentPose(now float64, temperament string) PetPose {
 }
 
 func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFrame bool) PetPose {
+	if b == nil {
+		return PetPose{}
+	}
+	b.sanitizeCoordinates()
+	if !isFiniteFloat(now) {
+		now = b.ElapsedT
+	}
 	row, col, mirrored := b.selectCell(now, temperament)
 	if b.Atlas != nil {
 		row, col = b.Atlas.ResolveNonEmptyCell(row, col)
 	}
 	baseW, baseH := b.DisplaySize()
 
+	isSingle := b.isSingle()
 	calm := (b.State == StateResting || b.State == StatePerched || b.State == StateNapping) && b.Gesture == GestureNone
 	breath := 0.0
 	if calm {
-		breath = math.Sin(b.ElapsedT*2.3) * 0.012
+		if isSingle {
+			breath = math.Sin(b.ElapsedT*1.8) * 0.006
+		} else {
+			breath = math.Sin(b.ElapsedT*2.3) * 0.012
+		}
 	}
-	sx, sy := 1.0+b.Squash*0.22-breath*0.45, 1.0-b.Squash*0.20+breath
-	if b.Gesture == GestureTwirl {
-		sx *= math.Abs(math.Cos((b.GestureElapsed/math.Max(0.01, b.GestureDuration))*math.Pi*2.0))*0.85 + 0.15
+	var sx, sy float64
+	if isSingle {
+		sx, sy = 1.0, 1.0+breath
+	} else {
+		sx, sy = 1.0+b.Squash*0.22-breath*0.45, 1.0-b.Squash*0.20+breath
+		if b.Gesture == GestureTwirl {
+			sx *= math.Abs(math.Cos((b.GestureElapsed/math.Max(0.01, b.GestureDuration))*math.Pi*2.0))*0.85 + 0.15
+		}
 	}
 
 	tilt := 0.0
-	if !softwareFrame && b.State == StateHeld {
-		tilt = clampFloat(b.SwayAngle*0.28, -5.0, 5.0)
-	}
-	if b.State == StateSprinting {
-		if b.Facing < 0 {
-			tilt -= 3.5
-		} else {
-			tilt += 3.5
+	if !isSingle {
+		if !softwareFrame && b.State == StateHeld && b.hasCustomHold() {
+			tilt = clampFloat(b.SwayAngle*0.28, -5.0, 5.0)
+		}
+		if b.State == StateSprinting && b.hasWalk() {
+			if b.Facing < 0 {
+				tilt -= 3.5
+			} else {
+				tilt += 3.5
+			}
+		} else if b.State == StateAirborne && (b.hasHop() || b.hasFullJump()) && b.Atlas != nil && b.Atlas.HasFrontJump && !b.Atlas.HasDirectionalJump {
+			if b.Flight == FlightLeap {
+				if b.VX > 15.0 {
+					tilt = clampFloat(4.0+(b.VX-15.0)/160.0*2.0, 4.0, 6.0)
+				} else if b.VX < -15.0 {
+					tilt = -clampFloat(4.0+(-b.VX-15.0)/160.0*2.0, 4.0, 6.0)
+				} else if math.Abs(b.VX) > 1.0 {
+					tilt = b.VX * (4.0 / 15.0)
+				}
+			} else if b.Flight == FlightHop && math.Abs(b.VX) > 2.0 {
+				tilt = clampFloat(b.VX*0.10, -4.0, 4.0)
+			}
 		}
 	}
 
@@ -2008,7 +2574,7 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 	}
 
 	var frame *image.NRGBA
-	if softwareFrame {
+	if softwareFrame && b.Atlas != nil {
 		frame = b.Atlas.ScaledFrame(row, col, mirrored, drawW, drawH, tilt)
 	}
 	return PetPose{
@@ -2021,16 +2587,26 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 	}
 }
 
-func (b *CatActor) jumpMirrored() bool {
+func (b *CatActor) isJumpLeftward() bool {
 	if b.State == StateCoiling {
 		return b.CoilLaunchVx < -15.0 || (math.Abs(b.CoilLaunchVx) <= 15.0 && b.Facing < 0)
 	}
 	return b.VX < -15.0 || (math.Abs(b.VX) <= 15.0 && b.Facing < 0)
 }
 
+func (b *CatActor) jumpMirrored() bool {
+	if b.Atlas != nil && (b.Atlas.HasDirectionalJump || b.Atlas.HasFrontJump) {
+		return false
+	}
+	return b.isJumpLeftward()
+}
+
 func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) {
+	if b == nil || b.Atlas == nil || b.isSingle() {
+		return 0, 0, false
+	}
 	if b.State == StateHeld {
-		if b.Atlas.HasHoldCell {
+		if b.hasCustomHold() {
 			col := 5
 			if b.HoldVX > 28 {
 				if b.Atlas.HasHoldSwayLeft {
@@ -2047,38 +2623,90 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 			}
 			return 4, col, false
 		}
-		return 4, 2, false
+		return 0, 0, false
 	}
 	if b.State == StateCoiling {
-		return 4, 0, b.jumpMirrored()
+		// 极短弹性起势直接保持自然端坐 (0,0)，去掉生硬突兀的静态蓄力蹲图
+		return 0, 0, false
 	}
 	if b.State == StateAirborne {
+		if !b.hasFullJump() && !b.hasHop() {
+			return 0, 0, false
+		}
+		if b.Atlas.HasDirectionalJump {
+			if b.Flight == FlightHop {
+				if b.hasDedicatedHop() {
+					return 4, 1, false
+				}
+				return 4, 0, false
+			}
+			if b.isJumpLeftward() {
+				return 4, 3, false
+			}
+			return 4, 2, false
+		}
+		if b.Atlas.HasFrontJump && !b.hasFullJump() {
+			if b.Flight == FlightHop {
+				return 4, 1, false
+			}
+			return 4, 2, false
+		}
 		mir := b.jumpMirrored()
 		if b.Flight == FlightHop {
-			if b.Atlas != nil && b.Atlas.HasFullJump {
+			if b.hasDedicatedHop() {
 				return 4, 1, mir
+			}
+			if b.hasFullJump() {
+				return 4, 0, mir
 			}
 			return 0, 0, false
 		}
-		if b.VY > 80 {
+		// 大跳流畅四段弧线：起跳上升 → 空中滞空 → 优雅扑落 → 稳健落地
+		if b.hasFullJump() {
+			if b.VY < -180 {
+				return 4, 0, mir
+			}
+			if b.VY > 120 {
+				return 4, 3, mir
+			}
+			return 4, 2, mir
+		}
+		if b.VY < -180 && b.hasHop() {
+			return 4, 1, mir
+		}
+		if b.VY > 120 {
 			return 4, 3, mir
 		}
 		return 4, 2, mir
 	}
 	if b.State == StateTouchdown {
+		if !b.hasFullJump() && !b.hasHop() {
+			return 0, 0, false
+		}
 		return 4, 4, b.jumpMirrored()
 	}
 	if b.State == StateDazed || b.ExternalStatus == "ERROR" || b.Gesture == GestureTremble {
-		t := b.ElapsedT
-		if b.State == StateDazed {
-			t = b.StateElapsed
+		if b.hasTilt() {
+			t := b.ElapsedT
+			if b.State == StateDazed {
+				t = b.StateElapsed
+			}
+			return 5, b.Atlas.PickTimedCol(5, dazedFrameMs, t, false), false
 		}
-		return 5, b.Atlas.PickTimedCol(5, dazedFrameMs, t, false), false
+		return 0, 0, false
 	}
 	if b.State == StateStrolling || b.State == StateSprinting {
+		if !b.hasWalk() {
+			return 0, 0, false
+		}
+		// 8 帧经典老猫（如 22/黄/大黑）保持 8.2/12.5 fps 原手感；4 帧追蝴蝶轻跑保持流畅 8.2/11.5 fps
+		isShortCycle := b.Atlas.Variant.WalkFrames > 1 && b.Atlas.Variant.WalkFrames <= 4
 		fps := 8.2
 		if b.State == StateSprinting {
 			fps = 12.5
+			if isShortCycle {
+				fps = 11.5
+			}
 		}
 		step := int(math.Floor(b.ElapsedT * fps))
 		if b.Facing < 0 {
@@ -2090,27 +2718,57 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 		return 1, b.Atlas.PickLoopCol(1, step), false
 	}
 	if b.State == StateCelebrating {
-		return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, b.StateElapsed, false), false
+		if b.hasWave() {
+			return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, b.StateElapsed, false), false
+		}
+		return 0, 0, false
 	}
 	if b.Gesture == GesturePawWave {
-		return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, b.GestureElapsed, true), false
+		if b.hasWave() {
+			return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, b.GestureElapsed, true), false
+		}
+		return 0, 0, false
 	}
 	if b.State == StateNapping || b.ExternalStatus == "WAITING" {
-		return 6, b.Atlas.PickTimedCol(6, napFrameMs, b.StateElapsed, false), false
+		if b.hasSleep() {
+			return 6, b.Atlas.PickTimedCol(6, napFrameMs, b.StateElapsed, false), false
+		}
+		if b.hasRead() {
+			return 8, b.Atlas.PickTimedCol(8, focusFrameMs, b.StateElapsed, false), false
+		}
+		return 0, 0, false
 	}
 	if isActiveWork(b.ExternalStatus) && b.State == StateResting && b.Gesture == GestureNone {
 		planned := planWorkActivity(b.ExternalStatus, temperament, b.StatusElapsed, b.ActorSeed)
 		switch planned.kind {
 		case workPlay:
-			return 7, b.Atlas.PickTimedCol(7, yarnPlayFrameMs, planned.localElapsed, false), false
+			if b.hasYarn() {
+				return 7, b.Atlas.PickTimedCol(7, yarnPlayFrameMs, planned.localElapsed, false), false
+			}
+			if b.hasRead() {
+				return 8, b.Atlas.PickTimedCol(8, focusFrameMs, planned.localElapsed, false), false
+			}
+			return 0, 0, false
 		case workFocus:
-			return 8, b.Atlas.PickTimedCol(8, focusFrameMs, planned.localElapsed, false), false
+			if b.hasRead() {
+				return 8, b.Atlas.PickTimedCol(8, focusFrameMs, planned.localElapsed, false), false
+			}
+			return 0, 0, false
 		case workRest:
-			return 6, b.Atlas.PickTimedCol(6, napFrameMs, planned.localElapsed, false), false
+			if b.hasSleep() {
+				return 6, b.Atlas.PickTimedCol(6, napFrameMs, planned.localElapsed, false), false
+			}
+			if b.hasRead() {
+				return 8, b.Atlas.PickTimedCol(8, focusFrameMs, planned.localElapsed, false), false
+			}
+			return 0, 0, false
 		case workGreet:
-			return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, planned.localElapsed, false), false
+			if b.hasWave() {
+				return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, planned.localElapsed, false), false
+			}
+			return 0, 0, false
 		case workGlance:
-			if b.Atlas.HasGazeRows {
+			if b.hasGaze() {
 				if planned.glanceSector < 8 {
 					return 9, planned.glanceSector, false
 				}
@@ -2119,20 +2777,20 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 			return 0, 0, false
 		}
 	}
-	if now < b.PettingUntil && b.State != StateNapping {
+	if now < b.PettingUntil && b.State != StateNapping && b.hasWave() {
 		return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, now-b.LastPurrAt, true), false
 	}
 
 	// 桌面底部 0..90s 自主微事件（自玩毛线 Row 7 / 轻歪头 Row 5）
 	if !b.OnWindowPerch && b.ExternalStatus == "IDLE" && b.State == StateResting && b.Gesture == GestureNone {
-		if b.IdlePlayUntil > 0 && b.ElapsedT < b.IdlePlayUntil && b.Atlas.HasYarnRow {
+		if b.IdlePlayUntil > 0 && b.ElapsedT < b.IdlePlayUntil && b.hasYarn() {
 			tPlay := b.ElapsedT
 			if b.IdlePlayStartAt > 0 && b.ElapsedT >= b.IdlePlayStartAt {
 				tPlay = b.ElapsedT - b.IdlePlayStartAt
 			}
 			return 7, b.Atlas.PickTimedCol(7, yarnPlayFrameMs, tPlay, false), false
 		}
-		if b.IdleTiltUntil > 0 && b.ElapsedT < b.IdleTiltUntil {
+		if b.IdleTiltUntil > 0 && b.ElapsedT < b.IdleTiltUntil && b.hasTilt() {
 			return 5, b.Atlas.PickTimedCol(5, dazedFrameMs, b.ElapsedT, false), false
 		}
 	}
@@ -2147,7 +2805,7 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 	}
 
 	isCalm := (b.State == StateResting || b.State == StatePerched) && b.Gesture == GestureNone
-	if isCalm && b.Atlas.HasGazeRows && !b.HitTest(b.CursorX, b.CursorY) && (now-b.LastPurrAt) >= 1.8 && (now-b.CursorUpdatedAt) <= 2.2 {
+	if isCalm && b.hasGaze() && !b.HitTest(b.CursorX, b.CursorY) && (now-b.LastPurrAt) >= 1.8 && (now-b.CursorUpdatedAt) <= 2.2 {
 		_, h := b.DisplaySize()
 		dx, dyUp := b.CursorX-b.X, (b.Y-h*0.68)-b.CursorY
 		dist, maxDist := math.Hypot(dx, dyUp), 360.0
@@ -2177,7 +2835,7 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 		b.PrevGazeSector = -1
 	}
 
-	if b.BlinkStartAt >= 0 {
+	if b.BlinkStartAt >= 0 && b.hasBlink() {
 		be := b.ElapsedT - b.BlinkStartAt
 		total := b.Atlas.TimedRowTotalSec(0, blinkFrameMs)
 		if be >= total {
@@ -2323,7 +2981,14 @@ func FrameIntervalMsForFps(fps int, active bool) int {
 	return FrameIntervalMsForMotion(fps, false, active)
 }
 
+func isFiniteFloat(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 func clampInt(v, lo, hi int) int {
+	if hi < lo {
+		hi = lo
+	}
 	if v < lo {
 		return lo
 	}
@@ -2332,7 +2997,22 @@ func clampInt(v, lo, hi int) int {
 	}
 	return v
 }
+
 func clampFloat(v, lo, hi float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, -1) {
+		if hi < lo {
+			hi = lo
+		}
+		return lo
+	} else if math.IsInf(v, 1) {
+		if hi < lo {
+			hi = lo
+		}
+		return hi
+	}
+	if hi < lo {
+		hi = lo
+	}
 	if v < lo {
 		return lo
 	}
@@ -2341,12 +3021,14 @@ func clampFloat(v, lo, hi float64) float64 {
 	}
 	return v
 }
+
 func minInt(a, b int) int {
 	if a < b {
 		return a
 	}
 	return b
 }
+
 func maxInt(a, b int) int {
 	if a > b {
 		return a

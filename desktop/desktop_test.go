@@ -1662,7 +1662,7 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 
 	// 验证工坊 HTML / JS 文案彻底更新为通俗表达，零旧黑话残留
 	htmlBody := recReq(http.MethodGet, "/workshop", "").Body.String()
-	if !strings.Contains(htmlBody, "当前正从临时目录运行，建议拖进「应用程序」后再一键接入，避免以后移动位置失效") {
+	if !strings.Contains(htmlBody, "当前正从临时目录运行，建议拖进「应用程序」后再接入") {
 		t.Fatalf("expected updated temporary dir notice in workshop/index.html")
 	}
 	appJS := recReq(http.MethodGet, "/workshop/app.js", "").Body.String()
@@ -2463,26 +2463,17 @@ func TestDirectionalJumpMirroring(t *testing.T) {
 	codexAtlas := ps.LoadTestDaheiAtlasHelper(t)
 	cat := NewCatActor("jump-codex-v2-8x11", codexAtlas, 0, 0, 1440, 900, 1.0, 700, false)
 
-	// 1) StateCoiling：看 CoilLaunchVx < -15 || (|CoilLaunchVx|<=15 && Facing<0)
+	// 1) StateCoiling：极短 0.06s 原地端坐微压弹性起势（直接保持 (0,0) 不切怪异静态蓄力蹲图，mirrored=false）
 	cat.State = StateCoiling
 	cat.Facing = 1
 	cat.CoilLaunchVx = -120
-	if _, _, mir := cat.selectCell(1.0, "daily"); !mir {
-		t.Fatal("StateCoiling CoilLaunchVx=-120: expected mirrored=true")
+	if r, c, mir := cat.selectCell(1.0, "daily"); r != 0 || c != 0 || mir {
+		t.Fatalf("StateCoiling CoilLaunchVx=-120: expected (0,0) mirrored=false, got (%d,%d) mir=%v", r, c, mir)
 	}
 	cat.Facing = -1
 	cat.CoilLaunchVx = 120
-	if _, _, mir := cat.selectCell(1.0, "daily"); mir {
-		t.Fatal("StateCoiling CoilLaunchVx=+120: expected mirrored=false")
-	}
-	cat.CoilLaunchVx = -8 // |CoilLaunchVx| <= 15 回退看 Facing
-	cat.Facing = -1
-	if _, _, mir := cat.selectCell(1.0, "daily"); !mir {
-		t.Fatal("StateCoiling |CoilLaunchVx|<=15 Facing=-1: expected mirrored=true")
-	}
-	cat.Facing = 1
-	if _, _, mir := cat.selectCell(1.0, "daily"); mir {
-		t.Fatal("StateCoiling |CoilLaunchVx|<=15 Facing=+1: expected mirrored=false")
+	if r, c, mir := cat.selectCell(1.0, "daily"); r != 0 || c != 0 || mir {
+		t.Fatalf("StateCoiling CoilLaunchVx=+120: expected (0,0) mirrored=false, got (%d,%d) mir=%v", r, c, mir)
 	}
 
 	// 2) StateAirborne（上升/顶点/下落）与 StateTouchdown：看 VX < -15 || (|VX|<=15 && Facing<0)
@@ -2621,40 +2612,74 @@ func TestStage2SmallHopVsBigLeapPhysicsAndMirroring(t *testing.T) {
 	t.Setenv("MEOW_PET_HOME", tmp)
 	ps := NewPackStore()
 
-	// 1) 老猫 / 大黑（无扩展跳跃帧 JumpFrames=0，HasFullJump=false）：小跳 40–70pt，绝不切大飞扑图 (4,2)，空中保持端坐 (0,0) + 轻度弹性拉伸，落地柔和微回弹
+	// 1) 新版内置默认大黑（完整 8 帧步态 / 4 帧毛线 / 8 向张望 / 4 帧大跳）：全套能力位均为 true，小跳 40–70pt 绝不切 (4,2)，空中展示独立轻巧小跳 (4,1)
 	daheiAtlas := ps.LoadTestDaheiAtlasHelper(t)
-	if daheiAtlas.HasFullJump || daheiAtlas.Variant.JumpFrames != 0 {
-		t.Fatalf("expected built-in dahei HasFullJump=false JumpFrames=0, got HasFullJump=%v JumpFrames=%d", daheiAtlas.HasFullJump, daheiAtlas.Variant.JumpFrames)
+	if !daheiAtlas.HasFullJump || daheiAtlas.Variant.JumpFrames != 4 || !daheiAtlas.HasHopCell ||
+		daheiAtlas.Variant.WalkFrames != 8 || daheiAtlas.Variant.YarnFrames != 4 || daheiAtlas.Variant.GazeDirs != 8 || !daheiAtlas.Asymmetric ||
+		!daheiAtlas.HasBlink || !daheiAtlas.HasWalk || !daheiAtlas.HasWave || !daheiAtlas.HasCustomHold ||
+		!daheiAtlas.HasTilt || !daheiAtlas.HasSleep || !daheiAtlas.HasYarnRow || !daheiAtlas.HasRead || !daheiAtlas.HasGazeRows {
+		t.Fatalf("expected updated built-in dahei all capabilities true (walk=8 yarn=4 gaze=8 jump=4), got variant=%+v flags(fullJump=%v hop=%v walk=%v blink=%v wave=%v hold=%v tilt=%v sleep=%v yarn=%v read=%v gaze=%v)",
+			daheiAtlas.Variant, daheiAtlas.HasFullJump, daheiAtlas.HasHopCell, daheiAtlas.HasWalk, daheiAtlas.HasBlink, daheiAtlas.HasWave,
+			daheiAtlas.HasCustomHold, daheiAtlas.HasTilt, daheiAtlas.HasSleep, daheiAtlas.HasYarnRow, daheiAtlas.HasRead, daheiAtlas.HasGazeRows)
 	}
-	for _, reqHopVy := range []float64{100.0, 495.0, 999.0} {
-		cat := NewCatActor("hop-legacy", daheiAtlas, 0, 0, 1440, 900, 1.0, 640, false)
-		floorY := cat.FloorY
-		cat.beginSmallHop(reqHopVy, -38.0)
-		if cat.State != StateAirborne || cat.Flight != FlightHop {
-			t.Fatalf("expected StateAirborne + FlightHop on beginSmallHop, got state=%v flight=%v", cat.State, cat.Flight)
-		}
-		maxHeight := 0.0
-		for step := 0; step < 120 && cat.State == StateAirborne; step++ {
-			r, c, _ := cat.selectCell(10.0+float64(step)*0.016, "daily")
-			if r == 4 && c == 2 {
-				t.Fatal("Small Hop must NEVER select big pounce frame (4,2)")
+	// 同时用合成老猫图集继续覆盖「老 8×11 猫仅带 Row 4 Col 1 独立小跳、JumpFrames=0」兼容路径
+	legacyHopSheet := image.NewNRGBA(image.Rect(0, 0, StandardCellW*8, StandardCellH*11))
+	for r := 0; r < 11; r++ {
+		for c := 0; c < 8; c++ {
+			col := color.NRGBA{40, 44, 52, 255}
+			if r == 4 && c == 1 {
+				col = color.NRGBA{230, 140, 60, 255}
 			}
-			if r != 0 || c != 0 {
-				t.Fatalf("legacy/12-frame cat Small Hop expected upright sitting Row 0 Col 0, got (%d,%d)", r, c)
-			}
-			cat.Step(0.016, 10.0+float64(step)*0.016, "off", "daily")
-			if h := floorY - cat.Y; h > maxHeight {
-				maxHeight = h
+			for y := 48; y < 196; y++ {
+				for x := 48; x < 144; x++ {
+					legacyHopSheet.SetNRGBA(c*StandardCellW+x, r*StandardCellH+y, col)
+				}
 			}
 		}
-		if maxHeight < 40.0 || maxHeight > 70.0 {
-			t.Fatalf("expected Small Hop peak height in [40, 70]pt (reqVy=%.0f), got %.2fpt", reqHopVy, maxHeight)
-		}
-		if cat.State != StateResting {
-			t.Fatalf("expected Small Hop to land directly into StateResting with gentle rebound, got %v", cat.State)
-		}
-		if cat.Squash <= 0.02 || cat.Squash > 0.22 {
-			t.Fatalf("expected gentle landing rebound squash on Small Hop, got %.4f", cat.Squash)
+	}
+	legacyHopRaw, err := encodePNGBytes(legacyHopSheet)
+	if err != nil {
+		t.Fatalf("encode legacyHopSheet: %v", err)
+	}
+	legacyHopAtlas := NewSpriteAtlas(PetVariant{
+		ID: "legacy-hop-cat", Name: "老猫小跳", Layout: "codex-v2-8x11",
+		FrameWidth: StandardCellW, FrameHeight: StandardCellH, Cols: 8, Rows: 11, WalkFrames: 0, JumpFrames: 0,
+	}, legacyHopRaw)
+	if legacyHopAtlas.HasFullJump || legacyHopAtlas.Variant.JumpFrames != 0 || !legacyHopAtlas.HasHopCell {
+		t.Fatalf("expected legacy 8x11 hop cat HasFullJump=false JumpFrames=0 HasHopCell=true, got HasFullJump=%v JumpFrames=%d HasHopCell=%v",
+			legacyHopAtlas.HasFullJump, legacyHopAtlas.Variant.JumpFrames, legacyHopAtlas.HasHopCell)
+	}
+	for _, atlasCase := range []*SpriteAtlas{daheiAtlas, legacyHopAtlas} {
+		for _, reqHopVy := range []float64{100.0, 495.0, 999.0} {
+			cat := NewCatActor("hop-legacy", atlasCase, 0, 0, 1440, 900, 1.0, 640, false)
+			floorY := cat.FloorY
+			cat.beginSmallHop(reqHopVy, -38.0)
+			if cat.State != StateAirborne || cat.Flight != FlightHop {
+				t.Fatalf("expected StateAirborne + FlightHop on beginSmallHop, got state=%v flight=%v", cat.State, cat.Flight)
+			}
+			maxHeight := 0.0
+			for step := 0; step < 120 && cat.State == StateAirborne; step++ {
+				r, c, _ := cat.selectCell(10.0+float64(step)*0.016, "daily")
+				if r == 4 && c == 2 {
+					t.Fatal("Small Hop must NEVER select big pounce frame (4,2)")
+				}
+				if r != 4 || c != 1 {
+					t.Fatalf("cat with distinct hop cell expected Row 4 Col 1, got (%d,%d)", r, c)
+				}
+				cat.Step(0.016, 10.0+float64(step)*0.016, "off", "daily")
+				if h := floorY - cat.Y; h > maxHeight {
+					maxHeight = h
+				}
+			}
+			if maxHeight < 40.0 || maxHeight > 70.0 {
+				t.Fatalf("expected Small Hop peak height in [40, 70]pt (reqVy=%.0f), got %.2fpt", reqHopVy, maxHeight)
+			}
+			if cat.State != StateResting {
+				t.Fatalf("expected Small Hop to land directly into StateResting with gentle rebound, got %v", cat.State)
+			}
+			if cat.Squash <= 0.02 || cat.Squash > 0.22 {
+				t.Fatalf("expected gentle landing rebound squash on Small Hop, got %.4f", cat.Squash)
+			}
 		}
 	}
 
@@ -2669,13 +2694,14 @@ func TestStage2SmallHopVsBigLeapPhysicsAndMirroring(t *testing.T) {
 		t.Fatalf("expected double click to trigger FlightHop, got dbl=%v state=%v flight=%v", dbl, clickCat.State, clickCat.Flight)
 	}
 
-	// 2) 含第 8 批「完整跳跃」扩展帧的新猫（JumpFrames=4，HasFullJump=true）：小跳空中展示 (4,1) jump_hop 且支持左右方向镜像，绝不切 (4,2)
+	// 2) 含第 8 批「完整跳跃」扩展帧的新猫（JumpFrames=4，HasFullJump=true）：小跳空中展示 (4,1) 且大跳走流畅四段弧线（起跳 (4,0) -> 滞空 (4,2) -> 扑落 (4,3) -> 落地 (4,4)），绝无生硬静态蓄力蹲图
 	fullPoses := map[string]*image.NRGBA{
-		"idle_open":   makeSolidPoseFixture(92, 132, 0, color.NRGBA{40, 44, 52, 255}),
-		"jump_crouch": makeSolidPoseFixture(108, 110, 0, color.NRGBA{210, 80, 40, 255}),
-		"jump_hop":    makeSolidPoseFixture(94, 126, 0, color.NRGBA{40, 195, 110, 255}),
-		"jump_leap":   makeSolidPoseFixture(136, 118, 0, color.NRGBA{45, 125, 230, 255}),
-		"jump_land":   makeSolidPoseFixture(112, 114, 0, color.NRGBA{195, 65, 175, 255}),
+		"idle_open": makeSolidPoseFixture(92, 132, 0, color.NRGBA{40, 44, 52, 255}),
+		"jump":      makeSolidPoseFixture(94, 126, 0, color.NRGBA{40, 195, 110, 255}),
+		"jump_rise": makeSolidPoseFixture(108, 118, 0, color.NRGBA{210, 80, 40, 255}),
+		"jump_apex": makeSolidPoseFixture(136, 118, 0, color.NRGBA{45, 125, 230, 255}),
+		"jump_fall": makeSolidPoseFixture(124, 122, 0, color.NRGBA{80, 155, 220, 255}),
+		"jump_land": makeSolidPoseFixture(112, 114, 0, color.NRGBA{195, 65, 175, 255}),
 	}
 	fullSheetBytes, err := encodePNGBytes(BuildProgressive8x11Sheet(fullPoses))
 	if err != nil {
@@ -2699,13 +2725,13 @@ func TestStage2SmallHopVsBigLeapPhysicsAndMirroring(t *testing.T) {
 		t.Fatalf("expected full-jump cat rightward Small Hop to select (4,1) mirrored=false, got (%d,%d) mir=%v", r, c, mir)
 	}
 
-	// 3) 大跳（Big Leap）完整 3 段流程：蓄力下蹲 StateCoiling (4,0) -> 高弧飞跃 140–420pt 上升/顶点 (4,2) & 下落 (4,3) + 左右镜像 -> 落地压扁缓冲 StateTouchdown (4,4) + ParticleDust 扬尘
+	// 3) 大跳（Big Leap）流畅四段弧线：极短 0.06s 端坐弹性起势 (0,0) -> 高弧飞跃 140–420pt 起跳 (4,0) / 滞空 (4,2) / 扑落 (4,3) + 左右镜像 -> 落地压扁缓冲 StateTouchdown (4,4) + ParticleDust 扬尘
 	for _, tc := range []struct {
 		name   string
 		vy, vx float64
 		wantM  bool
 	}{
-		{name: "min-leap-left", vy: 600.0, vx: -160.0, wantM: true},  // 钳制到 >=825 -> >=140pt
+		{name: "min-leap-left", vy: 600.0, vx: -160.0, wantM: true},   // 钳制到 >=825 -> >=140pt
 		{name: "mid-leap-right", vy: 1020.0, vx: 175.0, wantM: false}, // ~245pt
 		{name: "max-leap-left", vy: 1800.0, vx: -210.0, wantM: true},  // 钳制到 <=1320 -> <=420pt
 	} {
@@ -2715,50 +2741,48 @@ func TestStage2SmallHopVsBigLeapPhysicsAndMirroring(t *testing.T) {
 		if leapCat.State != StateCoiling {
 			t.Fatalf("%s: expected stage 1 StateCoiling, got %v", tc.name, leapCat.State)
 		}
-		if r, c, mir := leapCat.selectCell(5.0, "daily"); r != 4 || c != 0 || mir != tc.wantM {
-			t.Fatalf("%s: StateCoiling expected (4,0) mirrored=%v, got (%d,%d) mir=%v", tc.name, tc.wantM, r, c, mir)
+		if r, c, mir := leapCat.selectCell(5.0, "daily"); r != 0 || c != 0 || mir {
+			t.Fatalf("%s: StateCoiling expected crisp elastic idle (0,0) mirrored=false, got (%d,%d) mir=%v", tc.name, r, c, mir)
 		}
 
-		// 推进蓄力阶段验证明显压扁感，随后自动起跳进入 StateAirborne + FlightLeap
-		maxCoilSquash := leapCat.Squash
-		for i := 0; i < 20 && leapCat.State == StateCoiling; i++ {
+		// 推进极短 0.06s 弹性起势，快速自然进入 StateAirborne + FlightLeap
+		for i := 0; i < 10 && leapCat.State == StateCoiling; i++ {
 			leapCat.Step(0.016, 5.0+float64(i)*0.016, "off", "daily")
-			if leapCat.Squash > maxCoilSquash {
-				maxCoilSquash = leapCat.Squash
-			}
-		}
-		if maxCoilSquash < 0.16 {
-			t.Fatalf("%s: expected pronounced crouch squash >= 0.16 during StateCoiling, got %.4f", tc.name, maxCoilSquash)
 		}
 		if leapCat.State != StateAirborne || leapCat.Flight != FlightLeap {
 			t.Fatalf("%s: expected transition to StateAirborne + FlightLeap, got state=%v flight=%v", tc.name, leapCat.State, leapCat.Flight)
 		}
 
-		sawAscent42, sawDescent43 := false, false
+		sawRise40, sawApex42, sawFall43 := false, false, false
 		maxLeapH := 0.0
 		for step := 0; step < 240 && leapCat.State == StateAirborne; step++ {
 			r, c, mir := leapCat.selectCell(6.0+float64(step)*0.016, "daily")
 			if mir != tc.wantM {
 				t.Fatalf("%s: airborne step %d expected mirrored=%v, got %v (VX=%.1f Facing=%.0f)", tc.name, step, tc.wantM, mir, leapCat.VX, leapCat.Facing)
 			}
-			if leapCat.VY <= 80 {
-				if r != 4 || c != 2 {
-					t.Fatalf("%s: ascent/apex (VY=%.1f) expected (4,2), got (%d,%d)", tc.name, leapCat.VY, r, c)
+			if leapCat.VY < -180 {
+				if r != 4 || c != 0 {
+					t.Fatalf("%s: rise (VY=%.1f) expected (4,0), got (%d,%d)", tc.name, leapCat.VY, r, c)
 				}
-				sawAscent42 = true
-			} else {
+				sawRise40 = true
+			} else if leapCat.VY > 120 {
 				if r != 4 || c != 3 {
-					t.Fatalf("%s: descent (VY=%.1f) expected (4,3), got (%d,%d)", tc.name, leapCat.VY, r, c)
+					t.Fatalf("%s: fall (VY=%.1f) expected (4,3), got (%d,%d)", tc.name, leapCat.VY, r, c)
 				}
-				sawDescent43 = true
+				sawFall43 = true
+			} else {
+				if r != 4 || c != 2 {
+					t.Fatalf("%s: apex (VY=%.1f) expected (4,2), got (%d,%d)", tc.name, leapCat.VY, r, c)
+				}
+				sawApex42 = true
 			}
 			leapCat.Step(0.016, 6.0+float64(step)*0.016, "off", "daily")
 			if h := floorY - leapCat.Y; h > maxLeapH {
 				maxLeapH = h
 			}
 		}
-		if !sawAscent42 || !sawDescent43 {
-			t.Fatalf("%s: expected both (4,2) ascent/apex and (4,3) descent frames, got ascent=%v descent=%v", tc.name, sawAscent42, sawDescent43)
+		if !sawRise40 || !sawApex42 || !sawFall43 {
+			t.Fatalf("%s: expected full 3-phase airborne arc (4,0)->(4,2)->(4,3), got rise=%v apex=%v fall=%v", tc.name, sawRise40, sawApex42, sawFall43)
 		}
 		if maxLeapH < 140.0 || maxLeapH > 420.0 {
 			t.Fatalf("%s: expected Big Leap peak height in [140, 420]pt, got %.2fpt", tc.name, maxLeapH)
@@ -2804,7 +2828,7 @@ func TestStage2SmallHopVsBigLeapPhysicsAndMirroring(t *testing.T) {
 }
 
 func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
-	// 1) 核对第 8 批共享契约：BatchIndex=8，NormalizeBatchIndex 扩为 1..8，4 格 key/slot/label 100% 对齐
+	// 1) 核对第 8 批共享契约：BatchIndex=8，NormalizeBatchIndex 扩为 1..8，4 格 key/slot/label 100% 对齐新 v2 规格
 	if NormalizeBatchIndex(0) != 1 || NormalizeBatchIndex(8) != 8 || NormalizeBatchIndex(99) != 8 {
 		t.Fatalf("unexpected NormalizeBatchIndex range: 0->%d 8->%d 99->%d", NormalizeBatchIndex(0), NormalizeBatchIndex(8), NormalizeBatchIndex(99))
 	}
@@ -2813,9 +2837,9 @@ func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
 		t.Fatalf("expected BatchPoseSpecsForIndex(8) norm=8, got %d", norm8)
 	}
 	wantSpecs8 := [4]BatchPoseSpec{
-		{BatchIndex: 8, Slot: "左上", Key: "jump_crouch", Label: "蓄力下蹲"},
-		{BatchIndex: 8, Slot: "右上", Key: "jump_hop", Label: "小跳轻蹦"},
-		{BatchIndex: 8, Slot: "左下", Key: "jump_leap", Label: "大跳飞跃"},
+		{BatchIndex: 8, Slot: "左上", Key: "jump_rise", Label: "起跳上升"},
+		{BatchIndex: 8, Slot: "右上", Key: "jump_apex", Label: "空中滞空"},
+		{BatchIndex: 8, Slot: "左下", Key: "jump_fall", Label: "优雅扑落"},
 		{BatchIndex: 8, Slot: "右下", Key: "jump_land", Label: "稳健落地"},
 	}
 	if specs8 != wantSpecs8 {
@@ -2845,7 +2869,7 @@ func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
 		return rr.Code, out
 	}
 
-	// 2) POST /api/workshop/batch-slice 切分第 8 批 2×2 四格图（左上红、右上绿、左下蓝、右下紫区分四态）
+	// 2) POST /api/workshop/batch-slice 切分第 8 批 2×2 四格图（左上红 jump_crouch、右上绿 jump_right、左下蓝 jump_left、右下紫 jump_land）
 	batch8Sheet := image.NewNRGBA(image.Rect(0, 0, 400, 440))
 	for y := 0; y < 440; y++ {
 		for x := 0; x < 400; x++ {
@@ -2853,8 +2877,8 @@ func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
 		}
 	}
 	drawTestCatWithGreenEyes(batch8Sheet, 100, 130, 46, 52, color.NRGBA{220, 68, 55, 255})  // jump_crouch
-	drawTestCatWithGreenEyes(batch8Sheet, 300, 122, 44, 54, color.NRGBA{46, 182, 108, 255}) // jump_hop
-	drawTestCatWithGreenEyes(batch8Sheet, 100, 340, 50, 52, color.NRGBA{52, 118, 224, 255}) // jump_leap
+	drawTestCatWithGreenEyes(batch8Sheet, 300, 122, 44, 54, color.NRGBA{46, 182, 108, 255}) // jump_right
+	drawTestCatWithGreenEyes(batch8Sheet, 100, 340, 50, 52, color.NRGBA{52, 118, 224, 255}) // jump_left
 	drawTestCatWithGreenEyes(batch8Sheet, 300, 344, 48, 50, color.NRGBA{178, 72, 198, 255}) // jump_land
 
 	cSlice8, rSlice8 := doJSON(http.MethodPost, "/api/workshop/batch-slice", map[string]any{
@@ -2884,7 +2908,7 @@ func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
 		framesCommit[wantSpecs8[i].Key] = durl
 	}
 
-	// 3) 先验证未传第 8 批时：JumpFrames==0，且 Row 4 (4,1) 用轻盈端坐微弹而非塞入大飞扑图 jump (4,2)
+	// 3) 先验证未传第 8 批时：JumpFrames==0，FrontJump==true，DirectionalJump==false，且 Row 4 (4,1) 与 (4,2) 均放入核心纯正面 jump
 	coreOnly := make(map[string]string, 12)
 	for _, spec := range AllBatchPoseSpecs {
 		coreOnly[spec.Key] = framesCommit[spec.Key]
@@ -2899,22 +2923,21 @@ func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
 		t.Fatalf("commit core12 failed: %d %+v", cCore, rCore)
 	}
 	_, coreVar, coreRaw := ctrl.Store().ResolveVariant("jump-test-pack", "core12-cat")
-	if coreVar.JumpFrames != 0 {
-		t.Fatalf("expected core12 cat JumpFrames==0, got %d", coreVar.JumpFrames)
+	if coreVar.JumpFrames != 0 || !coreVar.FrontJump || coreVar.DirectionalJump {
+		t.Fatalf("expected core12 cat JumpFrames==0 FrontJump==true DirectionalJump==false, got %+v", coreVar)
 	}
 	coreSheetDec, _, err := image.Decode(bytes.NewReader(coreRaw))
 	if err != nil {
 		t.Fatalf("decode core12 sheet: %v", err)
 	}
 	coreSheet := toNRGBA(coreSheetDec)
-	// (4,1) 缺省来自 idle_open（灰蓝 R<110），绝不等于大飞扑 jump 所在的 (4,2)（金黄 R>200）
 	px41Core := coreSheet.NRGBAAt(1*StandardCellW+StandardCellW/2, 4*StandardCellH+StandardCellH/2)
 	px42Core := coreSheet.NRGBAAt(2*StandardCellW+StandardCellW/2, 4*StandardCellH+StandardCellH/2)
-	if px41Core.R > 150 || px42Core.R < 200 {
-		t.Fatalf("expected default (4,1) to derive from idle_open rather than big pounce jump (4,2), got (4,1)=%+v (4,2)=%+v", px41Core, px42Core)
+	if px41Core.R < 200 || px42Core.R < 200 {
+		t.Fatalf("expected (4,1) and (4,2) to hold core pure-front jump (gold R>200), got (4,1)=%+v (4,2)=%+v", px41Core, px42Core)
 	}
 
-	// 4) 提交核心 12 格 + 第 8 批 4 格：精灵表严格保持 1536×2288 (8×11)，JumpFrames==4，Row 4 编码与无损反解完整
+	// 4) 提交核心 12 格 + 第 8 批 4 格：精灵表严格保持 1536×2288 (8×11)，JumpFrames==4，DirectionalJump==false，FrontJump==false（支持流畅四段弧线镜像）
 	cFull, rFull := doJSON(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
 		"name":      "完整跳跃猫",
 		"packId":    "jump-test-pack",
@@ -2925,7 +2948,7 @@ func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
 		t.Fatalf("commit fulljump failed: %d %+v", cFull, rFull)
 	}
 	_, fullVar, fullRaw := ctrl.Store().ResolveVariant("jump-test-pack", "fulljump-cat")
-	if fullVar.JumpFrames != 4 || fullVar.Cols != 8 || fullVar.Rows != 11 || fullVar.FrameWidth != 192 || fullVar.FrameHeight != 208 {
+	if fullVar.JumpFrames != 4 || fullVar.DirectionalJump || fullVar.FrontJump || fullVar.Cols != 8 || fullVar.Rows != 11 || fullVar.FrameWidth != 192 || fullVar.FrameHeight != 208 {
 		t.Fatalf("unexpected fulljump variant metadata: %+v", fullVar)
 	}
 	fullSheetDec, _, err := image.Decode(bytes.NewReader(fullRaw))
@@ -2933,7 +2956,6 @@ func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
 		t.Fatalf("expected strict 1536x2288 8x11 sheet, err=%v bounds=%v", err, fullSheetDec.Bounds())
 	}
 	fullSheet := toNRGBA(fullSheetDec)
-	// 验证 Row 4 列 5..7 的 hold 帧保持完整非空
 	for col := 5; col <= 7; col++ {
 		cell := extractNormalizedSheetCell(fullSheet, 8, 11, 4, col, false)
 		if countCellOpaquePixels(cell) < 20 {
@@ -2947,13 +2969,13 @@ func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
 		t.Fatalf("cat-poses (with poses backup) failed: %d %+v", cPoses1, rPoses1)
 	}
 	framesMap1, _ := rPoses1["frames"].(map[string]any)
-	for _, jk := range []string{"jump_crouch", "jump_hop", "jump_leap", "jump_land"} {
+	for _, jk := range []string{"jump_rise", "jump_apex", "jump_fall", "jump_land"} {
 		if v, _ := framesMap1[jk].(string); !strings.HasPrefix(v, "data:image/png;base64,") {
 			t.Fatalf("expected %s in cat-poses response", jk)
 		}
 	}
 
-	// 删除磁盘 poses/fulljump-cat 目录，强制走 extractPosesFromSheet (v.JumpFrames >= 2) 从 (4,0)/(4,1)/(4,2)/(4,4) 反解
+	// 删除磁盘 poses/fulljump-cat 目录，强制走 extractPosesFromSheet 从 (4,0)/(4,1)/(4,2)/(4,3)/(4,4) 无损反解
 	posesBackupDir := filepath.Join(ctrl.Store().PacksDir, "jump-test-pack", "poses", "fulljump-cat")
 	if err := os.RemoveAll(posesBackupDir); err != nil {
 		t.Fatalf("remove poses backup dir: %v", err)
@@ -2975,12 +2997,13 @@ func TestStage2Batch8FullJumpEncodeExtractAndRoundTrip(t *testing.T) {
 		}
 		return im.NRGBAAt(int(math.Round(m.coreCX)), int(math.Round(m.coreCY))+10)
 	}
-	cCrouch := dominantSample("jump_crouch")
-	cHop := dominantSample("jump_hop")
-	cLeap := dominantSample("jump_leap")
+	cCoreJump := dominantSample("jump")
+	cRise := dominantSample("jump_rise")
+	cApex := dominantSample("jump_apex")
+	cFall := dominantSample("jump_fall")
 	cLand := dominantSample("jump_land")
-	if !(cCrouch.R > 180 && cCrouch.G < 110) || !(cHop.G > 140 && cHop.R < 100) || !(cLeap.B > 180 && cLeap.R < 100) || !(cLand.R > 140 && cLand.B > 150) {
-		t.Fatalf("sheet-extracted Batch 8 colors mismatch: crouch=%+v hop=%+v leap=%+v land=%+v", cCrouch, cHop, cLeap, cLand)
+	if !(cCoreJump.R > 200 && cCoreJump.G > 140) || !(cRise.R > 180 && cRise.G < 110) || !(cApex.G > 140 && cApex.R < 100) || !(cFall.B > 180 && cFall.R < 100) || !(cLand.R > 140 && cLand.B > 150) {
+		t.Fatalf("sheet-extracted Batch 8 colors mismatch: jump=%+v rise=%+v apex=%+v fall=%+v land=%+v", cCoreJump, cRise, cApex, cFall, cLand)
 	}
 }
 
@@ -3187,11 +3210,14 @@ func TestStage2UnifiedCanonicalIdleSizeAcrossAllWorkshopPaths(t *testing.T) {
 		t.Fatalf("expected 1-frame normalize-poses coreH near CanonicalIdleCoreH=%.1f, got %.2f", CanonicalIdleCoreH, mNorm1.coreH)
 	}
 
-	// 验证新增 jump_crouch/jump_land 脚底对齐 FootBaselineY，jump_hop/jump_leap 腾空垂直居中
+	// 验证 jump_land 脚底对齐 FootBaselineY，jump / jump_rise / jump_apex / jump_fall（及旧键 jump_hop / jump_leap）腾空垂直居中
 	cNormJump, rNormJump := doJSON(http.MethodPost, "/api/workshop/normalize-poses", map[string]any{
 		"poses": []map[string]string{
 			{"key": "idle_open", "imageBase64": bigURL},
-			{"key": "jump_crouch", "imageBase64": smallURL},
+			{"key": "jump", "imageBase64": smallURL},
+			{"key": "jump_rise", "imageBase64": smallURL},
+			{"key": "jump_apex", "imageBase64": smallURL},
+			{"key": "jump_fall", "imageBase64": smallURL},
 			{"key": "jump_hop", "imageBase64": smallURL},
 			{"key": "jump_leap", "imageBase64": smallURL},
 			{"key": "jump_land", "imageBase64": smallURL},
@@ -3201,14 +3227,14 @@ func TestStage2UnifiedCanonicalIdleSizeAcrossAllWorkshopPaths(t *testing.T) {
 		t.Fatalf("normalize-poses jump poses failed: %d %+v", cNormJump, rNormJump)
 	}
 	jumpFramesOut, _ := rNormJump["frames"].(map[string]any)
-	for _, groundedKey := range []string{"jump_crouch", "jump_land"} {
+	for _, groundedKey := range []string{"jump_land"} {
 		imG, _ := decodeNRGBAFromBase64(jumpFramesOut[groundedKey].(string))
 		mG := measurePoseCore(imG)
 		if !mG.valid || math.Abs(mG.coreBottom-float64(FootBaselineY)) > 3.0 {
 			t.Fatalf("expected %s foot-aligned to FootBaselineY=%d, got coreBottom=%.2f", groundedKey, FootBaselineY, mG.coreBottom)
 		}
 	}
-	for _, airKey := range []string{"jump_hop", "jump_leap"} {
+	for _, airKey := range []string{"jump", "jump_rise", "jump_apex", "jump_fall", "jump_hop", "jump_leap"} {
 		imA, _ := decodeNRGBAFromBase64(jumpFramesOut[airKey].(string))
 		mA := measurePoseCore(imA)
 		if !mA.valid || math.Abs(mA.coreCY-float64(StandardCellH)*0.5) > 3.5 {
@@ -3455,4 +3481,1130 @@ func countOpaquePixels(im *image.NRGBA) int {
 		}
 	}
 	return cnt
+}
+
+func makeSplitColorPoseFixture(bodyW, bodyH int, leftCol, rightCol color.NRGBA) *image.NRGBA {
+	im := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+	x0 := (StandardCellW - bodyW) / 2
+	y1 := FootBaselineY
+	y0 := maxInt(2, y1-bodyH)
+	midX := x0 + bodyW/2
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x0+bodyW; x++ {
+			if x < midX {
+				im.SetNRGBA(x, y, leftCol)
+			} else {
+				im.SetNRGBA(x, y, rightCol)
+			}
+		}
+	}
+	return im
+}
+
+func TestStage3ClickDeescalationDirectionalJumpFrontJumpAndLegacyCompat(t *testing.T) {
+	// ── 1) models.go 契约标签、旧键 jump_leap / jump_hop 兼容与 PackStore 字段持久化 ──
+	wantCoreLabels := map[string]string{
+		"idle_blink": "正面自然眨眼（平静轻闭）",
+		"wave":       "正面眯眼呼噜（惬意轻眯）",
+		"jump":       "欢快轻盈小跳跃起",
+		"hold":       "正面悬空拎起垂挂",
+	}
+	for _, spec := range AllBatchPoseSpecs {
+		if want, ok := wantCoreLabels[spec.Key]; ok && spec.Label != want {
+			t.Fatalf("AllBatchPoseSpecs[%s] label=%q, want %q", spec.Key, spec.Label, want)
+		}
+	}
+	if CanonicalPoseKey("jump_leap") != "jump_apex" || CanonicalPoseKey("jump_crouch") != "jump_rise" || CanonicalPoseKey("jump_right") != "jump_apex" || CanonicalPoseKey("jump_left") != "jump_fall" {
+		t.Fatalf("unexpected jump CanonicalPoseKey aliases: leap=%q crouch=%q right=%q left=%q",
+			CanonicalPoseKey("jump_leap"), CanonicalPoseKey("jump_crouch"), CanonicalPoseKey("jump_right"), CanonicalPoseKey("jump_left"))
+	}
+	for _, k := range []string{"jump_rise", "jump_apex", "jump_fall", "jump_land", "jump_crouch", "jump_right", "jump_left", "jump_leap", "jump_hop"} {
+		if !IsKnownPoseKey(k) {
+			t.Fatalf("expected IsKnownPoseKey(%q)==true", k)
+		}
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17989, true)
+	defer ctrl.QuitApplication()
+
+	// 验证单图导入默认标记 FrontJump=true，且改名、分组移动、单帧编辑、不带新标记覆盖保存均保留 DirectionalJump/FrontJump
+	singleImg := makeSolidPoseFixture(90, 130, 0, color.NRGBA{220, 140, 70, 255})
+	sPack, sVar, err := ctrl.Store().ImportSingleCat(ImportSingleCatRequest{
+		Name:        "单图正面跳猫",
+		PackID:      "persist-pack",
+		VariantID:   "single-front",
+		ImageBase64: encodeTestNRGBADataURL(t, singleImg),
+	})
+	if err != nil {
+		t.Fatalf("ImportSingleCat failed: %v", err)
+	}
+	if !sVar.FrontJump || sVar.DirectionalJump {
+		t.Fatalf("expected single imported cat FrontJump=true DirectionalJump=false, got %+v", sVar)
+	}
+	_, sVarDisk, _ := ctrl.Store().ResolveVariant(sPack.ID, sVar.ID)
+	if !sVarDisk.FrontJump || sVarDisk.DirectionalJump {
+		t.Fatalf("expected disk-resolved single cat FrontJump=true DirectionalJump=false, got %+v", sVarDisk)
+	}
+
+	// 验证旧键 jump_leap + jump_hop 提交兼容（无 jump_left -> FrontJump=true, DirectionalJump=false, (4,1)=jump_hop, (4,2)=jump_right）
+	hopCol := color.NRGBA{40, 210, 120, 255}
+	leapCol := color.NRGBA{55, 115, 235, 255}
+	_, legJumpVar, err := ctrl.Store().CommitBatchesCat(CommitBatchesRequest{
+		Name:      "旧键跳跃猫",
+		PackID:    "persist-pack",
+		VariantID: "legacy-keys-cat",
+		Frames: map[string]string{
+			"idle_open":   encodeTestNRGBADataURL(t, makeSolidPoseFixture(90, 132, 0, color.NRGBA{70, 74, 82, 255})),
+			"jump_crouch": encodeTestNRGBADataURL(t, makeSolidPoseFixture(104, 112, 0, color.NRGBA{200, 80, 60, 255})),
+			"jump_hop":    encodeTestNRGBADataURL(t, makeSolidPoseFixture(92, 126, 0, hopCol)),
+			"jump_leap":   encodeTestNRGBADataURL(t, makeSolidPoseFixture(118, 122, 0, leapCol)),
+			"jump_land":   encodeTestNRGBADataURL(t, makeSolidPoseFixture(106, 114, 0, color.NRGBA{170, 80, 190, 255})),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitBatchesCat with legacy jump_hop/jump_leap failed: %v", err)
+	}
+	if legJumpVar.JumpFrames != 4 || legJumpVar.FrontJump || legJumpVar.DirectionalJump {
+		t.Fatalf("unexpected legacy-keys-cat variant flags: %+v", legJumpVar)
+	}
+	_, _, legJumpRaw := ctrl.Store().ResolveVariant("persist-pack", "legacy-keys-cat")
+	legJumpDec, _, err := image.Decode(bytes.NewReader(legJumpRaw))
+	if err != nil {
+		t.Fatalf("decode legacy-keys-cat sheet: %v", err)
+	}
+	legJumpSheet := toNRGBA(legJumpDec)
+	px41Hop := legJumpSheet.NRGBAAt(1*StandardCellW+StandardCellW/2, 4*StandardCellH+StandardCellH/2)
+	px42Leap := legJumpSheet.NRGBAAt(2*StandardCellW+StandardCellW/2, 4*StandardCellH+StandardCellH/2)
+	if px41Hop.G < 170 || px42Leap.B < 190 {
+		t.Fatalf("expected (4,1)=jump_hop (green) and (4,2)=jump_leap->jump_apex (blue), got (4,1)=%+v (4,2)=%+v", px41Hop, px42Leap)
+	}
+	legPosesResp, err := ctrl.Store().ReadCatPoses("persist-pack", "legacy-keys-cat")
+	if err != nil || legPosesResp.Frames["jump_apex"] == "" || legPosesResp.Frames["jump_hop"] == "" {
+		t.Fatalf("expected ReadCatPoses to expose jump_apex and jump_hop, err=%v keys=%v", err, len(legPosesResp.Frames))
+	}
+
+	// ── 2) 单击降频 + 1.5s 冷却、连续抚摸与庆祝保留 Row 3、双击保留 FlightHop、decideRoam 不再触发 GesturePawWave ──
+	daheiAtlas := ctrl.Store().LoadTestDaheiAtlasHelper(t)
+	clickActor := NewCatActor("click-deescalate", daheiAtlas, 0, 0, 1440, 900, 1.0, 640, false)
+	clickActor.State = StateNapping
+
+	// 第 1 次单击（t=10.0）：唤醒回 StateResting，SquashVel += 0.35 + 自然眨眼，绝不触发 GesturePawWave 或 Row 3
+	clickActor.PointerDown(640, 840, 10.00)
+	clickActor.PointerUp(640, 840, 10.02)
+	sng1, dbl1 := clickActor.Step(0.016, 10.25, "off", "daily")
+	if !sng1 || dbl1 {
+		t.Fatalf("expected single click at t=10.25, got single=%v double=%v", sng1, dbl1)
+	}
+	if clickActor.State != StateResting {
+		t.Fatalf("expected single click to wake napping cat to StateResting, got %v", clickActor.State)
+	}
+	if clickActor.Gesture == GesturePawWave {
+		t.Fatal("single click must NEVER trigger GesturePawWave (1.12s Row 3 action)")
+	}
+	if clickActor.BlinkStartAt < 0 || clickActor.Squash <= 0 {
+		t.Fatalf("expected single click to trigger lightweight squash rebound (%.4f) + natural blink (BlinkStartAt=%.3f)", clickActor.Squash, clickActor.BlinkStartAt)
+	}
+	if pClick := clickActor.CurrentPoseMode(10.25, "daily", false); pClick.Row == 3 {
+		t.Fatalf("single click must never select Row 3, got (%d,%d)", pClick.Row, pClick.Col)
+	}
+	// 推进眨眼周期验证真实走过 Row 0 Col 2..4 自然闭眼帧并自动复位
+	sawBlinkCol := false
+	for i := 0; i < 80; i++ {
+		nowT := 10.27 + float64(i)*0.016
+		r, c, _ := clickActor.selectCell(nowT, "daily")
+		if r == 3 {
+			t.Fatalf("unexpected Row 3 during single-click blink at step %d", i)
+		}
+		if r == 0 && (c == 2 || c == 3 || c == 4) {
+			sawBlinkCol = true
+		}
+		clickActor.Step(0.016, nowT, "off", "daily")
+	}
+	if !sawBlinkCol {
+		t.Fatal("expected single-click natural blink to traverse Row 0 blink frames (cols 2..4)")
+	}
+
+	// 1.5s 冷却期内（t=11.0 < 10.25+1.5=11.75）连点防刷屏：不叠加 SquashVel、不重触发眨眼、不播 Row 3
+	clickActor.Squash, clickActor.SquashVel = 0, 0
+	clickActor.BlinkStartAt = -1
+	clickActor.BlinkNextAt = 9999
+	clickActor.PointerDown(640, 840, 10.80)
+	clickActor.PointerUp(640, 840, 10.82)
+	sng2, _ := clickActor.Step(0.016, 11.05, "off", "daily")
+	if !sng2 {
+		t.Fatal("expected singleClicked=true event recognition during cooldown")
+	}
+	if clickActor.Gesture != GestureNone || clickActor.BlinkStartAt >= 0 || math.Abs(clickActor.Squash) > 1e-4 {
+		t.Fatalf("expected 1.5s anti-spam cooldown to suppress repeated feedback, got gesture=%v blink=%.2f squash=%.4f",
+			clickActor.Gesture, clickActor.BlinkStartAt, clickActor.Squash)
+	}
+
+	// 超过 1.5s 冷却期后（t=12.10 >= 11.75）再次单击：恢复轻量弹性反馈 + 自然眨眼
+	clickActor.PointerDown(640, 840, 11.85)
+	clickActor.PointerUp(640, 840, 11.87)
+	clickActor.Step(0.016, 12.10, "off", "daily")
+	if clickActor.Gesture == GesturePawWave || clickActor.BlinkStartAt < 0 || clickActor.Squash <= 0 {
+		t.Fatalf("expected single click after 1.5s cooldown to trigger squash+blink without GesturePawWave, got gesture=%v blink=%.2f squash=%.4f",
+			clickActor.Gesture, clickActor.BlinkStartAt, clickActor.Squash)
+	}
+
+	// 连续摸头抚摸（UpdateCursor）仍播放 Row 3（眯眼呼噜）+ 爱心
+	petActor := NewCatActor("petting-row3", daheiAtlas, 0, 0, 1440, 900, 1.0, 640, false)
+	petActor.UpdateCursor(620, 840, 20.00)
+	petActor.UpdateCursor(655, 840, 20.04)
+	petActor.UpdateCursor(690, 840, 20.08)
+	petActor.UpdateCursor(650, 840, 20.12)
+	pPet := petActor.CurrentPoseMode(20.20, "daily", false)
+	if pPet.Row != 3 {
+		t.Fatalf("expected continuous petting to play Row 3 (purr/squint), got (%d,%d)", pPet.Row, pPet.Col)
+	}
+	heartCnt := 0
+	for _, pt := range petActor.Particles {
+		if pt.Kind == ParticleHeart {
+			heartCnt++
+		}
+	}
+	if heartCnt < 2 {
+		t.Fatalf("expected petting to spawn >=2 heart particles, got %d", heartCnt)
+	}
+
+	// 庆祝状态（StateCelebrating）仍播放 Row 3 + 弹性弹跳
+	celebActor := NewCatActor("celeb-row3", daheiAtlas, 0, 0, 1440, 900, 1.0, 640, false)
+	celebActor.transition(StateCelebrating)
+	celebActor.Step(0.03, 30.03, "off", "daily")
+	if pCeleb := celebActor.CurrentPoseMode(30.03, "daily", false); pCeleb.Row != 3 {
+		t.Fatalf("expected StateCelebrating to play Row 3, got (%d,%d)", pCeleb.Row, pCeleb.Col)
+	}
+
+	// 闲暇随机漫步（decideRoam）：绝不再无故触发 GesturePawWave，仅移动/跳跃或触发自然眨眼/好奇歪头
+	roamActor := NewCatActor("roam-no-wave", daheiAtlas, 0, 0, 1440, 900, 1.0, 640, false)
+	sawIdleBlinkOrTilt := false
+	for i := 0; i < 500; i++ {
+		roamActor.State = StateResting
+		roamActor.OnWindowPerch = false
+		roamActor.PerchAllowed = false
+		roamActor.Gesture = GestureNone
+		roamActor.BlinkStartAt = -1
+		roamActor.IdleTiltUntil = -1
+		roamActor.ElapsedT = 10.0 + float64(i)*0.1
+		temp := "daily"
+		if i%2 == 1 {
+			temp = "lively"
+		}
+		if i%5 == 0 {
+			roamActor.ExternalStatus = "CODING"
+		} else {
+			roamActor.ExternalStatus = "IDLE"
+		}
+		roamActor.decideRoam(temp, 100, 1340)
+		if roamActor.Gesture == GesturePawWave {
+			t.Fatalf("decideRoam iteration %d triggered GesturePawWave unexpectedly", i)
+		}
+		if roamActor.State == StateResting && (roamActor.BlinkStartAt >= 0 || roamActor.IdleTiltUntil > roamActor.ElapsedT) {
+			sawIdleBlinkOrTilt = true
+		}
+	}
+	if !sawIdleBlinkOrTilt {
+		t.Fatal("expected decideRoam stationary fallback branch to trigger natural blink or curious head tilt")
+	}
+
+	// ── 3) 新 v2 核心 3 批猫（HasFrontJump=true, HasDirectionalJump=false）：全程禁止水平镜像 + ±4°~6° 运动方向微倾角 ──
+	leftCyan := color.NRGBA{20, 205, 235, 255}
+	rightOrange := color.NRGBA{235, 115, 35, 255}
+	frontJumpImg := makeSplitColorPoseFixture(96, 128, leftCyan, rightOrange)
+	_, coreFrontVar, err := ctrl.Store().CommitBatchesCat(CommitBatchesRequest{
+		Name:              "核心正面跳猫",
+		PackID:            "stage3-jump-pack",
+		VariantID:         "core-front-cat",
+		SkipAutoNormalize: true,
+		Frames: map[string]string{
+			"idle_open": encodeTestNRGBADataURL(t, makeSolidPoseFixture(92, 132, 0, color.NRGBA{60, 65, 75, 255})),
+			"jump":      encodeTestNRGBADataURL(t, frontJumpImg),
+		},
+	})
+	if err != nil {
+		t.Fatalf("commit core-front-cat failed: %v", err)
+	}
+	_, _, coreFrontRaw := ctrl.Store().ResolveVariant("stage3-jump-pack", "core-front-cat")
+	frontAtlas := NewSpriteAtlas(coreFrontVar, coreFrontRaw)
+	if !frontAtlas.HasFrontJump || frontAtlas.HasDirectionalJump {
+		t.Fatalf("expected frontAtlas HasFrontJump=true HasDirectionalJump=false, got front=%v dir=%v", frontAtlas.HasFrontJump, frontAtlas.HasDirectionalJump)
+	}
+
+	assertLeftCyanRightOrange := func(label string, frame *image.NRGBA) {
+		t.Helper()
+		if frame == nil {
+			t.Fatalf("%s: nil rendered frame", label)
+		}
+		m := measurePoseCore(frame)
+		if !m.valid {
+			t.Fatalf("%s: invalid core in rendered frame", label)
+		}
+		sy := int(math.Round(m.coreCY))
+		lx := clampInt(int(math.Round(m.coreCX))-14, 0, frame.Bounds().Dx()-1)
+		rx := clampInt(int(math.Round(m.coreCX))+14, 0, frame.Bounds().Dx()-1)
+		cL, cR := frame.NRGBAAt(lx, sy), frame.NRGBAAt(rx, sy)
+		if !(cL.B > 170 && cL.R < 90) || !(cR.R > 170 && cR.B < 90) {
+			t.Fatalf("%s: detected unexpected horizontal mirroring! leftPx=%+v rightPx=%+v", label, cL, cR)
+		}
+	}
+
+	frontActor := NewCatActor("front-jump-actor", frontAtlas, 0, 0, 1440, 900, 1.0, 720, false)
+	// 向左与向右弹性起势 StateCoiling -> (0,0), mirrored=false（去掉生硬蓄力蹲图）
+	for _, vx := range []float64{-180, 180} {
+		frontActor.beginCoilLeap(980, vx)
+		if r, c, mir := frontActor.selectCell(1.0, "daily"); r != 0 || c != 0 || mir {
+			t.Fatalf("FrontJump StateCoiling(vx=%.0f) expected (0,0) mirrored=false, got (%d,%d) mir=%v", vx, r, c, mir)
+		}
+	}
+	// 向左与向右小跳 FlightHop -> (4,1), mirrored=false
+	for _, vx := range []float64{-40, 40} {
+		frontActor.beginSmallHop(495, vx)
+		if r, c, mir := frontActor.selectCell(1.2, "daily"); r != 4 || c != 1 || mir {
+			t.Fatalf("FrontJump FlightHop(vx=%.0f) expected (4,1) mirrored=false, got (%d,%d) mir=%v", vx, r, c, mir)
+		}
+		poseHop := frontActor.CurrentPose(1.2, "daily")
+		assertLeftCyanRightOrange(fmt.Sprintf("FrontJump FlightHop vx=%.0f", vx), poseHop.Frame)
+	}
+	// 向左与向右大跳 FlightLeap（含上升 VY=-300 与下落 VY=+260） -> 全程 (4,2), mirrored=false + ±4°~6° 运动微倾角
+	for _, vy := range []float64{-300, 260} {
+		frontActor.State = StateAirborne
+		frontActor.Flight = FlightLeap
+		frontActor.VY = vy
+
+		frontActor.VX, frontActor.Facing = -165, -1
+		pLeft := frontActor.CurrentPose(2.0, "daily")
+		if pLeft.Row != 4 || pLeft.Col != 2 || pLeft.Mirrored {
+			t.Fatalf("FrontJump leftward FlightLeap(vy=%.0f) expected (4,2) mirrored=false, got (%d,%d) mir=%v", vy, pLeft.Row, pLeft.Col, pLeft.Mirrored)
+		}
+		if pLeft.TiltDeg > -4.0 || pLeft.TiltDeg < -6.0 {
+			t.Fatalf("FrontJump leftward FlightLeap expected tilt in [-6.0, -4.0], got %.2f", pLeft.TiltDeg)
+		}
+		assertLeftCyanRightOrange("FrontJump leftward FlightLeap", pLeft.Frame)
+
+		frontActor.VX, frontActor.Facing = 165, 1
+		pRight := frontActor.CurrentPose(2.1, "daily")
+		if pRight.Row != 4 || pRight.Col != 2 || pRight.Mirrored {
+			t.Fatalf("FrontJump rightward FlightLeap(vy=%.0f) expected (4,2) mirrored=false, got (%d,%d) mir=%v", vy, pRight.Row, pRight.Col, pRight.Mirrored)
+		}
+		if pRight.TiltDeg < 4.0 || pRight.TiltDeg > 6.0 {
+			t.Fatalf("FrontJump rightward FlightLeap expected tilt in [4.0, 6.0], got %.2f", pRight.TiltDeg)
+		}
+		assertLeftCyanRightOrange("FrontJump rightward FlightLeap", pRight.Frame)
+	}
+	// 落地 StateTouchdown（向左/向右） -> (4,4), mirrored=false
+	frontActor.State = StateTouchdown
+	for _, fc := range []float64{-1, 1} {
+		frontActor.Facing, frontActor.VX = fc, 0
+		if r, c, mir := frontActor.selectCell(2.5, "daily"); r != 4 || c != 4 || mir {
+			t.Fatalf("FrontJump StateTouchdown(Facing=%.0f) expected (4,4) mirrored=false, got (%d,%d) mir=%v", fc, r, c, mir)
+		}
+	}
+
+	// ── 4) 新 v2 完整 8 批流畅四段大跳弧线猫（JumpFrames=4）：小跳始终触发 (4,1)，大跳依次走起跳 (4,0) -> 滞空 (4,2) -> 扑落 (4,3) -> 落地 (4,4) ──
+	leftGreen := color.NRGBA{30, 195, 95, 255}
+	rightGold := color.NRGBA{235, 185, 40, 255}
+	jumpRiseImg := makeSplitColorPoseFixture(98, 126, leftGreen, rightGold)
+	jumpApexImg := makeSolidPoseFixture(98, 126, 0, color.NRGBA{55, 125, 225, 255})
+	jumpFallImg := makeSplitColorPoseFixture(98, 126, leftCyan, rightOrange)
+	_, arcVar, err := ctrl.Store().CommitBatchesCat(CommitBatchesRequest{
+		Name:              "四段弧线跳猫",
+		PackID:            "stage3-jump-pack",
+		VariantID:         "arc-jump-cat",
+		SkipAutoNormalize: true,
+		Frames: map[string]string{
+			"idle_open": encodeTestNRGBADataURL(t, makeSolidPoseFixture(92, 132, 0, color.NRGBA{60, 65, 75, 255})),
+			"jump":      encodeTestNRGBADataURL(t, makeSolidPoseFixture(92, 128, 0, color.NRGBA{200, 140, 60, 255})),
+			"jump_rise": encodeTestNRGBADataURL(t, jumpRiseImg),
+			"jump_apex": encodeTestNRGBADataURL(t, jumpApexImg),
+			"jump_fall": encodeTestNRGBADataURL(t, jumpFallImg),
+			"jump_land": encodeTestNRGBADataURL(t, makeSolidPoseFixture(106, 114, 0, color.NRGBA{170, 75, 195, 255})),
+		},
+	})
+	if err != nil {
+		t.Fatalf("commit arc-jump-cat failed: %v", err)
+	}
+	if err := ctrl.Store().RenamePack(PackManageRequest{PackID: "stage3-jump-pack", VariantID: "arc-jump-cat", VariantName: "弧线跳猫改名"}); err != nil {
+		t.Fatalf("RenamePack arc-jump-cat: %v", err)
+	}
+	movedArc, err := ctrl.Store().MoveVariant(PackManageRequest{PackID: "stage3-jump-pack", VariantID: "arc-jump-cat", TargetPackID: "persist-pack"})
+	if err != nil {
+		t.Fatalf("MoveVariant arc-jump-cat: %v", err)
+	}
+	_, arcVarAfterMove, arcRaw := ctrl.Store().ResolveVariant(movedArc.ToPackID, movedArc.ToVariantID)
+	if arcVarAfterMove.JumpFrames != 4 || arcVarAfterMove.DirectionalJump || arcVarAfterMove.FrontJump {
+		t.Fatalf("expected JumpFrames=4 arc jump flags after Rename+Move, got %+v", arcVarAfterMove)
+	}
+	_, reimpVar, err := ctrl.Store().ImportSpriteSheet(ImportSpriteRequest{
+		PackID:            movedArc.ToPackID,
+		VariantID:         movedArc.ToVariantID,
+		Name:              arcVar.Name,
+		Layout:            "codex-v2-8x11",
+		Cols:              8,
+		Rows:              11,
+		JumpFrames:        4,
+		SpritesheetBase64: base64.StdEncoding.EncodeToString(arcRaw),
+	})
+	if err != nil || reimpVar.JumpFrames != 4 {
+		t.Fatalf("expected ImportSpriteSheet overwrite to preserve JumpFrames=4, err=%v var=%+v", err, reimpVar)
+	}
+
+	arcAtlas := NewSpriteAtlas(arcVarAfterMove, arcRaw)
+	if !arcAtlas.HasFullJump {
+		t.Fatalf("expected arcAtlas HasFullJump=true, got %+v", arcAtlas.Variant)
+	}
+	arcActor := NewCatActor("arc-jump-actor", arcAtlas, 0, 0, 1440, 900, 1.0, 720, false)
+	// StateCoiling -> (0,0), mirrored=false（无多余蓄力蹲图）
+	arcActor.beginCoilLeap(980, -180)
+	if r, c, mir := arcActor.selectCell(3.0, "daily"); r != 0 || c != 0 || mir {
+		t.Fatalf("ArcJump StateCoiling expected (0,0) mir=false, got (%d,%d) mir=%v", r, c, mir)
+	}
+	// FlightHop 小跳始终独立触发 (4,1)，绝不被大跳遮蔽
+	arcActor.beginSmallHop(495, 38)
+	if r, c, mir := arcActor.selectCell(3.2, "daily"); r != 4 || c != 1 || mir {
+		t.Fatalf("ArcJump FlightHop rightward expected (4,1) mir=false, got (%d,%d) mir=%v", r, c, mir)
+	}
+	// FlightLeap 大跳三段空中帧：上升 (4,0) -> 滞空 (4,2) -> 扑落 (4,3)，向左自然镜像
+	for _, tc := range []struct {
+		vy    float64
+		vx    float64
+		wantC int
+		wantM bool
+	}{
+		{-320, 160, 0, false},
+		{0, 160, 2, false},
+		{260, 160, 3, false},
+		{-320, -160, 0, true},
+		{0, -160, 2, true},
+		{260, -160, 3, true},
+	} {
+		arcActor.State = StateAirborne
+		arcActor.Flight = FlightLeap
+		arcActor.VX, arcActor.VY = tc.vx, tc.vy
+		if r, c, mir := arcActor.selectCell(3.5, "daily"); r != 4 || c != tc.wantC || mir != tc.wantM {
+			t.Fatalf("ArcJump FlightLeap(vx=%.0f, vy=%.0f) expected (4,%d) mir=%v, got (%d,%d) mir=%v", tc.vx, tc.vy, tc.wantC, tc.wantM, r, c, mir)
+		}
+	}
+	// StateTouchdown -> (4,4)
+	arcActor.State = StateTouchdown
+	arcActor.Facing, arcActor.VX = -1, -120
+	if r, c, mir := arcActor.selectCell(3.8, "daily"); r != 4 || c != 4 || !mir {
+		t.Fatalf("ArcJump StateTouchdown leftward expected (4,4) mir=true, got (%d,%d) mir=%v", r, c, mir)
+	}
+
+	// ── 5) 老猫包（!HasDirectionalJump && !HasFrontJump）与历史 DirectionalJump 猫包兼容保护校验 ──
+	if daheiAtlas.HasDirectionalJump || daheiAtlas.HasFrontJump {
+		t.Fatalf("expected built-in dahei legacy flags both false, got dir=%v front=%v", daheiAtlas.HasDirectionalJump, daheiAtlas.HasFrontJump)
+	}
+	legacyDirAtlas := NewSpriteAtlas(PetVariant{
+		ID: "legacy-dir", Name: "旧方向跳猫", Layout: "codex-v2-8x11",
+		FrameWidth: StandardCellW, FrameHeight: StandardCellH, Cols: 8, Rows: 11,
+		WalkFrames: 4, JumpFrames: 4, DirectionalJump: true, FrontJump: true,
+	}, arcRaw)
+	legacyDirActor := NewCatActor("legacy-dir-actor", legacyDirAtlas, 0, 0, 1440, 900, 1.0, 720, false)
+	legacyDirActor.State = StateAirborne
+	legacyDirActor.Flight = FlightLeap
+	legacyDirActor.VX, legacyDirActor.VY, legacyDirActor.Facing = -170, 140, -1
+	if r, c, mir := legacyDirActor.selectCell(4.0, "daily"); r != 4 || c != 3 || mir {
+		t.Fatalf("Legacy DirectionalJump leftward expected (4,3) mir=false, got (%d,%d) mir=%v", r, c, mir)
+	}
+}
+
+func TestSingleImageCatZeroBlinkZeroSquashAndLegacyDiskDetect(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	ps := NewPackStore()
+
+	// 构造带有明显眼部色块的单图猫，验证单图速成模式 0 伪眨眼篡改、0 压扁变形
+	cat := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+	bodyCol := color.NRGBA{110, 95, 85, 255}
+	eyeCol := color.NRGBA{245, 210, 60, 255}
+	for y := 44; y < 196; y++ {
+		for x := 56; x < 136; x++ {
+			cat.SetNRGBA(x, y, bodyCol)
+		}
+	}
+	for y := 66; y < 86; y++ {
+		for x := 72; x < 86; x++ {
+			cat.SetNRGBA(x, y, eyeCol)
+		}
+		for x := 106; x < 120; x++ {
+			cat.SetNRGBA(x, y, eyeCol)
+		}
+	}
+
+	pack, v, err := ps.ImportSingleCat(ImportSingleCatRequest{
+		Name:        "安静单图猫",
+		PackID:      "my-cats",
+		VariantID:   "quiet-single",
+		ImageBase64: encodeTestNRGBADataURL(t, cat),
+	})
+	if err != nil {
+		t.Fatalf("ImportSingleCat failed: %v", err)
+	}
+	if !v.SingleImage {
+		t.Fatalf("expected SingleImage=true on ImportSingleCat, got %+v", v)
+	}
+
+	_, resolvedVar, raw := ps.ResolveVariant(pack.ID, v.ID)
+	if !resolvedVar.SingleImage {
+		t.Fatalf("expected disk-resolved single cat SingleImage=true, got %+v", resolvedVar)
+	}
+	dec, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("decode single cat spritesheet: %v", err)
+	}
+	sheet := toNRGBA(dec)
+	// 核验 (0,2) blink、(6,0) sleep、(8,1) read、(4,5) hold 与 (0,0) idle_open 完全逐像素一致（零伪眨眼、零压扁）
+	for _, rc := range [][2]int{{0, 2}, {6, 0}, {8, 1}, {4, 5}, {5, 1}} {
+		for y := 0; y < StandardCellH; y += 3 {
+			for x := 0; x < StandardCellW; x += 3 {
+				p0 := sheet.NRGBAAt(x, y)
+				p1 := sheet.NRGBAAt(rc[1]*StandardCellW+x, rc[0]*StandardCellH+y)
+				if p0 != p1 {
+					t.Fatalf("single-image cell (%d,%d) diverged from (0,0) at (%d,%d): %+v vs %+v", rc[0], rc[1], x, y, p1, p0)
+				}
+			}
+		}
+	}
+
+	atlas := NewSpriteAtlas(resolvedVar, raw)
+	if !atlas.IsSingleImage {
+		t.Fatal("expected SpriteAtlas.IsSingleImage=true")
+	}
+	actor := NewCatActor("single-actor", atlas, 0, 0, 1440, 900, 1.0, 720, false)
+	// 推进 300 秒并模拟单击与漫游：不触发眨眼、不触发压扁、不歪头、始终展示纯净 (0,0)
+	actor.PointerDown(actor.X, actor.Y-40, 1.0)
+	actor.PointerUp(actor.X, actor.Y-40, 1.05)
+	for i := 0; i < 400; i++ {
+		actor.Step(0.05, 1.1+float64(i)*0.05, "free", "lively")
+		if actor.BlinkStartAt >= 0 {
+			t.Fatalf("single-image cat must never trigger fake blink (BlinkStartAt=%.2f)", actor.BlinkStartAt)
+		}
+		if math.Abs(actor.Squash) > 0.0001 {
+			t.Fatalf("single-image cat must never squash (Squash=%.4f)", actor.Squash)
+		}
+		if r, c, mir := actor.selectCell(1.1+float64(i)*0.05, "lively"); r != 0 || c != 0 || mir {
+			t.Fatalf("single-image cat must stay on pristine (0,0), got (%d,%d) mir=%v", r, c, mir)
+		}
+	}
+	pose := actor.CurrentPoseMode(25.0, "daily", false)
+	if pose.TiltDeg != 0 {
+		t.Fatalf("single-image cat must have 0 tilt, got %.2f", pose.TiltDeg)
+	}
+}
+
+func TestAdaptiveWalkCadence4vs8Frames(t *testing.T) {
+	sheet := image.NewNRGBA(image.Rect(0, 0, StandardCellW*8, StandardCellH*11))
+	for r := 0; r < 11; r++ {
+		for c := 0; c < 8; c++ {
+			col := color.NRGBA{uint8(40 + c*24), uint8(80 + r*12), 110, 255}
+			for y := 60; y < 196; y++ {
+				for x := 48; x < 144; x++ {
+					sheet.SetNRGBA(c*StandardCellW+x, r*StandardCellH+y, col)
+				}
+			}
+		}
+	}
+	raw, err := encodePNGBytes(sheet)
+	if err != nil {
+		t.Fatalf("encode synthetic sheet: %v", err)
+	}
+
+	// 4 帧追蝴蝶轻跑新猫（WalkFrames=4）：漫步保持流畅 8.2 fps（不卡顿）、疾跑 11.5 fps
+	v4 := PetVariant{ID: "chase4", Name: "追蝶4帧", Layout: "codex-v2-8x11", FrameWidth: StandardCellW, FrameHeight: StandardCellH, Cols: 8, Rows: 11, WalkFrames: 4}
+	a4 := NewCatActor("a4", NewSpriteAtlas(v4, raw), 0, 0, 1440, 900, 1.0, 720, false)
+	a4.State, a4.Facing, a4.ElapsedT = StateStrolling, 1, 0.50
+	if r, c, _ := a4.selectCell(1.0, "daily"); r != 1 || c != 4 {
+		t.Fatalf("4-frame stroll at t=0.50s expected (1,4) via 8.2fps, got (%d,%d)", r, c)
+	}
+	a4.State, a4.ElapsedT = StateSprinting, 0.50
+	if r, c, _ := a4.selectCell(1.0, "daily"); r != 1 || c != 5 {
+		t.Fatalf("4-frame sprint at t=0.50s expected (1,5) via 11.5fps, got (%d,%d)", r, c)
+	}
+
+	// 8 帧经典老猫（WalkFrames=0，如 22/黄/大黑）：严格维持原 8.2 fps（ElapsedT=0.5s -> step=4）
+	v8 := PetVariant{ID: "legacy8", Name: "老猫8帧", Layout: "codex-v2-8x11", FrameWidth: StandardCellW, FrameHeight: StandardCellH, Cols: 8, Rows: 11, WalkFrames: 0}
+	a8 := NewCatActor("a8", NewSpriteAtlas(v8, raw), 0, 0, 1440, 900, 1.0, 720, false)
+	a8.State, a8.Facing, a8.ElapsedT = StateStrolling, 1, 0.50
+	if r, c, _ := a8.selectCell(1.0, "daily"); r != 1 || c != 4 {
+		t.Fatalf("8-frame legacy stroll at t=0.50s expected (1,4) via 8.2fps, got (%d,%d)", r, c)
+	}
+}
+
+func TestMagentaInteriorHoleStrippedAndPinkNosePreserved(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 120, 120))
+	mag := color.NRGBA{255, 0, 255, 255}
+	fur := color.NRGBA{46, 38, 34, 255}
+	nose := color.NRGBA{236, 146, 158, 255}
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 120; x++ {
+			img.SetNRGBA(x, y, mag)
+		}
+	}
+	// 闭合猫身 + 腿环（x=25..95, y=20..100）
+	for y := 20; y <= 100; y++ {
+		for x := 25; x <= 95; x++ {
+			img.SetNRGBA(x, y, fur)
+		}
+	}
+	// 腿间封闭品红空洞（x=50..66, y=76..90，完全被猫毛包围）
+	for y := 76; y <= 90; y++ {
+		for x := 50; x <= 66; x++ {
+			img.SetNRGBA(x, y, mag)
+		}
+	}
+	// 粉色鼻头（x=54..62, y=42..48）
+	for y := 42; y <= 48; y++ {
+		for x := 54; x <= 62; x++ {
+			img.SetNRGBA(x, y, nose)
+		}
+	}
+
+	work, _, stripped, _, messy := stripSolidBackgroundCanvas(img)
+	if !stripped || messy {
+		t.Fatalf("expected stripped=true messy=false, got stripped=%v messy=%v", stripped, messy)
+	}
+	if a := work.NRGBAAt(58, 83).A; a != 0 {
+		t.Fatalf("expected enclosed magenta leg-gap hole stripped to A=0, got A=%d", a)
+	}
+	if a := work.NRGBAAt(58, 45).A; a != 255 {
+		t.Fatalf("expected pink nose preserved intact (A=255), got A=%d", a)
+	}
+}
+
+func TestSliceBatchGrid4x2AirborneLiftAnd8FrameRoundtrip(t *testing.T) {
+	// 构造 16:9 4×2 纯品红底八格追蝶精灵图，其中第 3/4 格相对同排基线抬起模拟腾空，并带游离明黄小蝴蝶
+	const sheetW, sheetH = 800, 450
+	sheet := image.NewNRGBA(image.Rect(0, 0, sheetW, sheetH))
+	mag := color.NRGBA{255, 0, 255, 255}
+	fur := color.NRGBA{48, 42, 38, 255}
+	bf := color.NRGBA{255, 224, 52, 255}
+	for y := 0; y < sheetH; y++ {
+		for x := 0; x < sheetW; x++ {
+			sheet.SetNRGBA(x, y, mag)
+		}
+	}
+	lifts := [8]int{0, 0, 10, 28, 24, 0, 8, 0}
+	for ry := 0; ry < 2; ry++ {
+		for cx := 0; cx < 4; cx++ {
+			idx := ry*4 + cx
+			ox, oy := cx*200, ry*225
+			bot := oy + 188 - lifts[idx]
+			for y := bot - 90; y < bot; y++ {
+				for x := ox + 36; x < ox + 136; x++ {
+					sheet.SetNRGBA(x, y, fur)
+				}
+			}
+			// 右侧游离明黄小蝴蝶（不与猫身连通）
+			for y := bot - 66; y < bot - 50; y++ {
+				for x := ox + 154; x < ox + 174; x++ {
+					sheet.SetNRGBA(x, y, bf)
+				}
+			}
+		}
+	}
+
+	cells, _, stripped, messy, _ := SliceBatchGrid(sheet, 4, 2, true)
+	if !stripped || messy || len(cells) != 8 {
+		t.Fatalf("SliceBatchGrid(4,2) failed: stripped=%v messy=%v len=%d", stripped, messy, len(cells))
+	}
+	bb0, ok0 := findOpaqueBoundsInRect(cells[0], cells[0].Bounds(), 20)
+	bb3, ok3 := findOpaqueBoundsInRect(cells[3], cells[3].Bounds(), 20)
+	if !ok0 || !ok3 {
+		t.Fatalf("expected valid opaque bounds in cells 0 and 3")
+	}
+	if bb0.Max.Y-bb3.Max.Y < 10 {
+		t.Fatalf("expected airborne cell 3 raised above grounded cell 0 (>=10px), got bot0=%d bot3=%d", bb0.Max.Y, bb3.Max.Y)
+	}
+
+	// 验证 NormalizeAcrossPoses 保留腾空帧相对抬升（不再强按回地板）
+	poseMap := map[string]*image.NRGBA{
+		"idle_open": makeSolidPoseFixture(110, 145, 0, fur),
+	}
+	for i := 0; i < 8; i++ {
+		poseMap[fmt.Sprintf("walk_right_%d", i)] = cells[i]
+	}
+	norm, _ := NormalizeAcrossPoses(poseMap)
+	nb0, _ := findOpaqueBoundsInRect(norm["walk_right_0"], norm["walk_right_0"].Bounds(), 20)
+	nb3, _ := findOpaqueBoundsInRect(norm["walk_right_3"], norm["walk_right_3"].Bounds(), 20)
+	if nb0.Max.Y-nb3.Max.Y < 8 {
+		t.Fatalf("expected NormalizeAcrossPoses to preserve airborne lift on walk_right_3, got bot0=%d bot3=%d", nb0.Max.Y, nb3.Max.Y)
+	}
+
+	// 端到端 HTTP 接口：/api/workshop/batch-slice 自动 4×2 切分 + /api/workshop/commit-batches 8 帧入库 + ReadCatPoses 回读
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17998, true)
+	defer ctrl.QuitApplication()
+	bridge := NewBridgeServer(17998, ctrl)
+
+	doJSON := func(p string, payload any) (int, map[string]any) {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, p, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		bridge.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	cSlice, rSlice := doJSON("/api/workshop/batch-slice", map[string]any{
+		"imageBase64": encodeTestNRGBADataURL(t, sheet),
+		"batchIndex":  3,
+	})
+	if cSlice != http.StatusOK || rSlice["ok"] != true {
+		t.Fatalf("batch-slice 4x2 failed: code=%d res=%+v", cSlice, rSlice)
+	}
+	rawCells, _ := rSlice["cells"].([]any)
+	if len(rawCells) != 8 {
+		t.Fatalf("expected 8 cells from 16:9 batchIndex=3 slice, got %d", len(rawCells))
+	}
+	frames := map[string]string{
+		"idle_open": encodeTestNRGBADataURL(t, makeSolidPoseFixture(110, 145, 0, fur)),
+	}
+	for i, it := range rawCells {
+		m, _ := it.(map[string]any)
+		k, _ := m["key"].(string)
+		prev, _ := m["previewBase64"].(string)
+		if k != fmt.Sprintf("walk_right_%d", i) || prev == "" {
+			t.Fatalf("cell %d unexpected key=%q prevLen=%d", i, k, len(prev))
+		}
+		frames[k] = prev
+	}
+
+	cCommit, rCommit := doJSON("/api/workshop/commit-batches", map[string]any{
+		"packId":   "my-cats",
+		"name":     "八格追蝶测",
+		"activate": true,
+		"frames":   frames,
+	})
+	if cCommit != http.StatusOK || rCommit["ok"] != true {
+		t.Fatalf("commit-batches 8-frame failed: code=%d res=%+v", cCommit, rCommit)
+	}
+	vMap, _ := rCommit["variant"].(map[string]any)
+	if wf, _ := vMap["walkFrames"].(float64); int(wf) != 8 {
+		t.Fatalf("expected walkFrames=8 on committed 8-frame cat, got %v", vMap["walkFrames"])
+	}
+	vid, _ := vMap["id"].(string)
+	readBack, err := ctrl.Store().ReadCatPoses("my-cats", vid)
+	if err != nil {
+		t.Fatalf("ReadCatPoses failed: %v", err)
+	}
+	for i := 0; i < 8; i++ {
+		if readBack.Frames[fmt.Sprintf("walk_right_%d", i)] == "" {
+			t.Fatalf("expected ReadCatPoses to return walk_right_%d", i)
+		}
+	}
+}
+
+func TestLayeredActionGatingABCAndZeroFakePoses(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	ps := NewPackStore()
+
+	// 仅上传核心批 1 中的 3 格（idle_open / idle_blink / read），缺 sleep / walk / wave / jump / hold / tilt / yarn / gaze
+	pack, v, err := ps.CommitBatchesCat(CommitBatchesRequest{
+		PackID: "my-cats",
+		Name:   "精简三格猫",
+		Frames: map[string]string{
+			"idle_open":  encodeTestNRGBADataURL(t, makeSolidPoseFixture(96, 140, 0, color.NRGBA{52, 56, 66, 255})),
+			"idle_blink": encodeTestNRGBADataURL(t, makeSolidPoseFixture(96, 138, 0, color.NRGBA{62, 66, 86, 255})),
+			"read":       encodeTestNRGBADataURL(t, makeSolidPoseFixture(112, 110, 0, color.NRGBA{82, 76, 66, 255})),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitBatchesCat partial failed: %v", err)
+	}
+	if v.PoseSchema != 2 || len(v.ProvidedPoses) != 3 {
+		t.Fatalf("expected PoseSchema=2 and 3 ProvidedPoses, got schema=%d poses=%v", v.PoseSchema, v.ProvidedPoses)
+	}
+
+	// P0-2 验证：poses/<varID>/ 下绝不落盘任何未上传的假图
+	posesDir := filepath.Join(ps.PacksDir, pack.ID, "poses", v.ID)
+	for _, forbidden := range []string{"sleep.png", "wave.png", "jump.png", "hold.png", "tilt.png", "walk_right_0.png", "walk_right_1.png", "yarn_0.png"} {
+		if _, statErr := os.Stat(filepath.Join(posesDir, forbidden)); statErr == nil {
+			t.Fatalf("unexpected fake fallback pose written to disk: %s", forbidden)
+		}
+	}
+
+	// ReadCatPoses 对 Schema-2 猫只返回真实上传槽位，绝不回填假图
+	readBack, err := ps.ReadCatPoses(pack.ID, v.ID)
+	if err != nil {
+		t.Fatalf("ReadCatPoses failed: %v", err)
+	}
+	if len(readBack.Frames) != 3 || readBack.Frames["walk_right_0"] != "" || readBack.Frames["sleep"] != "" {
+		t.Fatalf("expected ReadCatPoses Schema-2 to return only 3 uploaded frames, got keys=%d", len(readBack.Frames))
+	}
+
+	_, resolvedV, raw := ps.ResolveVariant(pack.ID, v.ID)
+	atlas := NewSpriteAtlas(resolvedV, raw)
+	if !atlas.HasBlink || !atlas.HasRead {
+		t.Fatalf("expected HasBlink=true HasRead=true, got blink=%v read=%v", atlas.HasBlink, atlas.HasRead)
+	}
+	if atlas.HasWalk || atlas.HasWave || atlas.HasHopCell || atlas.HasFullJump || atlas.HasCustomHold || atlas.HasTilt || atlas.HasSleep || atlas.HasYarnRow || atlas.HasGazeRows {
+		t.Fatalf("expected all un-uploaded capabilities false, got walk=%v wave=%v hop=%v fullJump=%v hold=%v tilt=%v sleep=%v yarn=%v gaze=%v",
+			atlas.HasWalk, atlas.HasWave, atlas.HasHopCell, atlas.HasFullJump, atlas.HasCustomHold, atlas.HasTilt, atlas.HasSleep, atlas.HasYarnRow, atlas.HasGazeRows)
+	}
+
+	cat := NewCatActor("partial-cat", atlas, 0, 0, 1440, 900, 1.0, 720, false)
+	cat.SetActiveWindowTopBar(ActiveWindowTopBar{Valid: true, Left: 200, Right: 1200, TopY: 620}, true)
+
+	// A 类严禁触发：长时间活泼自由漫步 + AI CODING/THINKING/ERROR + 光标移动
+	for i := 0; i < 400; i++ {
+		now := float64(i) * 0.05
+		cat.UpdateCursor(300+float64(i%500), 400, now)
+		cat.Step(0.05, now, "free", "lively")
+		if cat.State == StateStrolling || cat.State == StateSprinting || cat.State == StateAirborne || cat.State == StateCoiling || cat.State == StateDazed {
+			t.Fatalf("step %d entered forbidden un-uploaded state %v", i, cat.State)
+		}
+		pose := cat.CurrentPoseMode(now, "lively", true)
+		if pose.Frame == nil || countCellOpaquePixels(pose.Frame) < 20 {
+			t.Fatalf("step %d rendered empty frame (cat disappeared!)", i)
+		}
+		if pose.Row == 1 || pose.Row == 2 || pose.Row == 3 || pose.Row == 4 || pose.Row == 5 || pose.Row == 6 || pose.Row == 7 || pose.Row == 9 || pose.Row == 10 {
+			t.Fatalf("step %d rendered un-uploaded row %d col %d", i, pose.Row, pose.Col)
+		}
+	}
+
+	// P0-1 验证：CODING 活跃工作态绝不切 Row 7 玩毛线，也不切 Row 3/6/9/10
+	cat.SetExternalStatus("CODING")
+	for sec := 0.0; sec < 40.0; sec += 0.5 {
+		cat.StatusElapsed = sec
+		r, c, _ := cat.selectCell(100+sec, "lively")
+		if r == 7 || r == 3 || r == 6 || r == 9 || r == 10 {
+			t.Fatalf("CODING without yarn/wave/sleep/gaze selected forbidden (%d,%d)", r, c)
+		}
+	}
+
+	// 3A 验证（有 read 无 sleep）：WAITING 进入趴卧陪伴（Row 8）且轻飘 ParticleZ，绝不切 Row 6
+	cat.Particles = nil
+	cat.SetExternalStatus("WAITING")
+	if cat.State != StateNapping {
+		t.Fatalf("3A with read expected StateNapping (rendered as Row 8 crouch), got %v", cat.State)
+	}
+	if r, _, _ := cat.selectCell(200, "daily"); r != 8 {
+		t.Fatalf("3A with read expected Row 8 during WAITING, got Row %d", r)
+	}
+	cat.NextSleepZAt = 0.01
+	cat.Step(0.05, 201, "off", "daily")
+	hasZ := false
+	for _, p := range cat.Particles {
+		if p.Kind == ParticleZ {
+			hasZ = true
+			break
+		}
+	}
+	if !hasZ {
+		t.Fatal("3A with read expected gentle ParticleZ during WAITING")
+	}
+
+	// 3A 验证（无 sleep 且无 read）：绝不进 StateNapping、绝不飘 ParticleZ
+	_, vIdleOnly, err := ps.CommitBatchesCat(CommitBatchesRequest{
+		PackID: "my-cats",
+		Name:   "仅端坐双格猫",
+		Frames: map[string]string{
+			"idle_open":  encodeTestNRGBADataURL(t, makeSolidPoseFixture(96, 140, 0, color.NRGBA{52, 56, 66, 255})),
+			"idle_blink": encodeTestNRGBADataURL(t, makeSolidPoseFixture(96, 138, 0, color.NRGBA{62, 66, 86, 255})),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitBatchesCat idle+blink failed: %v", err)
+	}
+	_, rv2, raw2 := ps.ResolveVariant("my-cats", vIdleOnly.ID)
+	catNoRead := NewCatActor("no-read-no-sleep", NewSpriteAtlas(rv2, raw2), 0, 0, 1440, 900, 1.0, 720, false)
+	catNoRead.SetExternalStatus("WAITING")
+	catNoRead.RelaxElapsed = 300
+	catNoRead.Step(0.05, 300, "off", "daily")
+	if catNoRead.State == StateNapping {
+		t.Fatal("3A without sleep and without read must NEVER enter StateNapping")
+	}
+	for _, p := range catNoRead.Particles {
+		if p.Kind == ParticleZ {
+			t.Fatal("3A without sleep and without read must NEVER spawn ParticleZ")
+		}
+	}
+
+	// B 类验证：无 hold 仍可自由拖拽且渲染 (0,0) 零倾斜；高处松手重力下落稳稳渲染 (0,0) 并直回 StateResting
+	cat.SetExternalStatus("IDLE")
+	cat.PointerDown(720, 820, 310.0)
+	cat.PointerMove(500, 420, 310.05)
+	if cat.State != StateHeld {
+		t.Fatalf("B-class drag must still work without hold pose, got state=%v", cat.State)
+	}
+	heldPose := cat.CurrentPoseMode(310.05, "daily", false)
+	if heldPose.Row != 0 || heldPose.Col != 0 || heldPose.TiltDeg != 0 {
+		t.Fatalf("B-class drag without hold expected (0,0) tilt=0, got (%d,%d) tilt=%.2f", heldPose.Row, heldPose.Col, heldPose.TiltDeg)
+	}
+	cat.PointerUp(500, 420, 310.10)
+	if cat.State != StateAirborne {
+		t.Fatalf("B-class drop from air must still fall via gravity, got %v", cat.State)
+	}
+	if r, c, _ := cat.selectCell(310.12, "daily"); r != 0 || c != 0 {
+		t.Fatalf("B-class fall without jump pose expected (0,0), got (%d,%d)", r, c)
+	}
+	for step := 0; step < 120 && cat.State == StateAirborne; step++ {
+		cat.Step(0.016, 310.12+float64(step)*0.016, "off", "daily")
+	}
+	if cat.State != StateResting {
+		t.Fatalf("B-class fall without jump pose expected direct StateResting (no fake Touchdown), got %v", cat.State)
+	}
+
+	// B 类验证：双击无 jump 帧不腾空、原地冒爱心
+	cat.Particles = nil
+	cat.PointerDown(cat.X, cat.Y-40, 320.00)
+	cat.PointerUp(cat.X, cat.Y-40, 320.02)
+	cat.PointerDown(cat.X, cat.Y-40, 320.08)
+	cat.PointerUp(cat.X, cat.Y-40, 320.10)
+	_, dbl := cat.Step(0.016, 320.35, "off", "daily")
+	if !dbl || cat.State == StateAirborne {
+		t.Fatalf("2A/B-class double click without jump expected dbl=true and stay grounded, got dbl=%v state=%v", dbl, cat.State)
+	}
+	if len(cat.Particles) == 0 {
+		t.Fatal("double click without jump expected heart particle feedback")
+	}
+}
+
+func TestLayeredRule1ASingleImageNeverStrollsAndRule2AHopOnlyNoAutoWindowLeap(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	ps := NewPackStore()
+
+	// 1A: 单图速成猫永不平移滑冰
+	_, singleVar, err := ps.ImportSingleCat(ImportSingleCatRequest{
+		PackID:      "my-cats",
+		Name:        "静谧单图猫",
+		ImageBase64: encodeTestNRGBADataURL(t, makeSolidPoseFixture(96, 140, 0, color.NRGBA{48, 52, 60, 255})),
+	})
+	if err != nil {
+		t.Fatalf("ImportSingleCat failed: %v", err)
+	}
+	_, srv, sraw := ps.ResolveVariant("my-cats", singleVar.ID)
+	sAtlas := NewSpriteAtlas(srv, sraw)
+	if !sAtlas.IsSingleImage || sAtlas.HasWalk {
+		t.Fatalf("1A expected IsSingleImage=true HasWalk=false, got single=%v walk=%v", sAtlas.IsSingleImage, sAtlas.HasWalk)
+	}
+	sCat := NewCatActor("single-1a", sAtlas, 0, 0, 1440, 900, 1.0, 720, false)
+	startX := sCat.X
+	for i := 0; i < 200; i++ {
+		sCat.NextDecisionAt = 0
+		sCat.Step(0.05, float64(i)*0.05, "free", "lively")
+		if sCat.State == StateStrolling || sCat.State == StateSprinting {
+			t.Fatalf("1A single-image cat must NEVER stroll or sprint, got state=%v", sCat.State)
+		}
+	}
+	if math.Abs(sCat.X-startX) > 0.01 {
+		t.Fatalf("1A single-image cat drifted horizontally from %.2f to %.2f", startX, sCat.X)
+	}
+
+	// 2A: 仅传核心 jump（未传 Batch 8 大跳）允许小跳，严禁自主跃上窗顶与大飞扑
+	_, hopVar, err := ps.CommitBatchesCat(CommitBatchesRequest{
+		PackID: "my-cats",
+		Name:   "仅小跳猫",
+		Frames: map[string]string{
+			"idle_open": encodeTestNRGBADataURL(t, makeSolidPoseFixture(96, 140, 0, color.NRGBA{50, 50, 58, 255})),
+			"jump":      encodeTestNRGBADataURL(t, makeSolidPoseFixture(96, 126, 0, color.NRGBA{220, 140, 60, 255})),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitBatchesCat hop-only failed: %v", err)
+	}
+	_, hrv, hraw := ps.ResolveVariant("my-cats", hopVar.ID)
+	hAtlas := NewSpriteAtlas(hrv, hraw)
+	if !hAtlas.HasHopCell || hAtlas.HasFullJump {
+		t.Fatalf("2A expected HasHopCell=true HasFullJump=false, got hop=%v full=%v", hAtlas.HasHopCell, hAtlas.HasFullJump)
+	}
+	hCat := NewCatActor("hop-only-2a", hAtlas, 0, 0, 1440, 900, 1.0, 640, false)
+	hCat.SetActiveWindowTopBar(ActiveWindowTopBar{Valid: true, Left: 200, Right: 1200, TopY: 660}, true)
+	for i := 0; i < 300; i++ {
+		hCat.NextDecisionAt = 0
+		hCat.Step(0.05, float64(i)*0.05, "free", "lively")
+		if hCat.State == StateCoiling || (hCat.State == StateAirborne && hCat.Flight == FlightLeap) {
+			t.Fatalf("2A hop-only cat must NEVER trigger big leap / auto window perch leap, got state=%v flight=%v", hCat.State, hCat.Flight)
+		}
+	}
+}
+
+func TestWalkLeftOnlySymmetryAndReplaceAllPosesPhysicalDelete(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	ps := NewPackStore()
+
+	// P1-2: 仅传左走 4 帧（未传右走）自动完整镜像右走，双向流畅走
+	_, v, err := ps.CommitBatchesCat(CommitBatchesRequest{
+		PackID: "my-cats",
+		Name:   "单侧左走猫",
+		Frames: map[string]string{
+			"idle_open":   encodeTestNRGBADataURL(t, makeSolidPoseFixture(96, 140, 0, color.NRGBA{40, 44, 52, 255})),
+			"walk_left_0": encodeTestNRGBADataURL(t, makeSolidPoseFixture(110, 128, 0, color.NRGBA{190, 90, 50, 255})),
+			"walk_left_1": encodeTestNRGBADataURL(t, makeSolidPoseFixture(114, 126, 0, color.NRGBA{200, 110, 60, 255})),
+			"walk_left_2": encodeTestNRGBADataURL(t, makeSolidPoseFixture(110, 128, 0, color.NRGBA{210, 130, 70, 255})),
+			"walk_left_3": encodeTestNRGBADataURL(t, makeSolidPoseFixture(114, 126, 0, color.NRGBA{220, 150, 80, 255})),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitBatchesCat walk_left-only failed: %v", err)
+	}
+	if v.WalkFrames != 4 || v.Asymmetric {
+		t.Fatalf("P1-2 expected WalkFrames=4 Asymmetric=false for left-only mirrored walk, got wf=%d asym=%v", v.WalkFrames, v.Asymmetric)
+	}
+	_, rv, raw := ps.ResolveVariant("my-cats", v.ID)
+	atlas := NewSpriteAtlas(rv, raw)
+	if !atlas.HasWalk {
+		t.Fatal("P1-2 expected HasWalk=true when 4 left walk frames provided")
+	}
+
+	// P0-3: ReplaceAllPoses=true 物理删除被清空的左走文件并关闭 HasWalk
+	_, vCleared, err := ps.CommitBatchesCat(CommitBatchesRequest{
+		PackID:          "my-cats",
+		VariantID:       v.ID,
+		Name:            "单侧左走猫",
+		ReplaceAllPoses: true,
+		Frames: map[string]string{
+			"idle_open": encodeTestNRGBADataURL(t, makeSolidPoseFixture(96, 140, 0, color.NRGBA{40, 44, 52, 255})),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitBatchesCat ReplaceAllPoses failed: %v", err)
+	}
+	if len(vCleared.ProvidedPoses) != 1 || vCleared.ProvidedPoses[0] != "idle_open" {
+		t.Fatalf("P0-3 expected only idle_open left after ReplaceAllPoses, got %v", vCleared.ProvidedPoses)
+	}
+	if _, statErr := os.Stat(filepath.Join(ps.PacksDir, "my-cats", "poses", v.ID, "walk_left_0.png")); !os.IsNotExist(statErr) {
+		t.Fatalf("P0-3 expected cleared walk_left_0.png removed from disk, statErr=%v", statErr)
+	}
+	_, rvCleared, rawCleared := ps.ResolveVariant("my-cats", v.ID)
+	if NewSpriteAtlas(rvCleared, rawCleared).HasWalk {
+		t.Fatal("P0-3 expected HasWalk=false after clearing all walk frames")
+	}
+}
+
+func TestEditFrameClearGuardAntiDisappearAndDaheiFingerprintUpgrade(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+
+	// 模拟老环境：.dahei-seeded="1" 且 packs/dahei/pack.json 为旧版（无 walkFrames:8）
+	daheiDir := filepath.Join(tmp, "packs", "dahei")
+	if err := os.MkdirAll(daheiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(tmp, ".dahei-seeded"), []byte("1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(daheiDir, "pack.json"), []byte(`{"id":"dahei","name":"大黑","type":"sprite","defaultVariant":"dahei","variants":[{"id":"dahei","name":"大黑","color":"#443736","asset":"spritesheet.webp","layout":"codex-v2-8x11","frameWidth":192,"frameHeight":208,"cols":8,"rows":11}]}`), 0o644)
+
+	ps := NewPackStore()
+	_, dv, _ := ps.ResolveVariant("dahei", "dahei")
+	if dv.Color != "#6e584b" || dv.WalkFrames != 8 || dv.JumpFrames != 4 {
+		t.Fatalf("P1-1 expected old dahei auto-overwritten to new 8-frame dahei, got %+v", dv)
+	}
+
+	// 删掉已升级的大黑（保留另一只猫），重载不应凭空复活已删大黑；RestoreDahei 可一键还原
+	_, _, err := ps.ImportSingleCat(ImportSingleCatRequest{
+		PackID:      "my-cats",
+		Name:        "保留猫",
+		ImageBase64: encodeTestNRGBADataURL(t, makeSolidPoseFixture(96, 140, 0, color.NRGBA{70, 80, 90, 255})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.DeleteVariant(PackManageRequest{PackID: "dahei", VariantID: "dahei"}); err != nil {
+		t.Fatalf("DeleteVariant dahei failed: %v", err)
+	}
+	for _, p := range ps.ReloadPacks() {
+		if p.ID == "dahei" {
+			t.Fatal("deleted dahei must NOT respawn automatically on reload")
+		}
+	}
+	ps.RestoreDahei()
+	foundDahei := false
+	for _, p := range ps.Packs() {
+		if p.ID == "dahei" {
+			foundDahei = true
+		}
+	}
+	if !foundDahei {
+		t.Fatal("RestoreDahei expected to restore built-in dahei")
+	}
+
+	// P0-4: EditFrame 禁止清空 (0,0) 保底格
+	if err := ps.EditFrame(EditFrameRequest{PackID: "dahei", VariantID: "dahei", Row: 0, Col: 0, Action: "clear"}); err == nil {
+		t.Fatal("P0-4 expected EditFrame clear on (0,0) to be rejected")
+	}
+
+	// P0-5: 全透明图集永不消失（自动兜底 fallback 猫），NaN/Inf 坐标不飞屏
+	emptyPNG, _ := encodePNGBytes(image.NewNRGBA(image.Rect(0, 0, StandardCellW*8, StandardCellH*11)))
+	safeAtlas := NewSpriteAtlas(PetVariant{ID: "empty", Layout: "codex-v2-8x11", Cols: 8, Rows: 11}, emptyPNG)
+	if !safeAtlas.IsCellNonEmpty(0, 0) {
+		t.Fatal("all-transparent spritesheet must fall back to visible fallback cat")
+	}
+	if clampFloat(math.NaN(), 10, 20) != 10 || clampFloat(math.Inf(-1), 10, 20) != 10 || clampFloat(math.Inf(1), 10, 20) != 20 {
+		t.Fatal("clampFloat must guard NaN and ±Inf")
+	}
+	safeCat := NewCatActor("nan-guard", safeAtlas, 0, 0, 1440, 900, 1.0, math.NaN(), false)
+	safeCat.PointerMove(math.NaN(), math.Inf(1), 1.0)
+	safeCat.Step(math.NaN(), 1.1, "free", "daily")
+	pose := safeCat.CurrentPoseMode(1.1, "daily", true)
+	if math.IsNaN(pose.DrawLeft) || math.IsNaN(pose.DrawTop) || pose.DrawW < 16 || pose.DrawH < 16 || pose.Frame == nil {
+		t.Fatalf("NaN/Inf inputs corrupted pose: %+v", pose)
+	}
+}
+
+func TestSecurityGuardsImageBombOriginAndOpenApp(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17997, true)
+	defer ctrl.QuitApplication()
+	bridge := NewBridgeServer(17997, ctrl)
+
+	// 1) 跨站 Origin 写请求拦截 403
+	reqEvil := httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(`{"roam":"off"}`))
+	reqEvil.Header.Set("Content-Type", "application/json")
+	reqEvil.Header.Set("Origin", "https://evil.example.com")
+	recEvil := httptest.NewRecorder()
+	bridge.ServeHTTP(recEvil, reqEvil)
+	if recEvil.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin POST, got %d", recEvil.Code)
+	}
+
+	// 本地 Origin 放行 200
+	reqLocal := httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(`{"roam":"off"}`))
+	reqLocal.Header.Set("Content-Type", "application/json")
+	reqLocal.Header.Set("Origin", "http://127.0.0.1:17997")
+	recLocal := httptest.NewRecorder()
+	bridge.ServeHTTP(recLocal, reqLocal)
+	if recLocal.Code != http.StatusOK {
+		t.Fatalf("expected 200 for localhost POST, got %d", recLocal.Code)
+	}
+
+	// 2) /api/workshop/open-app 拒绝 file:// 与非法 appId
+	for _, body := range []string{`{"appId":"web","url":"file:///etc/passwd"}`, `{"appId":"calc","url":""}`} {
+		reqOpen := httptest.NewRequest(http.MethodPost, "/api/workshop/open-app", strings.NewReader(body))
+		reqOpen.Header.Set("Content-Type", "application/json")
+		recOpen := httptest.NewRecorder()
+		bridge.ServeHTTP(recOpen, reqOpen)
+		if recOpen.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for open-app payload %s, got %d", body, recOpen.Code)
+		}
+	}
+
+	// 3) 图片尺寸炸弹拦截（构造 9000×9000 PNG 头部，体积仅 ~60 字节）
+	var pngHdr bytes.Buffer
+	pngHdr.Write([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a})
+	// IHDR chunk: length=13, "IHDR", width=9000, height=9000, bitDepth=8, colorType=6, comp=0, filter=0, interlace=0, crc=0
+	ihdr := []byte{
+		0, 0, 0, 13, 'I', 'H', 'D', 'R',
+		0, 0, 0x23, 0x28, // 9000
+		0, 0, 0x23, 0x28, // 9000
+		8, 6, 0, 0, 0,
+		0, 0, 0, 0,
+	}
+	pngHdr.Write(ihdr)
+	if _, err := decodeNRGBAFromBase64(base64.StdEncoding.EncodeToString(pngHdr.Bytes())); err == nil {
+		t.Fatal("expected 9000x9000 image bomb to be rejected before full decode")
+	}
 }

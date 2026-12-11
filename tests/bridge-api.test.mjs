@@ -398,9 +398,9 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.deepEqual(
       slice8.json?.cells?.map((c) => ({ slot: c.slot, key: c.key, label: c.label })),
       [
-        { slot: '左上', key: 'jump_crouch', label: '蓄力下蹲' },
-        { slot: '右上', key: 'jump_hop', label: '小跳轻蹦' },
-        { slot: '左下', key: 'jump_leap', label: '大跳飞跃' },
+        { slot: '左上', key: 'jump_rise', label: '起跳上升' },
+        { slot: '右上', key: 'jump_apex', label: '空中滞空' },
+        { slot: '左下', key: 'jump_fall', label: '优雅扑落' },
         { slot: '右下', key: 'jump_land', label: '稳健落地' }
       ]
     );
@@ -442,9 +442,9 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
       walk_right_1: singleCatB64,
       walk_right_2: singleCatB64,
       walk_right_3: singleCatB64,
-      jump_crouch: slice8.json.cells[0].previewBase64,
-      jump_hop: slice8.json.cells[1].previewBase64,
-      jump_leap: slice8.json.cells[2].previewBase64,
+      jump_rise: slice8.json.cells[0].previewBase64,
+      jump_apex: slice8.json.cells[1].previewBase64,
+      jump_fall: slice8.json.cells[2].previewBase64,
       jump_land: slice8.json.cells[3].previewBase64
     };
     const commit16 = await rawRequest(port, 'POST', '/api/workshop/commit-batches', {
@@ -468,7 +468,7 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
 
     const posesRes = await rawRequest(port, 'GET', '/api/workshop/cat-poses?packId=stage2-it-pack&variantId=full-jump');
     assert.equal(posesRes.status, 200);
-    for (const k of ['jump_crouch', 'jump_hop', 'jump_leap', 'jump_land']) {
+    for (const k of ['jump_rise', 'jump_apex', 'jump_fall', 'jump_land']) {
       assert.ok(typeof posesRes.json?.frames?.[k] === 'string' && posesRes.json.frames[k].startsWith('data:image/png;base64,'), `cat-poses 缺少 ${k}`);
     }
 

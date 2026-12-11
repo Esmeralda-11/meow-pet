@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -11,12 +13,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
 func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request, p string) bool {
 	switch {
 	case r.Method == http.MethodPost && p == "/api/workshop/batch-slice":
+		releaseSlot, ok := b.acquireHeavyImageSlot(r.Context())
+		if !ok {
+			writeJSONError(w, http.StatusServiceUnavailable, "图像处理请求已取消")
+			return true
+		}
+		defer releaseSlot()
+
 		raw, err := readBodyLimited(w, r)
 		if err != nil {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
@@ -28,6 +38,8 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			ImageDataURL string   `json:"imageDataUrl"`
 			DataURL      string   `json:"dataUrl"`
 			BatchIndex   int      `json:"batchIndex"`
+			Cols         int      `json:"cols"`
+			Rows         int      `json:"rows"`
 			Keys         []string `json:"keys"`
 		}
 		if json.Unmarshal(raw, &in) != nil {
@@ -36,36 +48,54 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		im, err := decodeNRGBAFromBase64(firstNonEmpty(in.ImageBase64, in.PNGBase64, in.ImageDataURL, in.DataURL))
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+			writeWorkshopError(w, err)
 			return true
 		}
-		cells, hadAlpha, stripped, messy, domHex := SliceBatch2x2(im)
+		normBatchIdx := NormalizeBatchIndex(in.BatchIndex)
+		cols, rows := in.Cols, in.Rows
+		if cols <= 0 || rows <= 0 {
+			isWalkBatch := normBatchIdx == 3 || normBatchIdx == 7
+			isWideAspect := im.Bounds().Dy() > 0 && float64(im.Bounds().Dx())/float64(im.Bounds().Dy()) >= 1.32
+			if isWideAspect && (len(in.Keys) >= 8 || isWalkBatch) {
+				cols, rows = 4, 2
+			} else {
+				cols, rows = 2, 2
+			}
+		}
+		preserveLift := (normBatchIdx == 3 || normBatchIdx == 7) && cols*rows >= 8
+		cells, hadAlpha, stripped, messy, domHex := SliceBatchGrid(im, cols, rows, preserveLift)
 		if messy {
 			writeWorkshopError(w, newWorkshopErr(http.StatusUnprocessableEntity, "messy_photo", messyPhotoGuidance))
 			return true
 		}
-		specs, batchIdx := BatchPoseSpecsForIndex(in.BatchIndex)
-		outCells := make([]BatchSliceCell, 4)
-		for i := 0; i < 4; i++ {
+		specs, batchIdx := BatchPoseSpecsSliceForIndex(normBatchIdx, len(cells))
+		outCells := make([]BatchSliceCell, len(cells))
+		for i := 0; i < len(cells); i++ {
 			durl, err := encodePNGDataURL(cells[i])
 			if err != nil {
 				writeJSONError(w, http.StatusInternalServerError, err.Error())
 				return true
 			}
-			key := specs[i].Key
+			key := fmt.Sprintf("cell_%d", i)
+			slotName, label := fmt.Sprintf("格%d", i+1), fmt.Sprintf("动作 %d", i+1)
+			if i < len(specs) {
+				key, slotName, label = specs[i].Key, specs[i].Slot, specs[i].Label
+			}
 			if i < len(in.Keys) && strings.TrimSpace(in.Keys[i]) != "" {
 				key = CanonicalPoseKey(in.Keys[i])
 			}
 			outCells[i] = BatchSliceCell{
-				Slot:          specs[i].Slot,
+				Slot:          slotName,
 				Key:           key,
-				Label:         specs[i].Label,
+				Label:         label,
 				PreviewBase64: durl,
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":            true,
 			"batchIndex":    batchIdx,
+			"cols":          cols,
+			"rows":          rows,
 			"hadAlpha":      hadAlpha,
 			"bgStripped":    stripped,
 			"dominantColor": domHex,
@@ -74,6 +104,13 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		return true
 
 	case r.Method == http.MethodPost && p == "/api/workshop/normalize-poses":
+		releaseSlot, ok := b.acquireHeavyImageSlot(r.Context())
+		if !ok {
+			writeJSONError(w, http.StatusServiceUnavailable, "图像处理请求已取消")
+			return true
+		}
+		defer releaseSlot()
+
 		raw, err := readBodyLimited(w, r)
 		if err != nil {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
@@ -114,13 +151,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 				frameKeys = append(frameKeys, k)
 			}
 			// 保持 frames 字典遍历顺序确定性
-			for i := 0; i < len(frameKeys); i++ {
-				for j := i + 1; j < len(frameKeys); j++ {
-					if frameKeys[j] < frameKeys[i] {
-						frameKeys[i], frameKeys[j] = frameKeys[j], frameKeys[i]
-					}
-				}
-			}
+			sort.Strings(frameKeys)
 			for _, k := range frameKeys {
 				key := strings.TrimSpace(k)
 				rawImg := strings.TrimSpace(in.Frames[k])
@@ -140,6 +171,10 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		for _, item := range pairs {
 			im, err := decodeNRGBAFromBase64(item.rawImg)
 			if err != nil {
+				if wsErr, ok := err.(*WorkshopHTTPStatusError); ok {
+					writeWorkshopError(w, wsErr)
+					return true
+				}
 				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("动作槽位 %s 图片无效: %v", item.key, err))
 				return true
 			}
@@ -183,6 +218,13 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		return true
 
 	case r.Method == http.MethodPost && p == "/api/workshop/commit-batches":
+		releaseSlot, ok := b.acquireHeavyImageSlot(r.Context())
+		if !ok {
+			writeJSONError(w, http.StatusServiceUnavailable, "图像处理请求已取消")
+			return true
+		}
+		defer releaseSlot()
+
 		raw, err := readBodyLimited(w, r)
 		if err != nil {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
@@ -213,6 +255,13 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		return true
 
 	case r.Method == http.MethodPost && p == "/api/workshop/preview-cat":
+		releaseSlot, ok := b.acquireHeavyImageSlot(r.Context())
+		if !ok {
+			writeJSONError(w, http.StatusServiceUnavailable, "图像处理请求已取消")
+			return true
+		}
+		defer releaseSlot()
+
 		raw, err := readBodyLimited(w, r)
 		if err != nil {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
@@ -230,7 +279,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		im, err := decodeNRGBAFromBase64(firstNonEmpty(in.ImageBase64, in.PNGBase64, in.ImageDataURL, in.DataURL))
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+			writeWorkshopError(w, err)
 			return true
 		}
 		clean, hadAlpha, stripped, domHex, messy := StripSolidBackground(im)
@@ -283,6 +332,13 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		return true
 
 	case r.Method == http.MethodPost && p == "/api/workshop/cutout":
+		releaseSlot, ok := b.acquireHeavyImageSlot(r.Context())
+		if !ok {
+			writeJSONError(w, http.StatusServiceUnavailable, "图像处理请求已取消")
+			return true
+		}
+		defer releaseSlot()
+
 		raw, err := readBodyLimited(w, r)
 		if err != nil {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
@@ -301,6 +357,10 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		im, err := decodeNRGBAFromBase64(firstNonEmpty(in.ImageBase64, in.PNGBase64, in.ImageDataURL, in.DataURL))
 		if err != nil {
+			if wsErr, ok := err.(*WorkshopHTTPStatusError); ok {
+				writeWorkshopError(w, wsErr)
+				return true
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fallbackClientCanvas": true, "error": err.Error()})
 			return true
 		}
@@ -345,7 +405,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		pack, variant, err := b.controller.Store().ImportSpriteSheet(req)
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+			writeWorkshopError(w, err)
 			return true
 		}
 		b.finishPackMutation(w, pack, variant, req.Activate)
@@ -407,7 +467,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		if err := b.controller.Store().EditFrame(req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+			writeWorkshopError(w, err)
 			return true
 		}
 		b.controller.NotifyPackMutated("", "")
@@ -420,14 +480,31 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		return true
 
 	case r.Method == http.MethodPost && p == "/api/workshop/open-app":
-		raw, _ := readBodyLimited(w, r)
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			} else {
+				writeJSONError(w, http.StatusBadRequest, "读取请求体失败")
+			}
+			return true
+		}
 		var in struct {
 			AppID    string `json:"appId"`
 			ClientID string `json:"clientId"`
 			URL      string `json:"url"`
 		}
-		_ = json.Unmarshal(raw, &in)
-		opened, err := openExternalClientApp(firstNonEmpty(in.AppID, in.ClientID), in.URL)
+		if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &in) != nil {
+			writeJSONError(w, http.StatusBadRequest, "参数格式无效")
+			return true
+		}
+		appID, targetURL, verr := validateOpenAppRequest(in.AppID, in.ClientID, in.URL)
+		if verr != nil {
+			writeJSONError(w, http.StatusBadRequest, verr.Error())
+			return true
+		}
+		opened, err := openExternalClientApp(appID, targetURL)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return true

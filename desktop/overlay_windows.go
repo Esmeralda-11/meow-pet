@@ -149,6 +149,8 @@ const (
 	vkW         = 0x57
 	hotKeyID    = 1
 	timerTickID = 1
+
+	maxOverlayCanvasSide = 2400
 )
 
 type wndClassExW struct {
@@ -216,10 +218,16 @@ type dibSurface struct {
 }
 
 func newDIBSurface(w, h int) *dibSurface {
-	w, h = maxInt(1, w), maxInt(1, h)
+	w = clampInt(w, 1, maxOverlayCanvasSide)
+	h = clampInt(h, 1, maxOverlayCanvasSide)
 	screenDC, _, _ := procGetDC.Call(0)
 	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
-	procReleaseDC.Call(0, screenDC)
+	if screenDC != 0 {
+		procReleaseDC.Call(0, screenDC)
+	}
+	if memDC == 0 {
+		return nil
+	}
 
 	var bi bitmapInfo
 	bi.bmiHeader.biSize = uint32(unsafe.Sizeof(bi.bmiHeader))
@@ -231,12 +239,22 @@ func newDIBSurface(w, h int) *dibSurface {
 
 	var bits unsafe.Pointer
 	hbmp, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
-	old, _, _ := procSelectObject.Call(memDC, hbmp)
-	var pix []byte
-	if bits != nil {
-		pix = unsafe.Slice((*byte)(bits), w*h*4)
+	if hbmp == 0 || bits == nil {
+		if hbmp != 0 {
+			procDeleteObject.Call(hbmp)
+		}
+		procDeleteDC.Call(memDC)
+		return nil
 	}
+	old, _, _ := procSelectObject.Call(memDC, hbmp)
+	pix := unsafe.Slice((*byte)(bits), w*h*4)
 	return &dibSurface{dc: memDC, bmp: hbmp, oldBmp: old, w: w, h: h, pixels: pix}
+}
+
+func (s *dibSurface) valid() bool {
+	return s != nil && s.dc != 0 && s.bmp != 0 && s.w > 0 && s.h > 0 &&
+		s.w <= maxOverlayCanvasSide && s.h <= maxOverlayCanvasSide &&
+		len(s.pixels) >= s.w*s.h*4
 }
 
 func (s *dibSurface) destroy() {
@@ -252,7 +270,7 @@ func (s *dibSurface) destroy() {
 	if s.dc != 0 {
 		procDeleteDC.Call(s.dc)
 	}
-	s.dc, s.bmp, s.oldBmp, s.pixels = 0, 0, 0, nil
+	s.dc, s.bmp, s.oldBmp, s.w, s.h, s.pixels = 0, 0, 0, 0, 0, nil
 }
 
 var (
@@ -261,12 +279,13 @@ var (
 )
 
 type OverlayHost struct {
-	ctrl      *AppController
-	hwnd      uintptr
-	hInst     uintptr
-	trayIcon  uintptr
-	trayAdded bool
-	dpiScale  float64
+	ctrl         *AppController
+	hwnd         uintptr
+	hwndAtomic   atomic.Uintptr
+	hInst        uintptr
+	trayIcon     uintptr
+	trayAdded    bool
+	dpiScaleBits atomic.Uint64
 
 	primaryWork winRect
 	virtualRect winRect
@@ -286,7 +305,7 @@ type OverlayHost struct {
 	timerMs        uint32
 	isHidden       bool
 	isLocked       bool
-	stopped        bool
+	stopped        atomic.Bool
 	speechText     string
 	speechClearAt  float64
 	lastStateHash  string
@@ -304,12 +323,37 @@ type OverlayHost struct {
 func NewOverlayHost(ctrl *AppController) *OverlayHost {
 	o := &OverlayHost{
 		ctrl:     ctrl,
-		dpiScale: 1.0,
 		lastTick: time.Now(),
 		stopCh:   make(chan struct{}),
 	}
+	o.setDPIScale(1.0)
 	o.perchAtomic.Store(true)
 	return o
+}
+
+func (o *OverlayHost) getDPIScale() float64 {
+	if o == nil {
+		return 1.0
+	}
+	bits := o.dpiScaleBits.Load()
+	if bits == 0 {
+		return 1.0
+	}
+	v := math.Float64frombits(bits)
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 1.0
+	}
+	return clampFloat(v, 1.0, 3.0)
+}
+
+func (o *OverlayHost) setDPIScale(v float64) {
+	if o == nil {
+		return
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		v = 1.0
+	}
+	o.dpiScaleBits.Store(math.Float64bits(clampFloat(v, 1.0, 3.0)))
 }
 
 func enableWindowsHiDPI() {
@@ -353,23 +397,29 @@ func queryWindowDpiScale(hwnd uintptr) float64 {
 }
 
 func (o *OverlayHost) rebuildDpiFonts() {
-	o.dpiScale = queryWindowDpiScale(o.hwnd)
+	dpi := queryWindowDpiScale(o.hwnd)
+	o.setDPIScale(dpi)
 	if o.fontMain != 0 {
 		procDeleteObject.Call(o.fontMain)
+		o.fontMain = 0
 	}
 	if o.fontSm != 0 {
 		procDeleteObject.Call(o.fontSm)
+		o.fontSm = 0
 	}
 	if o.textBuf != nil {
 		o.textBuf.destroy()
+		o.textBuf = nil
 	}
-	tbW := maxInt(460, int(math.Round(460.0*o.dpiScale)))
-	tbH := maxInt(84, int(math.Round(88.0*o.dpiScale)))
+	tbW := clampInt(maxInt(460, int(math.Round(460.0*dpi))), 64, maxOverlayCanvasSide)
+	tbH := clampInt(maxInt(84, int(math.Round(88.0*dpi))), 32, maxOverlayCanvasSide)
 	o.textBuf = newDIBSurface(tbW, tbH)
-	o.fontMain = createUIFont(maxInt(12, int(math.Round(12.5*o.dpiScale))), 500)
-	o.fontSm = createUIFont(maxInt(11, int(math.Round(11.5*o.dpiScale))), 600)
-	procSetBkMode.Call(o.textBuf.dc, 1)
-	procSetTextColor.Call(o.textBuf.dc, 0x00FFFFFF)
+	o.fontMain = createUIFont(maxInt(12, int(math.Round(12.5*dpi))), 500)
+	o.fontSm = createUIFont(maxInt(11, int(math.Round(11.5*dpi))), 600)
+	if o.textBuf.valid() {
+		procSetBkMode.Call(o.textBuf.dc, 1)
+		procSetTextColor.Call(o.textBuf.dc, 0x00FFFFFF)
+	}
 }
 
 type winGlassPalette struct {
@@ -384,6 +434,7 @@ type winGlassPalette struct {
 }
 
 func (o *OverlayHost) currentGlassPalette(nowSec float64) winGlassPalette {
+	dpi := o.getDPIScale()
 	if o.themeCheckedAt == 0 || nowSec-o.themeCheckedAt >= 2.0 {
 		o.themeCheckedAt = nowSec
 		if procRegGetValueW.Find() == nil {
@@ -411,8 +462,8 @@ func (o *OverlayHost) currentGlassPalette(nowSec float64) winGlassPalette {
 			fillR:  28, fillG: 29, fillB: 27, fillA: 224,
 			borderR: 255, borderG: 255, borderB: 255, borderA: 36,
 			textR: 245, textG: 246, textB: 243,
-			shadowOffY:   maxInt(2, int(math.Round(3.0*o.dpiScale))),
-			shadowSpread: maxInt(4, int(math.Round(5.0*o.dpiScale))),
+			shadowOffY:   maxInt(2, int(math.Round(3.0*dpi))),
+			shadowSpread: maxInt(4, int(math.Round(5.0*dpi))),
 			shadowAlpha:  68,
 		}
 	}
@@ -421,8 +472,8 @@ func (o *OverlayHost) currentGlassPalette(nowSec float64) winGlassPalette {
 		fillR:  252, fillG: 251, fillB: 248, fillA: 230,
 		borderR: 28, borderG: 28, borderB: 30, borderA: 31,
 		textR: 28, textG: 28, textB: 30,
-		shadowOffY:   maxInt(2, int(math.Round(2.0*o.dpiScale))),
-		shadowSpread: maxInt(3, int(math.Round(4.0*o.dpiScale))),
+		shadowOffY:   maxInt(2, int(math.Round(2.0*dpi))),
+		shadowSpread: maxInt(3, int(math.Round(4.0*dpi))),
 		shadowAlpha:  26,
 	}
 }
@@ -435,7 +486,7 @@ func (o *OverlayHost) pollActiveWindowLoop() {
 		case <-o.stopCh:
 			return
 		case <-tk.C:
-			if o.hiddenAtomic.Load() || !o.perchAtomic.Load() {
+			if o.stopped.Load() || o.hiddenAtomic.Load() || !o.perchAtomic.Load() {
 				o.topBarMu.Lock()
 				o.cachedTopBar = ActiveWindowTopBar{}
 				o.topBarMu.Unlock()
@@ -465,6 +516,13 @@ func (o *OverlayHost) Run() error {
 	activeOverlayMu.Lock()
 	activeOverlay = o
 	activeOverlayMu.Unlock()
+	defer func() {
+		activeOverlayMu.Lock()
+		if activeOverlay == o {
+			activeOverlay = nil
+		}
+		activeOverlayMu.Unlock()
+	}()
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	o.hInst = hInst
@@ -496,6 +554,7 @@ func (o *OverlayHost) Run() error {
 		return fmt.Errorf("创建桌面悬浮窗失败: %v", err)
 	}
 	o.hwnd = hwnd
+	o.hwndAtomic.Store(hwnd)
 	o.rebuildDpiFonts()
 
 	go o.pollActiveWindowLoop()
@@ -524,6 +583,7 @@ func (o *OverlayHost) closeStopCh() {
 }
 
 func (o *OverlayHost) cleanup() {
+	o.stopped.Store(true)
 	o.closeStopCh()
 	if o.hwnd != 0 {
 		procKillTimer.Call(o.hwnd, timerTickID)
@@ -531,6 +591,7 @@ func (o *OverlayHost) cleanup() {
 		o.removeTrayIcon()
 		procDestroyWindow.Call(o.hwnd)
 		o.hwnd = 0
+		o.hwndAtomic.Store(0)
 	}
 	if o.canvas != nil {
 		o.canvas.destroy()
@@ -555,25 +616,30 @@ func (o *OverlayHost) cleanup() {
 }
 
 func (o *OverlayHost) RequestSync() {
-	if o.hwnd != 0 {
-		procPostMessageW.Call(o.hwnd, wmAppSync, 0, 0)
+	if o.stopped.Load() {
+		return
+	}
+	if hwnd := o.hwndAtomic.Load(); hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmAppSync, 0, 0)
 	}
 }
 
 func (o *OverlayHost) RequestResetPosition() {
-	if o.hwnd != 0 {
-		procPostMessageW.Call(o.hwnd, wmAppResetPos, 0, 0)
+	if o.stopped.Load() {
+		return
+	}
+	if hwnd := o.hwndAtomic.Load(); hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmAppResetPos, 0, 0)
 	}
 }
 
 func (o *OverlayHost) Stop() {
-	if o.stopped {
+	if !o.stopped.CompareAndSwap(false, true) {
 		return
 	}
-	o.stopped = true
 	o.closeStopCh()
-	if o.hwnd != 0 {
-		procPostMessageW.Call(o.hwnd, wmAppQuit, 0, 0)
+	if hwnd := o.hwndAtomic.Load(); hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmAppQuit, 0, 0)
 	}
 }
 
@@ -616,7 +682,7 @@ func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		o.rebuildDpiFonts()
 		st := o.ctrl.RenderState().Settings
 		if o.mainBody != nil {
-			o.mainBody.Scale = st.MainScale * o.dpiScale
+			o.mainBody.Scale = st.MainScale * o.getDPIScale()
 			o.snapActorToNearestMonitor(o.mainBody)
 		}
 		o.renderFrame(true)
@@ -662,8 +728,9 @@ func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 }
 
 func (o *OverlayHost) queryActiveWindowTopBar() ActiveWindowTopBar {
+	selfHwnd := o.hwndAtomic.Load()
 	fg, _, _ := procGetForegroundWindow.Call()
-	if fg == 0 || fg == o.hwnd {
+	if fg == 0 || fg == selfHwnd {
 		return ActiveWindowTopBar{}
 	}
 	vis, _, _ := procIsWindowVisible.Call(fg)
@@ -673,14 +740,15 @@ func (o *OverlayHost) queryActiveWindowTopBar() ActiveWindowTopBar {
 	}
 	var rc winRect
 	ret, _, _ := procGetWindowRect.Call(fg, uintptr(unsafe.Pointer(&rc)))
-	minW := int32(math.Round(240.0 * o.dpiScale))
-	minH := int32(math.Round(120.0 * o.dpiScale))
+	dpi := o.getDPIScale()
+	minW := int32(math.Round(240.0 * dpi))
+	minH := int32(math.Round(120.0 * dpi))
 	if ret == 0 || rc.Right-rc.Left < minW || rc.Bottom-rc.Top < minH {
 		return ActiveWindowTopBar{}
 	}
 	monWork := getMonitorWorkAreaForPoint((rc.Left+rc.Right)/2, rc.Top)
-	topPad := int32(math.Round(56.0 * o.dpiScale))
-	botPad := int32(math.Round(100.0 * o.dpiScale))
+	topPad := int32(math.Round(56.0 * dpi))
+	botPad := int32(math.Round(100.0 * dpi))
 	if rc.Top < monWork.Top+topPad || rc.Top > monWork.Bottom-botPad {
 		return ActiveWindowTopBar{}
 	}
@@ -726,13 +794,14 @@ func (o *OverlayHost) syncFromController() {
 		procSetWindowLongPtrW.Call(o.hwnd, gwlExStyle, ex)
 	}
 
-	effMainScale := st.MainScale * o.dpiScale
+	dpi := o.getDPIScale()
+	effMainScale := st.MainScale * dpi
 	atlas := o.ctrl.LoadAtlas(st.PackID, st.VariantID)
 	needReload := o.mainBody == nil || o.mainBody.Atlas != atlas || o.activePack != st.PackID || o.activeVar != st.VariantID
 	if needReload {
 		o.activePack, o.activeVar = st.PackID, st.VariantID
 		if o.mainBody == nil {
-			startX := float64(o.primaryWork.Right) - 120.0*o.dpiScale
+			startX := float64(o.primaryWork.Right) - 120.0*dpi
 			o.mainBody = NewCatActor("main", atlas,
 				float64(o.primaryWork.Left), float64(o.primaryWork.Top),
 				float64(o.primaryWork.Right), float64(o.primaryWork.Bottom),
@@ -908,15 +977,16 @@ func (o *OverlayHost) renderFrame(force bool) {
 	nowSec := nowSeconds()
 	snap := o.ctrl.RenderState()
 	st := snap.Settings
+	dpi := o.getDPIScale()
 
 	mainPose := o.mainBody.CurrentPose(nowSec, st.Temperament)
 	o.lastMainPose = mainPose
 
-	padX := 140.0 * o.dpiScale
-	padY := 108.0 * o.dpiScale
+	padX := 140.0 * dpi
+	padY := 108.0 * dpi
 	minX, maxX := mainPose.DrawLeft-padX, mainPose.DrawLeft+float64(mainPose.DrawW)+padX
 	minY := math.Min(mainPose.HeadTopY-padY, mainPose.ShadowY-mainPose.ShadowRY-8)
-	maxY := math.Max(mainPose.DrawTop+float64(mainPose.DrawH), mainPose.ShadowY+mainPose.ShadowRY) + 18*o.dpiScale
+	maxY := math.Max(mainPose.DrawTop+float64(mainPose.DrawH), mainPose.ShadowY+mainPose.ShadowRY) + 18*dpi
 	for _, p := range o.mainBody.Particles {
 		minX, maxX = math.Min(minX, p.X-18), math.Max(maxX, p.X+18)
 		minY, maxY = math.Min(minY, p.Y-18), math.Max(maxY, p.Y+18)
@@ -927,7 +997,10 @@ func (o *OverlayHost) renderFrame(force bool) {
 		vr = getVirtualScreenRect()
 		o.virtualRect = vr
 	}
-	vl, vt, vrRight, vb := float64(vr.Left), float64(vr.Top), float64(vr.Right), float64(vr.Bottom)+28*math.Max(1.0, o.dpiScale)
+	vl, vt, vrRight, vb := float64(vr.Left), float64(vr.Top), float64(vr.Right), float64(vr.Bottom)+28*math.Max(1.0, dpi)
+	if !isFiniteFloat(minX) || !isFiniteFloat(maxX) || !isFiniteFloat(minY) || !isFiniteFloat(maxY) {
+		return
+	}
 	minX, minY = math.Max(vl, math.Floor(minX)), math.Max(vt, math.Floor(minY))
 	maxX, maxY = math.Min(vrRight, math.Ceil(maxX)), math.Min(vb, math.Ceil(maxY))
 	if maxX <= minX {
@@ -939,6 +1012,9 @@ func (o *OverlayHost) renderFrame(force bool) {
 
 	needW := minInt(maxInt(256, int(vrRight-vl)), maxInt(256, ((int(maxX-minX)+63)/64)*64))
 	needH := minInt(maxInt(256, int(vb-vt)), maxInt(256, ((int(maxY-minY)+63)/64)*64))
+	needW = clampInt(needW, 256, maxOverlayCanvasSide)
+	needH = clampInt(needH, 256, maxOverlayCanvasSide)
+
 	winX, winY := int(minX), int(minY)
 	if winX+needW > int(vrRight) {
 		winX = maxInt(int(vl), int(vrRight)-needW)
@@ -957,7 +1033,6 @@ func (o *OverlayHost) renderFrame(force bool) {
 	if !force && len(o.mainBody.Particles) == 0 && stateHash == o.lastStateHash {
 		return
 	}
-	o.lastStateHash = stateHash
 
 	if o.canvas == nil || o.canvas.w != needW || o.canvas.h != needH {
 		if o.canvas != nil {
@@ -965,7 +1040,11 @@ func (o *OverlayHost) renderFrame(force bool) {
 		}
 		o.canvas = newDIBSurface(needW, needH)
 	}
-	clear(o.canvas.pixels)
+	if o.canvas == nil || o.canvas.w <= 0 || o.canvas.h <= 0 || len(o.canvas.pixels) < o.canvas.w*o.canvas.h*4 {
+		return
+	}
+	o.lastStateHash = stateHash
+	clear(o.canvas.pixels[:o.canvas.w*o.canvas.h*4])
 
 	o.drawShadow(winX, winY, mainPose)
 	o.blitNRGBA(mainPose.Frame, int(math.Round(mainPose.DrawLeft))-winX, int(math.Round(mainPose.DrawTop))-winY)
@@ -974,22 +1053,24 @@ func (o *OverlayHost) renderFrame(force bool) {
 
 	screenDC, _, _ := procGetDC.Call(0)
 	ptDst := winPoint{X: int32(winX), Y: int32(winY)}
-	sz := winSize{CX: int32(needW), CY: int32(needH)}
+	sz := winSize{CX: int32(o.canvas.w), CY: int32(o.canvas.h)}
 	ptSrc := winPoint{X: 0, Y: 0}
 	blend := blendFunction{BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1}
 	procUpdateLayeredWindow.Call(
 		o.hwnd, screenDC, uintptr(unsafe.Pointer(&ptDst)), uintptr(unsafe.Pointer(&sz)),
 		o.canvas.dc, uintptr(unsafe.Pointer(&ptSrc)), 0, uintptr(unsafe.Pointer(&blend)), ulwAlpha,
 	)
-	procReleaseDC.Call(0, screenDC)
+	if screenDC != 0 {
+		procReleaseDC.Call(0, screenDC)
+	}
 }
 
 func (o *OverlayHost) scPx(pt float64) int {
-	return maxInt(1, int(math.Round(pt*o.dpiScale)))
+	return maxInt(1, int(math.Round(pt*o.getDPIScale())))
 }
 
 func (o *OverlayHost) drawGlassCapsule(x, y, w, h, radius int, pal winGlassPalette, tailH, tailCX int) {
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || !o.canvas.valid() {
 		return
 	}
 	rad := float64(minInt(radius, minInt(w/2, h/2)))
@@ -1040,6 +1121,9 @@ func (o *OverlayHost) drawGlassCapsule(x, y, w, h, radius int, pal winGlassPalet
 }
 
 func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnapshot, pal winGlassPalette) {
+	if !o.canvas.valid() {
+		return
+	}
 	st := snap.Settings
 	cx := int(math.Round(pose.HeadX)) - winX
 	curBottom := int(math.Round(pose.HeadTopY)) - winY - o.scPx(6)
@@ -1100,7 +1184,7 @@ func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnaps
 }
 
 func (o *OverlayHost) blendPixel(x, y int, r, g, b, a uint8) {
-	if a == 0 || o.canvas == nil || x < 0 || y < 0 || x >= o.canvas.w || y >= o.canvas.h {
+	if a == 0 || o.canvas == nil || o.canvas.w <= 0 || o.canvas.h <= 0 || len(o.canvas.pixels) < o.canvas.w*o.canvas.h*4 || x < 0 || y < 0 || x >= o.canvas.w || y >= o.canvas.h {
 		return
 	}
 	idx := (y*o.canvas.w + x) * 4
@@ -1115,22 +1199,29 @@ func (o *OverlayHost) blendPixel(x, y int, r, g, b, a uint8) {
 }
 
 func (o *OverlayHost) blitNRGBA(src *image.NRGBA, dstX, dstY int) {
-	if src == nil || o.canvas == nil {
+	if src == nil || o.canvas == nil || o.canvas.w <= 0 || o.canvas.h <= 0 || len(o.canvas.pixels) < o.canvas.w*o.canvas.h*4 {
 		return
 	}
-	sw, sh := src.Bounds().Dx(), src.Bounds().Dy()
+	sbRect := src.Bounds()
+	sw, sh := sbRect.Dx(), sbRect.Dy()
+	if sw <= 0 || sh <= 0 {
+		return
+	}
 	for sy := 0; sy < sh; sy++ {
 		ty := dstY + sy
 		if ty < 0 || ty >= o.canvas.h {
 			continue
 		}
-		sRow, dRow := sy*src.Stride, ty*o.canvas.w*4
+		dRow := ty * o.canvas.w * 4
 		for sx := 0; sx < sw; sx++ {
 			tx := dstX + sx
 			if tx < 0 || tx >= o.canvas.w {
 				continue
 			}
-			si := sRow + sx*4
+			si := src.PixOffset(sbRect.Min.X+sx, sbRect.Min.Y+sy)
+			if si < 0 || si+3 >= len(src.Pix) {
+				continue
+			}
 			sa := uint32(src.Pix[si+3])
 			if sa == 0 {
 				continue
@@ -1151,6 +1242,9 @@ func (o *OverlayHost) blitNRGBA(src *image.NRGBA, dstX, dstY int) {
 }
 
 func (o *OverlayHost) drawShadow(winX, winY int, pose PetPose) {
+	if !o.canvas.valid() {
+		return
+	}
 	cx, cy, rx, ry := pose.ShadowX-float64(winX), pose.ShadowY-float64(winY), pose.ShadowRX, pose.ShadowRY
 	if rx < 1.4 || ry < 1.4 || pose.ShadowAlpha <= 0.01 {
 		return
@@ -1178,6 +1272,9 @@ func (o *OverlayHost) drawShadow(winX, winY int, pose PetPose) {
 }
 
 func (o *OverlayHost) fillCircle(cx, cy int, radius float64, r, g, b, a uint8) {
+	if !o.canvas.valid() {
+		return
+	}
 	x0, x1 := maxInt(0, int(math.Floor(float64(cx)-radius-1))), minInt(o.canvas.w-1, int(math.Ceil(float64(cx)+radius+1)))
 	y0, y1 := maxInt(0, int(math.Floor(float64(cy)-radius-1))), minInt(o.canvas.h-1, int(math.Ceil(float64(cy)+radius+1)))
 	for y := y0; y <= y1; y++ {
@@ -1190,6 +1287,9 @@ func (o *OverlayHost) fillCircle(cx, cy int, radius float64, r, g, b, a uint8) {
 }
 
 func (o *OverlayHost) drawParticles(winX, winY int, particles []PetParticle) {
+	if !o.canvas.valid() {
+		return
+	}
 	for _, p := range particles {
 		alpha := uint8(math.Round(clampFloat(1.0-(p.Age/math.Max(0.01, p.Life)), 0, 1) * 235.0))
 		px, py := int(math.Round(p.X))-winX, int(math.Round(p.Y))-winY
@@ -1208,7 +1308,7 @@ func (o *OverlayHost) drawParticles(winX, winY int, particles []PetParticle) {
 }
 
 func (o *OverlayHost) measureText(font uintptr, text string) int {
-	if o.textBuf == nil || text == "" {
+	if !o.textBuf.valid() || font == 0 || text == "" {
 		return 0
 	}
 	old, _, _ := procSelectObject.Call(o.textBuf.dc, font)
@@ -1223,7 +1323,7 @@ func (o *OverlayHost) measureText(font uintptr, text string) int {
 }
 
 func (o *OverlayHost) measureMultilineText(font uintptr, text string, maxTextW int) (int, int) {
-	if o.textBuf == nil || text == "" || maxTextW <= 8 {
+	if !o.textBuf.valid() || font == 0 || text == "" || maxTextW <= 8 {
 		return 0, 0
 	}
 	old, _, _ := procSelectObject.Call(o.textBuf.dc, font)
@@ -1251,7 +1351,9 @@ func (o *OverlayHost) renderMultilineCenteredText(font uintptr, text string, dst
 }
 
 func (o *OverlayHost) renderTextBlitAlpha(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b, a uint8, centered, multiline bool) {
-	if o.textBuf == nil || o.canvas == nil || text == "" || maxW <= 2 || maxH <= 2 || a == 0 {
+	if o.textBuf == nil || o.textBuf.w <= 0 || o.textBuf.h <= 0 || len(o.textBuf.pixels) < o.textBuf.w*o.textBuf.h*4 ||
+		o.canvas == nil || o.canvas.w <= 0 || o.canvas.h <= 0 || len(o.canvas.pixels) < o.canvas.w*o.canvas.h*4 ||
+		font == 0 || text == "" || maxW <= 2 || maxH <= 2 || a == 0 {
 		return
 	}
 	bw, bh := minInt(maxW, o.textBuf.w), minInt(maxH, o.textBuf.h)

@@ -167,28 +167,43 @@ func (p PetSettingsPatch) Apply(t *PetSettings) {
 }
 
 type PetVariant struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Color       string `json:"color"`
-	Thumb       string `json:"thumb,omitempty"`
-	Asset       string `json:"asset"`
-	Layout      string `json:"layout"`
-	FrameWidth  int    `json:"frameWidth"`
-	FrameHeight int    `json:"frameHeight"`
-	Cols        int    `json:"cols"`
-	Rows        int    `json:"rows"`
-	Asymmetric  bool   `json:"asymmetric,omitempty"`
-	WalkFrames  int    `json:"walkFrames,omitempty"`
-	YarnFrames  int    `json:"yarnFrames,omitempty"`
-	GazeDirs    int    `json:"gazeDirs,omitempty"`
-	JumpFrames  int    `json:"jumpFrames,omitempty"`
-	ThumbURL    string `json:"thumbUrl,omitempty"`
-	AssetURL    string `json:"assetUrl,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Color           string `json:"color"`
+	Thumb           string `json:"thumb,omitempty"`
+	Asset           string `json:"asset"`
+	Layout          string `json:"layout"`
+	FrameWidth      int    `json:"frameWidth"`
+	FrameHeight     int    `json:"frameHeight"`
+	Cols            int    `json:"cols"`
+	Rows            int    `json:"rows"`
+	Asymmetric      bool   `json:"asymmetric,omitempty"`
+	WalkFrames      int    `json:"walkFrames,omitempty"`
+	YarnFrames      int    `json:"yarnFrames,omitempty"`
+	GazeDirs        int    `json:"gazeDirs,omitempty"`
+	JumpFrames      int    `json:"jumpFrames,omitempty"`
+	DirectionalJump bool     `json:"directionalJump,omitempty"`
+	FrontJump       bool     `json:"frontJump,omitempty"`
+	SingleImage     bool     `json:"singleImage,omitempty"`
+	PoseSchema      int      `json:"poseSchema,omitempty"`
+	ProvidedPoses   []string `json:"providedPoses,omitempty"`
+	ThumbURL        string   `json:"thumbUrl,omitempty"`
+	AssetURL        string   `json:"assetUrl,omitempty"`
+}
+
+func (v PetVariant) Clone() PetVariant {
+	if len(v.ProvidedPoses) > 0 {
+		cp := make([]string, len(v.ProvidedPoses))
+		copy(cp, v.ProvidedPoses)
+		v.ProvidedPoses = cp
+	}
+	return v
 }
 
 func (v PetVariant) StrippedForDisk() PetVariant {
-	v.ThumbURL, v.AssetURL = "", ""
-	return v
+	out := v.Clone()
+	out.ThumbURL, out.AssetURL = "", ""
+	return out
 }
 
 type PetPack struct {
@@ -209,13 +224,14 @@ func (p PetPack) EnrichedForAPI() PetPack {
 	out := p
 	out.Variants = make([]PetVariant, len(p.Variants))
 	for i, v := range p.Variants {
-		v.AssetURL = prefix + "/" + trimLeadingSlash(v.Asset)
-		if v.Thumb != "" {
-			v.ThumbURL = prefix + "/" + trimLeadingSlash(v.Thumb)
+		vc := v.Clone()
+		vc.AssetURL = prefix + "/" + trimLeadingSlash(vc.Asset)
+		if vc.Thumb != "" {
+			vc.ThumbURL = prefix + "/" + trimLeadingSlash(vc.Thumb)
 		} else {
-			v.ThumbURL = v.AssetURL
+			vc.ThumbURL = vc.AssetURL
 		}
-		out.Variants[i] = v
+		out.Variants[i] = vc
 	}
 	return out
 }
@@ -323,6 +339,9 @@ type ImportSpriteRequest struct {
 	Asymmetric        bool   `json:"asymmetric"`
 	WalkFrames        int    `json:"walkFrames,omitempty"`
 	JumpFrames        int    `json:"jumpFrames,omitempty"`
+	DirectionalJump   bool   `json:"directionalJump,omitempty"`
+	FrontJump         bool   `json:"frontJump,omitempty"`
+	SingleImage       bool   `json:"singleImage,omitempty"`
 	PNGBase64         string `json:"pngBase64"`
 	ImageBase64       string `json:"imageBase64"`
 	SpritesheetBase64 string `json:"spritesheetBase64"`
@@ -351,17 +370,29 @@ type BatchPoseSpec struct {
 
 var AllBatchPoseSpecs = [12]BatchPoseSpec{
 	{BatchIndex: 1, Slot: "左上", Key: "idle_open", Label: "正面端坐待机（睁眼）"},
-	{BatchIndex: 1, Slot: "右上", Key: "idle_blink", Label: "正面温柔眨眼（闭眼/半眯）"},
+	{BatchIndex: 1, Slot: "右上", Key: "idle_blink", Label: "正面自然眨眼（平静轻闭）"},
 	{BatchIndex: 1, Slot: "左下", Key: "read", Label: "安静趴卧专注陪伴"},
 	{BatchIndex: 1, Slot: "右下", Key: "sleep", Label: "蜷缩安静熟睡（闭眼）"},
-	{BatchIndex: 2, Slot: "左上", Key: "wave", Label: "举爪招手打招呼"},
-	{BatchIndex: 2, Slot: "右上", Key: "jump", Label: "蓄力跃起腾空跳"},
-	{BatchIndex: 2, Slot: "左下", Key: "hold", Label: "被拎起后颈自然垂挂"},
+	{BatchIndex: 2, Slot: "左上", Key: "wave", Label: "正面眯眼呼噜（惬意轻眯）"},
+	{BatchIndex: 2, Slot: "右上", Key: "jump", Label: "欢快轻盈小跳跃起"},
+	{BatchIndex: 2, Slot: "左下", Key: "hold", Label: "正面悬空拎起垂挂"},
 	{BatchIndex: 2, Slot: "右下", Key: "tilt", Label: "晕眩/困惑歪头"},
 	{BatchIndex: 3, Slot: "左上", Key: "walk_right_0", Label: "向右走步态 1"},
 	{BatchIndex: 3, Slot: "右上", Key: "walk_right_1", Label: "向右走步态 2"},
 	{BatchIndex: 3, Slot: "左下", Key: "walk_right_2", Label: "向右走步态 3"},
 	{BatchIndex: 3, Slot: "右下", Key: "walk_right_3", Label: "向右走步态 4"},
+}
+
+// ExtendedWalkPoseSpecs 为 4×2 八格追蝴蝶轻跑的后 4 帧（第 5~8 帧），兼容旧版 4 格猫包并支持原生 8 帧丝滑步态。
+var ExtendedWalkPoseSpecs = [8]BatchPoseSpec{
+	{BatchIndex: 3, Slot: "下排1", Key: "walk_right_4", Label: "向右走步态 5"},
+	{BatchIndex: 3, Slot: "下排2", Key: "walk_right_5", Label: "向右走步态 6"},
+	{BatchIndex: 3, Slot: "下排3", Key: "walk_right_6", Label: "向右走步态 7"},
+	{BatchIndex: 3, Slot: "下排4", Key: "walk_right_7", Label: "向右走步态 8"},
+	{BatchIndex: 7, Slot: "下排1", Key: "walk_left_4", Label: "向左走步态 5"},
+	{BatchIndex: 7, Slot: "下排2", Key: "walk_left_5", Label: "向左走步态 6"},
+	{BatchIndex: 7, Slot: "下排3", Key: "walk_left_6", Label: "向左走步态 7"},
+	{BatchIndex: 7, Slot: "下排4", Key: "walk_left_7", Label: "向左走步态 8"},
 }
 
 var OptionalBatchPoseSpecs = [20]BatchPoseSpec{
@@ -381,17 +412,21 @@ var OptionalBatchPoseSpecs = [20]BatchPoseSpec{
 	{BatchIndex: 7, Slot: "右上", Key: "walk_left_1", Label: "向左走步态 2"},
 	{BatchIndex: 7, Slot: "左下", Key: "walk_left_2", Label: "向左走步态 3"},
 	{BatchIndex: 7, Slot: "右下", Key: "walk_left_3", Label: "向左走步态 4"},
-	{BatchIndex: 8, Slot: "左上", Key: "jump_crouch", Label: "蓄力下蹲"},
-	{BatchIndex: 8, Slot: "右上", Key: "jump_hop", Label: "小跳轻蹦"},
-	{BatchIndex: 8, Slot: "左下", Key: "jump_leap", Label: "大跳飞跃"},
+	{BatchIndex: 8, Slot: "左上", Key: "jump_rise", Label: "起跳上升"},
+	{BatchIndex: 8, Slot: "右上", Key: "jump_apex", Label: "空中滞空"},
+	{BatchIndex: 8, Slot: "左下", Key: "jump_fall", Label: "优雅扑落"},
 	{BatchIndex: 8, Slot: "右下", Key: "jump_land", Label: "稳健落地"},
 }
 
 var LegacyPoseKeyAliases = map[string]string{
-	"walk_right": "walk_right_0",
-	"walk_left":  "walk_left_0",
-	"yarn":       "yarn_0",
-	"gaze":       "gaze_up",
+	"walk_right":  "walk_right_0",
+	"walk_left":   "walk_left_0",
+	"yarn":        "yarn_0",
+	"gaze":        "gaze_up",
+	"jump_crouch": "jump_rise",
+	"jump_leap":   "jump_apex",
+	"jump_right":  "jump_apex",
+	"jump_left":   "jump_fall",
 }
 
 func CanonicalPoseKey(key string) string {
@@ -425,14 +460,43 @@ func BatchPoseSpecsForIndex(batchIndex int) ([4]BatchPoseSpec, int) {
 	return out, norm
 }
 
+func BatchPoseSpecsSliceForIndex(batchIndex int, wantCount int) ([]BatchPoseSpec, int) {
+	base4, norm := BatchPoseSpecsForIndex(batchIndex)
+	if wantCount >= 8 && (norm == 3 || norm == 7) {
+		out := make([]BatchPoseSpec, 0, 8)
+		slots := [4]string{"上排1", "上排2", "上排3", "上排4"}
+		for i, sp := range base4 {
+			sp.Slot = slots[i]
+			out = append(out, sp)
+		}
+		for _, sp := range ExtendedWalkPoseSpecs {
+			if sp.BatchIndex == norm {
+				out = append(out, sp)
+			}
+		}
+		return out, norm
+	}
+	out := make([]BatchPoseSpec, 4)
+	copy(out, base4[:])
+	return out, norm
+}
+
 func IsKnownPoseKey(key string) bool {
 	ck := CanonicalPoseKey(key)
+	if ck == "jump_hop" {
+		return true
+	}
 	for _, spec := range AllBatchPoseSpecs {
 		if spec.Key == ck {
 			return true
 		}
 	}
 	for _, spec := range OptionalBatchPoseSpecs {
+		if spec.Key == ck {
+			return true
+		}
+	}
+	for _, spec := range ExtendedWalkPoseSpecs {
 		if spec.Key == ck {
 			return true
 		}
@@ -489,6 +553,8 @@ type CommitBatchesRequest struct {
 	Color             string            `json:"color"`
 	Activate          bool              `json:"activate"`
 	SkipAutoNormalize bool              `json:"skipAutoNormalize,omitempty"`
+	ReplaceAllPoses   bool              `json:"replaceAllPoses,omitempty"`
+	ClearedKeys       []string          `json:"clearedKeys,omitempty"`
 	Frames            map[string]string `json:"frames"`
 	Poses             []CommitPoseEntry `json:"poses,omitempty"`
 }

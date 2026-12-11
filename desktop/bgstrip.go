@@ -245,6 +245,61 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 		}
 	}
 
+	// 纯品红（#FF00FF）下肢封闭镂空兜底：仅作用于主体下半段腿爪间隙（>= 62% 高度），既清理双爪合拢围出的品红三角，又严守上半身猫眼/配饰防镂空硬底线
+	if isMagenta {
+		minCatY, maxCatY := h, -1
+		for y := 0; y < h; y++ {
+			rowOff := y * w
+			for x := 0; x < w; x++ {
+				if !bgMask[rowOff+x] {
+					if y < minCatY {
+						minCatY = y
+					}
+					if y > maxCatY {
+						maxCatY = y
+					}
+				}
+			}
+		}
+		if maxCatY > minCatY+16 {
+			legZoneTop := minCatY + int(float64(maxCatY-minCatY)*0.62)
+			hq := make([]int, 0, 64)
+			for y := maxInt(1, legZoneTop); y < h-1; y++ {
+				row := y * src.Stride
+				for x := 1; x < w-1; x++ {
+					idx := y*w + x
+					if bgMask[idx] {
+						continue
+					}
+					p := row + x*4
+					r, g, b := float64(src.Pix[p]), float64(src.Pix[p+1]), float64(src.Pix[p+2])
+					if r >= 175 && b >= 175 && (math.Min(r, b)-g) >= 95 && math.Abs(r-b) <= 45 {
+						bgMask[idx] = true
+						hq = append(hq, idx)
+					}
+				}
+			}
+			for hd := 0; hd < len(hq); hd++ {
+				cx, cy := hq[hd]%w, hq[hd]/w
+				for _, d := range dirs {
+					nx, ny := cx+d[0], cy+d[1]
+					if nx <= 0 || nx >= w-1 || ny < legZoneTop || ny >= h-1 {
+						continue
+					}
+					nIdx := ny*w + nx
+					if bgMask[nIdx] {
+						continue
+					}
+					np := ny*src.Stride + nx*4
+					if distSq(np) <= tolSq {
+						bgMask[nIdx] = true
+						hq = append(hq, nIdx)
+					}
+				}
+			}
+		}
+	}
+
 	// 受控二次阴影 BFS：针对非纯色键柔色底（如浅灰绿摄影棚 #B8CCB8 或中性灰白底）底部连通地面投影
 	if !isChromaKey {
 		bgLum := 0.299*br + 0.587*bg + 0.114*bb

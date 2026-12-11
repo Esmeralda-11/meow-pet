@@ -85,8 +85,10 @@ import (
 type darwinRect struct{ Left, Top, Right, Bottom float64 }
 
 type actorHitEntry struct {
-	atlas *SpriteAtlas
-	pose  PetPose
+	atlas      *SpriteAtlas
+	pose       PetPose
+	hasBounds  bool
+	boundsRect darwinRect
 }
 
 var (
@@ -126,6 +128,7 @@ type OverlayHost struct {
 	cachedTopBar ActiveWindowTopBar
 	perchAtomic  atomic.Bool
 	hiddenAtomic atomic.Bool
+	lockedAtomic atomic.Bool
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -198,6 +201,21 @@ func (o *OverlayHost) Run() error {
 	darwinHostMu.Lock()
 	darwinHost = o
 	darwinHostMu.Unlock()
+	defer func() {
+		o.stopOnce.Do(func() {
+			close(o.stopCh)
+		})
+		for id := range o.uploadedAtlases {
+			C.meowDarwinReleaseAtlas(C.uint64_t(id))
+			delete(o.uploadedAtlases, id)
+		}
+		darwinHostMu.Lock()
+		if darwinHost == o {
+			darwinHost = nil
+		}
+		darwinHostMu.Unlock()
+	}()
+
 	o.startBackgroundTopBarPoller()
 	iconBytes, _ := readEmbeddedFile("brand/app-icon.png")
 	var ptr unsafe.Pointer
@@ -340,17 +358,46 @@ func goDarwinOnResetPos() {
 	o.renderFrame()
 }
 
+func hitTestEntryFallbackBounds(entry actorHitEntry, x, y float64) bool {
+	if !isFiniteFloat(x) || !isFiniteFloat(y) {
+		return false
+	}
+	if entry.pose.DrawW > 0 && entry.pose.DrawH > 0 {
+		l, t := entry.pose.DrawLeft, entry.pose.DrawTop
+		r, b := l+float64(entry.pose.DrawW), t+float64(entry.pose.DrawH)
+		if x >= l && x <= r && y >= t && y <= b {
+			return true
+		}
+	}
+	if entry.hasBounds {
+		rc := entry.boundsRect
+		return x >= rc.Left && x <= rc.Right && y >= rc.Top && y <= rc.Bottom
+	}
+	return false
+}
+
 //export goDarwinHitOpaque
 func goDarwinHitOpaque(px, py C.double) C.int {
 	o := currentDarwinHost()
-	if o == nil || o.isHidden || o.isLocked {
+	if o == nil || o.hiddenAtomic.Load() || o.lockedAtomic.Load() {
 		return 0
 	}
 	x, y := float64(px), float64(py)
+	if !isFiniteFloat(x) || !isFiniteFloat(y) {
+		return 0
+	}
 	o.hitMu.RLock()
 	mainHit := o.lastMainHit
 	o.hitMu.RUnlock()
-	if mainHit.atlas != nil && mainHit.atlas.HitTestPoseOpaque(mainHit.pose, x, y) {
+
+	if mainHit.atlas != nil && mainHit.atlas.HasAnyNonEmptyCell() && mainHit.atlas.IsCellNonEmpty(mainHit.pose.Row, mainHit.pose.Col) {
+		if mainHit.atlas.HitTestPoseOpaque(mainHit.pose, x, y) {
+			return 1
+		}
+		return 0
+	}
+	// 全图异常无有效帧时允许命中包围盒自救，避免锁死右键菜单或拖拽自救
+	if hitTestEntryFallbackBounds(mainHit, x, y) {
 		return 1
 	}
 	return 0
@@ -380,10 +427,13 @@ func goDarwinPointerEvent(kind C.int, px, py C.double) {
 		o.popupMenu(true)
 		return
 	}
-	if o.isHidden {
+	if o.hiddenAtomic.Load() || o.lockedAtomic.Load() {
 		return
 	}
 	x, y, now := float64(px), float64(py), float64(time.Now().UnixNano())/1e9
+	if !isFiniteFloat(x) || !isFiniteFloat(y) {
+		return
+	}
 	switch int(kind) {
 	case 1:
 		o.draggingBody = o.pickActorAtPoint(x, y)
@@ -480,6 +530,7 @@ func (o *OverlayHost) syncFromController() {
 	st := snap.Settings
 	o.isHidden, o.isLocked = st.PetHidden, st.ClickThroughLocked
 	o.hiddenAtomic.Store(st.PetHidden)
+	o.lockedAtomic.Store(st.ClickThroughLocked)
 	o.perchAtomic.Store(st.PerchOnWindows)
 
 	atlas := o.ctrl.LoadAtlas(st.PackID, st.VariantID)
@@ -597,10 +648,16 @@ func (o *OverlayHost) renderFrame() {
 
 	o.ensureAtlasUploaded(o.mainBody.Atlas)
 	mp := o.mainBody.CurrentPoseMode(nowSec, st.Temperament, false)
+	bl, bt, br, bb := o.mainBody.BoundsRect()
 
-	// 更新 O(1) 像素透明命中测试快照
+	// 更新 O(1) 像素透明命中测试快照（含异常包围盒自救坐标）
 	o.hitMu.Lock()
-	o.lastMainHit = actorHitEntry{atlas: o.mainBody.Atlas, pose: mp}
+	o.lastMainHit = actorHitEntry{
+		atlas:      o.mainBody.Atlas,
+		pose:       mp,
+		hasBounds:  true,
+		boundsRect: darwinRect{Left: bl, Top: bt, Right: br, Bottom: bb},
+	}
 	o.hitMu.Unlock()
 
 	speech, badge := "", ""

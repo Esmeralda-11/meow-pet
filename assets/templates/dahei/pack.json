@@ -9,7 +9,7 @@
     {
       "id": "dahei",
       "name": "大黑",
-      "color": "#443736",
+      "color": "#6e584b",
       "thumb": "thumbs/dahei.png",
       "asset": "spritesheet.webp",
       "layout": "codex-v2-8x11",
@@ -17,7 +17,11 @@
       "frameHeight": 208,
       "cols": 8,
       "rows": 11,
-      "asymmetric": true
+      "asymmetric": true,
+      "walkFrames": 8,
+      "yarnFrames": 4,
+      "gazeDirs": 8,
+      "jumpFrames": 4
     }
   ]
 }

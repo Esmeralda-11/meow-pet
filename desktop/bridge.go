@@ -8,11 +8,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,19 +37,23 @@ type BridgeController interface {
 }
 
 type BridgeServer struct {
-	port       int
-	controller BridgeController
-	srv        *http.Server
-	sseMu      sync.Mutex
-	sseClients map[chan string]struct{}
-	agentEnv   *AgentEnv
+	port        int
+	controller  BridgeController
+	srv         *http.Server
+	sseMu       sync.Mutex
+	sseClients  map[chan string]struct{}
+	agentEnv    *AgentEnv
+	heavyImgSem chan struct{}
 }
+
+var defaultHeavyImgSem = make(chan struct{}, 2)
 
 func NewBridgeServer(port int, ctrl BridgeController) *BridgeServer {
 	b := &BridgeServer{
-		port:       port,
-		controller: ctrl,
-		sseClients: make(map[chan string]struct{}),
+		port:        port,
+		controller:  ctrl,
+		sseClients:  make(map[chan string]struct{}),
+		heavyImgSem: make(chan struct{}, 2),
 	}
 	b.srv = &http.Server{
 		Addr:              fmt.Sprintf("127.0.0.1:%d", port),
@@ -55,6 +61,25 @@ func NewBridgeServer(port int, ctrl BridgeController) *BridgeServer {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return b
+}
+
+func (b *BridgeServer) acquireHeavyImageSlot(ctx context.Context) (func(), bool) {
+	sem := defaultHeavyImgSem
+	if b != nil && b.heavyImgSem != nil {
+		sem = b.heavyImgSem
+	}
+	if ctx == nil {
+		sem <- struct{}{}
+		var once sync.Once
+		return func() { once.Do(func() { <-sem }) }, true
+	}
+	select {
+	case sem <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-sem }) }, true
+	case <-ctx.Done():
+		return func() {}, false
+	}
 }
 
 func (b *BridgeServer) Start() error {
@@ -153,8 +178,40 @@ func contentTypeForPath(p string) string {
 	}
 }
 
+func isAllowedLocalOrigin(rawOrigin string) bool {
+	orig := strings.TrimSpace(rawOrigin)
+	if orig == "" {
+		return true
+	}
+	u, err := url.Parse(orig)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return false
+	}
+	if portStr := u.Port(); portStr != "" {
+		p, perr := strconv.Atoi(portStr)
+		if perr != nil || p < 1 || p > 65535 {
+			return false
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	return true
+}
+
 func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", fmt.Sprintf("http://127.0.0.1:%d", b.port))
+	orig := r.Header.Get("Origin")
+	if strings.TrimSpace(orig) != "" && isAllowedLocalOrigin(orig) {
+		w.Header().Set("Access-Control-Allow-Origin", strings.TrimSpace(orig))
+	} else {
+		w.Header().Set("Access-Control-Allow-Origin", fmt.Sprintf("http://127.0.0.1:%d", b.port))
+	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -162,6 +219,12 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if !isAllowedLocalOrigin(orig) {
+			writeJSONError(w, http.StatusForbidden, "拒绝跨站写请求：不受信任的 Origin")
+			return
+		}
 	}
 
 	p := r.URL.Path
@@ -427,11 +490,47 @@ func findInstalledClientAppPath(clientID string) string {
 	return ""
 }
 
-func openExternalClientApp(clientID, targetURL string) (bool, error) {
-	if strings.HasPrefix(targetURL, "https://") || strings.HasPrefix(targetURL, "http://127.0.0.1") {
-		return openURLInBrowser(targetURL), nil
+func isAllowedWorkshopAppID(id string) bool {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "", "antigravity", "workbuddy", "qoder", "codex", "doubao", "web":
+		return true
+	default:
+		return false
 	}
-	norm := strings.ToLower(strings.TrimSpace(clientID))
+}
+
+func validateOpenAppRequest(appID, clientID, rawURL string) (string, string, error) {
+	if !isAllowedWorkshopAppID(appID) || !isAllowedWorkshopAppID(clientID) {
+		return "", "", fmt.Errorf("不支持的客户端标识")
+	}
+	normApp := strings.ToLower(firstNonEmpty(appID, clientID))
+	uStr := strings.TrimSpace(rawURL)
+	if uStr != "" {
+		if strings.IndexFunc(uStr, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return "", "", fmt.Errorf("链接包含非法控制字符")
+		}
+		if !strings.HasPrefix(strings.ToLower(uStr), "https://") {
+			return "", "", fmt.Errorf("仅允许 https:// 协议链接")
+		}
+		parsed, err := url.Parse(uStr)
+		if err != nil || !strings.EqualFold(parsed.Scheme, "https") || strings.TrimSpace(parsed.Host) == "" {
+			return "", "", fmt.Errorf("无效的 https:// 链接")
+		}
+	}
+	if normApp == "" && uStr == "" {
+		return "", "", fmt.Errorf("请指定有效的客户端标识或 https:// 链接")
+	}
+	return normApp, uStr, nil
+}
+
+func openExternalClientApp(clientID, targetURL string) (bool, error) {
+	norm, validURL, err := validateOpenAppRequest(clientID, "", targetURL)
+	if err != nil {
+		return false, err
+	}
+	if validURL != "" {
+		return openURLInBrowser(validURL), nil
+	}
 	if appPath := findInstalledClientAppPath(norm); appPath != "" {
 		var cmd *exec.Cmd
 		if runtime.GOOS == "darwin" {
