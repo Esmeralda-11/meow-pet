@@ -167,21 +167,21 @@ func (p PetSettingsPatch) Apply(t *PetSettings) {
 }
 
 type PetVariant struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Color           string `json:"color"`
-	Thumb           string `json:"thumb,omitempty"`
-	Asset           string `json:"asset"`
-	Layout          string `json:"layout"`
-	FrameWidth      int    `json:"frameWidth"`
-	FrameHeight     int    `json:"frameHeight"`
-	Cols            int    `json:"cols"`
-	Rows            int    `json:"rows"`
-	Asymmetric      bool   `json:"asymmetric,omitempty"`
-	WalkFrames      int    `json:"walkFrames,omitempty"`
-	YarnFrames      int    `json:"yarnFrames,omitempty"`
-	GazeDirs        int    `json:"gazeDirs,omitempty"`
-	JumpFrames      int    `json:"jumpFrames,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Color           string   `json:"color"`
+	Thumb           string   `json:"thumb,omitempty"`
+	Asset           string   `json:"asset"`
+	Layout          string   `json:"layout"`
+	FrameWidth      int      `json:"frameWidth"`
+	FrameHeight     int      `json:"frameHeight"`
+	Cols            int      `json:"cols"`
+	Rows            int      `json:"rows"`
+	Asymmetric      bool     `json:"asymmetric,omitempty"`
+	WalkFrames      int      `json:"walkFrames,omitempty"`
+	YarnFrames      int      `json:"yarnFrames,omitempty"`
+	GazeDirs        int      `json:"gazeDirs,omitempty"`
+	JumpFrames      int      `json:"jumpFrames,omitempty"`
 	DirectionalJump bool     `json:"directionalJump,omitempty"`
 	FrontJump       bool     `json:"frontJump,omitempty"`
 	SingleImage     bool     `json:"singleImage,omitempty"`
@@ -275,6 +275,7 @@ type HealthResponse struct {
 	Port         int    `json:"port"`
 	ClientSource string `json:"clientSource"`
 	PetHidden    bool   `json:"petHidden"`
+	Headless     bool   `json:"headless"`
 	UptimeSec    int    `json:"uptimeSec"`
 }
 
@@ -628,17 +629,24 @@ func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 		hideTitle = "显示桌面猫咪"
 	}
 
-	return []TrayMenuItem{
-		{Title: "切换猫咪", Submenu: catSub},
-		{Title: "打开猫咪工坊…", Action: "open_workshop"},
-		{Sep: true},
-		{Title: "自由走动", Action: "toggle_roam", Checked: st.Roam == "free"},
-		{Title: "跳上窗口顶边", Action: "toggle_perch", Checked: st.PerchOnWindows},
-		{Title: hideTitle, Action: "toggle_hide"},
-		{Title: "回到桌角", Action: "reset_pos"},
-		{Sep: true},
-		{Title: "退出 MeowPet", Action: "quit"},
+	items := make([]TrayMenuItem, 0, 10)
+	items = append(items,
+		TrayMenuItem{Title: "切换猫咪", Submenu: catSub},
+		TrayMenuItem{Title: "打开猫咪工坊…", Action: "open_workshop"},
+		TrayMenuItem{Sep: true},
+		TrayMenuItem{Title: "自由走动", Action: "toggle_roam", Checked: st.Roam == "free"},
+		TrayMenuItem{Title: "跳上窗口顶边", Action: "toggle_perch", Checked: st.PerchOnWindows},
+		TrayMenuItem{Title: hideTitle, Action: "toggle_hide"},
+		TrayMenuItem{Title: "回到桌角", Action: "reset_pos"},
+	)
+	if st.ClickThroughLocked {
+		items = append(items, TrayMenuItem{Title: "解除鼠标穿透锁定", Action: "unlock_click_through"})
 	}
+	items = append(items,
+		TrayMenuItem{Sep: true},
+		TrayMenuItem{Title: "退出 MeowPet", Action: "quit"},
+	)
+	return items
 }
 
 func trimStr(s string) string {

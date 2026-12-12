@@ -128,7 +128,7 @@ func (c *AppController) HealthSnapshot() HealthResponse {
 	defer c.mu.Unlock()
 	return HealthResponse{
 		OK: true, Engine: EngineName, Version: AppVersion, PID: os.Getpid(), Port: c.port,
-		ClientSource: c.clientSource, PetHidden: c.settings.PetHidden,
+		ClientSource: c.clientSource, PetHidden: c.settings.PetHidden, Headless: c.headless,
 		UptimeSec: maxInt(0, int(time.Since(c.startTime).Seconds())),
 	}
 }
@@ -360,7 +360,14 @@ func main() {
 		if !headless && WakeExistingInstanceIfRunning(port) {
 			return
 		}
-		fmt.Fprintf(os.Stderr, "MeowPet 启动本地服务失败 (127.0.0.1:%d): %v\n", port, err)
+		if headless {
+			fmt.Fprintf(os.Stderr, "MeowPet 启动本地服务失败 (127.0.0.1:%d): %v\n", port, err)
+		} else {
+			notifyStartupError(
+				"MeowPet 启动失败",
+				fmt.Sprintf("无法绑定本地服务端口 127.0.0.1:%d，可能已被其他程序占用。\n请关闭占用该端口的程序，或设置环境变量 MEOW_PET_PORT 后重试。\n\n详细原因：%v", port, err),
+			)
+		}
 		os.Exit(1)
 	}
 	sigCh := make(chan os.Signal, 2)

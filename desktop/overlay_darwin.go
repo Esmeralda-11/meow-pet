@@ -71,15 +71,12 @@ import "C"
 import (
 	"encoding/json"
 	"fmt"
-	"image"
 	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
-
-	xdraw "golang.org/x/image/draw"
 )
 
 type darwinRect struct{ Left, Top, Right, Bottom float64 }
@@ -224,39 +221,6 @@ func (o *OverlayHost) Run() error {
 	}
 	C.meowDarwinInitAndRun(ptr, C.int(len(iconBytes)))
 	return nil
-}
-
-func renderTrayCatRGBA(atlas *SpriteAtlas) ([]byte, int, int) {
-	const traySize = 44
-	const pad = 4
-	const inner = traySize - pad*2
-
-	var src *image.NRGBA
-	var cellRect image.Rectangle
-	if atlas != nil && atlas.sheet != nil {
-		src = atlas.sheet
-		b := src.Bounds()
-		cw, ch := maxInt(1, atlas.CellW), maxInt(1, atlas.CellH)
-		cellRect = image.Rect(b.Min.X, b.Min.Y, minInt(b.Max.X, b.Min.X+cw), minInt(b.Max.Y, b.Min.Y+ch))
-	}
-	if src == nil || cellRect.Empty() {
-		src = makeFallbackCatImage()
-		cellRect = src.Bounds()
-	}
-
-	cropRect, ok := findOpaqueBoundsInRect(src, cellRect, 12)
-	if !ok || cropRect.Empty() {
-		cropRect = cellRect
-	}
-
-	dst := image.NewNRGBA(image.Rect(0, 0, traySize, traySize))
-	sc := math.Min(float64(inner)/float64(maxInt(1, cropRect.Dx())), float64(inner)/float64(maxInt(1, cropRect.Dy())))
-	dw := clampInt(int(math.Round(float64(cropRect.Dx())*sc)), 1, inner)
-	dh := clampInt(int(math.Round(float64(cropRect.Dy())*sc)), 1, inner)
-	ox := (traySize - dw) / 2
-	oy := (traySize - dh) / 2
-	xdraw.CatmullRom.Scale(dst, image.Rect(ox, oy, ox+dw, oy+dh), src, cropRect, xdraw.Over, nil)
-	return dst.Pix, traySize, traySize
 }
 
 func (o *OverlayHost) refreshTrayIconIfNeeded(snap AppStateSnapshot, atlas *SpriteAtlas) {
@@ -479,6 +443,9 @@ func goDarwinMenuAction(action *C.char) {
 	case act == "toggle_lock":
 		v := !st.ClickThroughLocked
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &v})
+	case act == "unlock_click_through":
+		unlock := false
+		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &unlock})
 	case act == "reset_pos":
 		o.ctrl.ResetCornerPosition()
 	case act == "toggle_perch":

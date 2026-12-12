@@ -888,12 +888,17 @@ func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, t
 
 	srcRect := image.Rect(col*a.CellW, row*a.CellH, (col+1)*a.CellW, (row+1)*a.CellH)
 	base := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
-	xdraw.BiLinear.Scale(base, base.Bounds(), a.sheet, srcRect, xdraw.Over, nil)
+	ang := float64(qTilt-64) * 0.5
+	if math.Abs(ang) < 0.4 && (dstW < srcRect.Dx() || dstH < srcRect.Dy()) {
+		xdraw.CatmullRom.Scale(base, base.Bounds(), a.sheet, srcRect, xdraw.Over, nil)
+	} else {
+		xdraw.BiLinear.Scale(base, base.Bounds(), a.sheet, srcRect, xdraw.Over, nil)
+	}
 	if mirrored {
 		flipHorizontalNRGBA(base)
 	}
 	out := base
-	if ang := float64(qTilt-64) * 0.5; math.Abs(ang) >= 0.4 {
+	if math.Abs(ang) >= 0.4 {
 		out = rotateNRGBAAroundAnchor(base, ang)
 	}
 
@@ -1243,19 +1248,43 @@ func NewCatActor(actorID string, atlas *SpriteAtlas, workL, workT, workR, workB,
 	return b
 }
 
-func (b *CatActor) isSingle() bool      { return b != nil && b.Atlas != nil && b.Atlas.IsSingleImage }
-func (b *CatActor) hasBlink() bool      { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasBlink }
-func (b *CatActor) hasWalk() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasWalk }
-func (b *CatActor) hasWave() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasWave }
-func (b *CatActor) hasHop() bool        { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasHopCell }
-func (b *CatActor) hasFullJump() bool   { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasFullJump }
-func (b *CatActor) hasDedicatedHop() bool { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.hasDedicatedHop }
-func (b *CatActor) hasCustomHold() bool { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasCustomHold }
-func (b *CatActor) hasTilt() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasTilt }
-func (b *CatActor) hasSleep() bool      { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasSleep }
-func (b *CatActor) hasYarn() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasYarnRow }
-func (b *CatActor) hasRead() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasRead }
-func (b *CatActor) hasGaze() bool       { return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasGazeRows }
+func (b *CatActor) isSingle() bool { return b != nil && b.Atlas != nil && b.Atlas.IsSingleImage }
+func (b *CatActor) hasBlink() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasBlink
+}
+func (b *CatActor) hasWalk() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasWalk
+}
+func (b *CatActor) hasWave() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasWave
+}
+func (b *CatActor) hasHop() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasHopCell
+}
+func (b *CatActor) hasFullJump() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasFullJump
+}
+func (b *CatActor) hasDedicatedHop() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.hasDedicatedHop
+}
+func (b *CatActor) hasCustomHold() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasCustomHold
+}
+func (b *CatActor) hasTilt() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasTilt
+}
+func (b *CatActor) hasSleep() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasSleep
+}
+func (b *CatActor) hasYarn() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasYarnRow
+}
+func (b *CatActor) hasRead() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasRead
+}
+func (b *CatActor) hasGaze() bool {
+	return b != nil && b.Atlas != nil && !b.Atlas.IsSingleImage && b.Atlas.HasGazeRows
+}
 func (b *CatActor) canEnterNapping() bool {
 	return b.hasSleep() || b.hasRead()
 }
@@ -2248,7 +2277,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 
 	b.sanitizeCoordinates()
 
-	if b.Atlas != nil && (b.State == StateResting || b.State == StatePerched) {
+	if b.Atlas != nil && (b.State == StateResting || b.State == StatePerched || b.State == StateNapping) {
 		r, c, m := b.selectCell(now, temperament)
 		r, c = b.Atlas.ResolveNonEmptyCell(r, c)
 		sig := uint64(r)<<16 | uint64(c)<<8 | uint64(b.State)
@@ -2256,13 +2285,17 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 			sig |= 1 << 24
 		}
 		if sig != b.lastPoseSig {
-			b.lastPoseSig, b.dirtyFlag = sig, true
+			b.lastPoseSig, b.dirtyFlag, b.settledFrames = sig, true, 0
 		}
 	}
 	if !b.IsHighFreqActive(now) {
-		b.settledFrames++
-		if b.settledFrames > 2 {
-			b.dirtyFlag = false
+		if len(b.Particles) > 0 {
+			b.settledFrames, b.dirtyFlag = 0, true
+		} else {
+			b.settledFrames++
+			if b.settledFrames > 2 {
+				b.dirtyFlag = false
+			}
 		}
 	} else {
 		b.settledFrames, b.dirtyFlag = 0, true
@@ -2425,18 +2458,33 @@ func (b *CatActor) IsInteractiveMotion() bool {
 	}
 }
 
+func (b *CatActor) hasHighFreqParticles() bool {
+	if b == nil || len(b.Particles) == 0 {
+		return false
+	}
+	if b.State != StateNapping {
+		return true
+	}
+	for _, p := range b.Particles {
+		if p.Kind != ParticleZ {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *CatActor) IsHighFreqActive(now float64) bool {
 	if b.IsInteractiveMotion() || b.State == StateStrolling ||
 		b.State == StateDazed || b.State == StateCelebrating {
 		return true
 	}
-	if b.Gesture != GestureNone || len(b.Particles) > 0 || math.Abs(b.Squash) > 0.004 || math.Abs(b.SquashVel) > 0.01 || math.Abs(b.SwayAngle) > 0.2 {
+	if b.Gesture != GestureNone || b.hasHighFreqParticles() || math.Abs(b.Squash) > 0.004 || math.Abs(b.SquashVel) > 0.01 || math.Abs(b.SwayAngle) > 0.2 {
 		return true
 	}
 	if (b.IdlePlayUntil > 0 && b.ElapsedT < b.IdlePlayUntil) || (b.IdleTiltUntil > 0 && b.ElapsedT < b.IdleTiltUntil) {
 		return true
 	}
-	return now < b.PettingUntil || b.PendingClickAt > 0 || b.BlinkStartAt >= 0 || isActiveWork(b.ExternalStatus) || b.State == StateNapping
+	return now < b.PettingUntil || b.PendingClickAt > 0 || b.BlinkStartAt >= 0 || isActiveWork(b.ExternalStatus)
 }
 
 func (b *CatActor) CurrentPose(now float64, temperament string) PetPose {
@@ -2479,7 +2527,7 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 
 	tilt := 0.0
 	if !isSingle {
-		if !softwareFrame && b.State == StateHeld && b.hasCustomHold() {
+		if b.State == StateHeld && b.hasCustomHold() {
 			tilt = clampFloat(b.SwayAngle*0.28, -5.0, 5.0)
 		}
 		if b.State == StateSprinting && b.hasWalk() {

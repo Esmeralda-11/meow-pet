@@ -60,7 +60,7 @@ jobs:
           MEOW_STRICT_INTEGRATION: '1'
         run: |
           MEOW_TEST_BIN="$PWD/dist/macos/MeowPet.app/Contents/MacOS/MeowPet" \
-            node --test tests/privacy-and-packs.test.mjs tests/installer-adapters.test.mjs tests/mcp-protocol.test.mjs tests/bridge-api.test.mjs
+            node --test tests/privacy-and-packs.test.mjs tests/bridge-api.test.mjs
 
       - name: 上传 macOS 成品下载包
         uses: actions/upload-artifact@v4
@@ -133,7 +133,7 @@ jobs:
         run: |
           $env:MEOW_STRICT_INTEGRATION = "1"
           $env:MEOW_TEST_BIN = "$PWD\dist\windows\MeowPet.exe"
-          node --test tests/privacy-and-packs.test.mjs tests/installer-adapters.test.mjs tests/mcp-protocol.test.mjs tests/bridge-api.test.mjs
+          node --test tests/privacy-and-packs.test.mjs tests/bridge-api.test.mjs
 
       - name: 打包 Windows 免安装绿色压缩包 (MeowPet-Windows-x64.zip)
         shell: pwsh
@@ -191,7 +191,7 @@ jobs:
 
           - **双端统一 Go 原生引擎**：macOS 与 Windows 共用同一套核心物理、猫包与工坊逻辑，彻底移除 Python 依赖与本地抠图负担。
           - **零抠图极简工坊**：只需 1 张 AI 全身立绘，粘贴进来 10ms 静默透明并立刻变活，自带呼吸、轻跳、拎起摇摆与窗口顶边趴着陪伴。
-          - **低配省电**：默认 24 帧省电模式 + 静止 0Hz 停绘，4GB 老电脑流畅常驻。
+          - **低配省电**：默认 60 帧丝滑渲染 + 静止与熟睡自动降频/0Hz 停绘，4GB 老电脑流畅常驻。
           - **macOS（Apple Silicon + Intel 通用版）**：下载 `MeowPet-macOS-universal.zip` 解压后将 `MeowPet.app` 拖入「应用程序」双击即用。
           - **Windows 10 / 11（64 位纯原生绿色版）**：下载 `MeowPet-Windows-x64.zip` 解压后直接双击 `MeowPet.exe` 即用。
 

@@ -1470,12 +1470,20 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 		if strings.Contains(c.Detail, "二进制") {
 			t.Fatalf("client %s detail must never contain developer jargon '二进制': %q", c.ID, c.Detail)
 		}
-		if c.ID == "antigravity" || c.ID == "codex" || c.ID == "qoder" {
+		if c.ID == "antigravity" || c.ID == "codex" {
 			if !c.Connected || c.PathDrift {
-				t.Fatalf("expected %s with existing disk target to have connected=true and pathDrift=false, got %+v", c.ID, c)
+				t.Fatalf("expected %s with existing node script target to have connected=true and pathDrift=false, got %+v", c.ID, c)
 			}
 			if c.Detail != "已正常联动，无需额外配置" {
 				t.Fatalf("expected %s friendly connected detail, got %q", c.ID, c.Detail)
+			}
+		} else if c.ID == "qoder" {
+			// 旧可执行文件虽未删除但与当前 ExecutablePath 不同时，必须标记 PathDrift=true 提醒一键更新
+			if !c.Connected || !c.PathDrift {
+				t.Fatalf("expected qoder pointing to undeleted old executable != ExecutablePath to report connected=true and pathDrift=true, got %+v", c)
+			}
+			if c.Detail != "原程序位置已移动或删除，点右侧按钮更新即可恢复" {
+				t.Fatalf("expected qoder friendly drift detail, got %q", c.Detail)
 			}
 		}
 	}
@@ -4095,13 +4103,13 @@ func TestSliceBatchGrid4x2AirborneLiftAnd8FrameRoundtrip(t *testing.T) {
 			ox, oy := cx*200, ry*225
 			bot := oy + 188 - lifts[idx]
 			for y := bot - 90; y < bot; y++ {
-				for x := ox + 36; x < ox + 136; x++ {
+				for x := ox + 36; x < ox+136; x++ {
 					sheet.SetNRGBA(x, y, fur)
 				}
 			}
 			// 右侧游离明黄小蝴蝶（不与猫身连通）
-			for y := bot - 66; y < bot - 50; y++ {
-				for x := ox + 154; x < ox + 174; x++ {
+			for y := bot - 66; y < bot-50; y++ {
+				for x := ox + 154; x < ox+174; x++ {
 					sheet.SetNRGBA(x, y, bf)
 				}
 			}
@@ -4607,4 +4615,392 @@ func TestSecurityGuardsImageBombOriginAndOpenApp(t *testing.T) {
 	if _, err := decodeNRGBAFromBase64(base64.StdEncoding.EncodeToString(pngHdr.Bytes())); err == nil {
 		t.Fatal("expected 9000x9000 image bomb to be rejected before full decode")
 	}
+}
+
+func TestWindowsHiDPILogicalPhysicalCoordsNegativeMonitorsAndWindowLeap(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	ps := NewPackStore()
+	_, daheiVar, daheiRaw := ps.ResolveVariant("dahei", "dahei")
+	atlas := NewSpriteAtlas(daheiVar, daheiRaw)
+
+	// 1) WM_DPICHANGED wParam 解析校验（96/144/192 及高低字打包）
+	if sc, ok := parseWMDpiChangedScale(uintptr((144 << 16) | 144)); !ok || math.Abs(sc-1.5) > 1e-6 {
+		t.Fatalf("expected 144 DPI wParam -> 1.5, got sc=%v ok=%v", sc, ok)
+	}
+	if sc, ok := parseWMDpiChangedScale(uintptr((192 << 16) | 192)); !ok || math.Abs(sc-2.0) > 1e-6 {
+		t.Fatalf("expected 192 DPI wParam -> 2.0, got sc=%v ok=%v", sc, ok)
+	}
+	if _, ok := parseWMDpiChangedScale(0); ok {
+		t.Fatal("expected zero wParam to return ok=false")
+	}
+
+	// 2) 100% / 150% / 200% 含负坐标多显示器逻辑↔物理像素一致性
+	for _, tc := range []struct {
+		dpi                 float64
+		pL, pT, pR, pB      int32
+		wantL, wantR, wantB float64
+		wantHalfZ, wantBoxZ int
+	}{
+		{1.0, 0, 0, 1920, 1040, 0, 1920, 1040, 12, 24},
+		{1.5, -2880, -180, 0, 1440, -1920, 0, 960, 18, 36},
+		{2.0, 0, 0, 3840, 2080, 0, 1920, 1040, 24, 48},
+	} {
+		l, top, r, b := physRectToLogical(tc.pL, tc.pT, tc.pR, tc.pB, tc.dpi)
+		if math.Abs(l-tc.wantL) > 1e-6 || math.Abs(r-tc.wantR) > 1e-6 || math.Abs(b-tc.wantB) > 1e-6 {
+			t.Fatalf("dpi=%.2f physRectToLogical got (%.2f,%.2f,%.2f,%.2f)", tc.dpi, l, top, r, b)
+		}
+		if gotPx := logicalToPhysInt(l, tc.dpi); gotPx != int(tc.pL) {
+			t.Fatalf("dpi=%.2f negative left roundtrip mismatch: got %d want %d", tc.dpi, gotPx, tc.pL)
+		}
+		halfZ, boxZ := particleZBoxMetrics(tc.dpi)
+		if halfZ != tc.wantHalfZ || boxZ != tc.wantBoxZ {
+			t.Fatalf("dpi=%.2f particleZBoxMetrics got (%d,%d) want (%d,%d)", tc.dpi, halfZ, boxZ, tc.wantHalfZ, tc.wantBoxZ)
+		}
+	}
+
+	// 3) 跨屏切 DPI 重缩放（含负坐标副屏）
+	negActor := NewCatActor("main", atlas, -1920, 0, 0, 960, 1.0, -600, false)
+	rescaleActorForDPIChange(negActor, 1.5, 2.0)
+	if math.Abs(negActor.WorkLeft-(-1440)) > 1e-4 || math.Abs(negActor.X-(-450)) > 1e-4 {
+		t.Fatalf("unexpected negative-monitor rescale result: workLeft=%.2f x=%.2f", negActor.WorkLeft, negActor.X)
+	}
+
+	// 4) 200% 4K 屏幕下物理->逻辑姿态映射与窗顶跳跃高度可达性 + P0-3 系统类名过滤
+	wL, wT, wR, wB := physRectToLogical(0, 0, 3840, 2080, 2.0)
+	actor := NewCatActor("main", atlas, wL, wT, wR, wB, 1.0, 800, false)
+	logPose := actor.CurrentPoseMode(1.0, "daily", true)
+	physPose := scalePoseToPhysical(logPose, 2.0, atlas)
+	if physPose.DrawW != logPose.DrawW*2 || physPose.DrawH != logPose.DrawH*2 || physPose.Frame == nil {
+		t.Fatalf("expected 200%% physical pose 2x logical (%dx%d), got %dx%d frameNil=%v", logPose.DrawW*2, logPose.DrawH*2, physPose.DrawW, physPose.DrawH, physPose.Frame == nil)
+	}
+
+	// 物理窗口顶边 Y=1380（距物理任务栏顶 2080 共 700px = 350pt 逻辑高度，处于 40..420pt 可跃区间）
+	bar := computeLogicalWindowTopBar(600, 1380, 2600, 2000, 0, 0, 3840, 2080, 2.0)
+	if !bar.Valid || math.Abs(bar.TopY-690.0) > 1e-6 {
+		t.Fatalf("expected valid logical window top bar at TopY=690, got %+v", bar)
+	}
+	actor.SetActiveWindowTopBar(bar, true)
+	dy := actor.FloorY - bar.TopY
+	if dy < 40 || dy > 420 {
+		t.Fatalf("expected 4K 200%% window dy in 40..420pt leap range, got %.2f", dy)
+	}
+	leapH := clampFloat(dy+38.0, 158.0, 418.0)
+	needVy := clampFloat(math.Sqrt(2.0*gravityAccel*leapH), 825.0, 1320.0)
+	actor.beginCoilLeap(needVy, 0)
+	now := 1.0
+	for i := 0; i < 180; i++ {
+		now += 0.016
+		actor.Step(0.016, now, "free", "daily")
+		if actor.OnWindowPerch {
+			break
+		}
+	}
+	if !actor.OnWindowPerch || math.Abs(actor.Y-bar.TopY) > 0.5 {
+		t.Fatalf("expected cat on 200%% 4K monitor to reach and perch on window top bar (TopY=%.1f), got OnWindowPerch=%v Y=%.2f", bar.TopY, actor.OnWindowPerch, actor.Y)
+	}
+
+	for _, excluded := range []string{"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland", "Windows.UI.Core.CoreWindow", "#32768", "MeowPetLayeredOverlayClass"} {
+		if !isExcludedPerchWindowClass(excluded) {
+			t.Fatalf("expected system/overlay class %q to be excluded from window perch", excluded)
+		}
+	}
+	for _, normalApp := range []string{"Chrome_WidgetWin_1", "Notepad", "CabinetWClass"} {
+		if isExcludedPerchWindowClass(normalApp) {
+			t.Fatalf("expected normal app window class %q not to be excluded", normalApp)
+		}
+	}
+}
+
+func TestTrayClickDelayClampOpaqueHitTestFallbackAndTrayCatIcon(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	ps := NewPackStore()
+	_, daheiVar, daheiRaw := ps.ResolveVariant("dahei", "dahei")
+	atlas := NewSpriteAtlas(daheiVar, daheiRaw)
+
+	// P0-2: 托盘单击延迟定时器时长夹紧 180..320ms
+	if got := clampTraySingleClickDelayMs(0); got != 250 {
+		t.Fatalf("expected 0ms fallback -> 250ms, got %d", got)
+	}
+	if got := clampTraySingleClickDelayMs(90); got != 180 {
+		t.Fatalf("expected 90ms clamped -> 180ms, got %d", got)
+	}
+	if got := clampTraySingleClickDelayMs(245); got != 245 {
+		t.Fatalf("expected 245ms kept -> 245ms, got %d", got)
+	}
+	if got := clampTraySingleClickDelayMs(500); got != 320 {
+		t.Fatalf("expected 500ms clamped -> 320ms, got %d", got)
+	}
+
+	// P1-1: 负坐标屏幕 lParam 有符号解包 + 猫咪不透明像素命中穿透校验
+	negX, negY := int16(-1240), int16(-320)
+	packedNegLParam := uintptr(uint32(uint16(negX)) | (uint32(uint16(negY)) << 16))
+	sx, sy := unpackSignedLParamPoint(packedNegLParam)
+	if sx != -1240 || sy != -320 {
+		t.Fatalf("unpackSignedLParamPoint failed for negative coords: got (%d,%d)", sx, sy)
+	}
+	actor := NewCatActor("main", atlas, 0, 0, 1440, 900, 1.0, 600, false)
+	pose := actor.CurrentPoseMode(1.0, "daily", true)
+	// 左上角透明区（气泡/胶囊所在上沿）必须返回 false 实现 100% 鼠标穿透
+	if hitTestPoseOpaqueWithFallback(atlas, pose, true, pose.DrawLeft, pose.DrawTop, pose.DrawLeft+float64(pose.DrawW), pose.DrawTop+float64(pose.DrawH), pose.DrawLeft+1, pose.DrawTop+1) {
+		t.Fatal("expected transparent top-left corner of pose box to pass through (false)")
+	}
+	// 猫身腹部实心像素必须命中 true
+	bodyX := pose.DrawLeft + float64(pose.DrawW)*0.5
+	bodyY := pose.DrawTop + float64(pose.DrawH)*0.72
+	if !hitTestPoseOpaqueWithFallback(atlas, pose, true, pose.DrawLeft, pose.DrawTop, pose.DrawLeft+float64(pose.DrawW), pose.DrawTop+float64(pose.DrawH), bodyX, bodyY) {
+		t.Fatal("expected opaque cat body center to hit (true)")
+	}
+	// 仅当图集无任何有效帧时才回退包围盒
+	emptyAtlas := &SpriteAtlas{}
+	if !hitTestPoseOpaqueWithFallback(emptyAtlas, pose, false, 0, 0, 0, 0, pose.DrawLeft+2, pose.DrawTop+2) {
+		t.Fatal("expected empty atlas fallback to hit bounding box")
+	}
+
+	// P1-2: 跨平台共享托盘猫咪动态图标渲染（切猫后图标像素同步更新）
+	whitePack, whiteVar, err := ps.CommitBatchesCat(CommitBatchesRequest{
+		PackID: "my-cats",
+		Name:   "雪白测试猫",
+		Frames: map[string]string{
+			"idle_open": encodeTestNRGBADataURL(t, makeSolidPoseFixture(100, 142, 0, color.NRGBA{245, 245, 250, 255})),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitBatchesCat white cat failed: %v", err)
+	}
+	_, resWhiteVar, whiteRaw := ps.ResolveVariant(whitePack.ID, whiteVar.ID)
+	whiteAtlas := NewSpriteAtlas(resWhiteVar, whiteRaw)
+	pixDark, w1, h1 := renderTrayCatRGBASized(atlas, 20)
+	pixWhite, w2, h2 := renderTrayCatRGBASized(whiteAtlas, 20)
+	if w1 != 20 || h1 != 20 || w2 != 20 || h2 != 20 || len(pixDark) != 20*20*4 || bytes.Equal(pixDark, pixWhite) {
+		t.Fatalf("expected distinct 20x20 tray cat RGBA icons across cat switch (w1=%d w2=%d equal=%v)", w1, w2, bytes.Equal(pixDark, pixWhite))
+	}
+
+	// P1-3: 常态严格 9 项菜单；仅 ClickThroughLocked=true 时在「回到桌角」后动态追加「解除鼠标穿透锁定」
+	snapNormal := AppStateSnapshot{Settings: DefaultSettings()}
+	menuNormal := BuildTrayMenuItems(snapNormal)
+	if len(menuNormal) != 9 {
+		t.Fatalf("expected 9 normal tray menu items, got %d", len(menuNormal))
+	}
+	snapLocked := snapNormal
+	snapLocked.Settings.ClickThroughLocked = true
+	menuLocked := BuildTrayMenuItems(snapLocked)
+	if len(menuLocked) != 10 {
+		t.Fatalf("expected 10 tray menu items when ClickThroughLocked=true, got %d", len(menuLocked))
+	}
+	resetIdx, unlockIdx := -1, -1
+	for idx, it := range menuLocked {
+		if it.Action == "reset_pos" {
+			resetIdx = idx
+		}
+		if it.Action == "unlock_click_through" && it.Title == "解除鼠标穿透锁定" {
+			unlockIdx = idx
+		}
+	}
+	if resetIdx < 0 || unlockIdx != resetIdx+1 {
+		t.Fatalf("expected unlock_click_through right after reset_pos, got resetIdx=%d unlockIdx=%d", resetIdx, unlockIdx)
+	}
+}
+
+func TestHeldSwaySoftwareFrameAndNappingLowPowerSaver(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	ps := NewPackStore()
+	_, daheiVar, daheiRaw := ps.ResolveVariant("dahei", "dahei")
+	atlas := NewSpriteAtlas(daheiVar, daheiRaw)
+	actor := NewCatActor("main", atlas, 0, 0, 1440, 900, 1.0, 640, false)
+
+	// P1-5: Windows softwareFrame=true 与 macOS softwareFrame=false 在拎起摇摆时保持完全一致的倾角
+	actor.State = StateHeld
+	actor.SwayAngle = 11.5
+	poseGPU := actor.CurrentPoseMode(1.0, "daily", false)
+	poseSoft := actor.CurrentPoseMode(1.0, "daily", true)
+	if math.Abs(poseSoft.TiltDeg) < 1.0 || math.Abs(poseSoft.TiltDeg-poseGPU.TiltDeg) > 1e-6 {
+		t.Fatalf("expected identical non-zero StateHeld tilt across softwareFrame modes, got gpu=%.2f soft=%.2f", poseGPU.TiltDeg, poseSoft.TiltDeg)
+	}
+
+	// P1-6: StateNapping 不再强锁 60FPS 高频重绘，飘 Z 粒子走低功耗间隔，无粒子且无帧变化时 0Hz 停绘
+	actor.State = StateNapping
+	actor.SwayAngle, actor.SwayVel, actor.Squash, actor.SquashVel = 0, 0, 0, 0
+	actor.Particles = nil
+	actor.NextSleepZAt = 10.0
+	if actor.IsHighFreqActive(10.0) {
+		t.Fatal("expected StateNapping without active gestures not to force 60FPS IsHighFreqActive")
+	}
+	if iv := FrameIntervalMsForMotion(60, false, actor.IsHighFreqActive(10.0)); iv != 100 {
+		t.Fatalf("expected StateNapping frame interval to drop to 100ms low-power cadence, got %dms", iv)
+	}
+	actor.SpawnParticles(ParticleZ, 1)
+	if actor.IsHighFreqActive(10.0) {
+		t.Fatal("expected napping ParticleZ alone not to force 60FPS IsHighFreqActive")
+	}
+	// 抚摸爱心粒子仍应激活高频 60FPS
+	actor.SpawnParticles(ParticleHeart, 1)
+	if !actor.IsHighFreqActive(10.0) {
+		t.Fatal("expected interactive ParticleHeart to trigger IsHighFreqActive")
+	}
+	actor.Particles = nil
+	now := 20.0
+	for i := 0; i < 5; i++ {
+		actor.NextSleepZAt = 10.0
+		actor.Step(0.01, now, "free", "daily")
+		now += 0.01
+	}
+	if actor.IsVisuallyDirty() {
+		t.Fatal("expected settled StateNapping with unchanged pose cell and zero particles to reach 0Hz (IsVisuallyDirty=false)")
+	}
+
+	// P2: 非旋转缩小采样缓存验证
+	smallFrame := atlas.ScaledFrame(0, 0, false, 72, 78, 0)
+	if smallFrame == nil || smallFrame.Bounds().Dx() != 72 || smallFrame.Bounds().Dy() != 78 {
+		t.Fatalf("expected crisp 72x78 ScaledFrame downscale, got %v", smallFrame)
+	}
+}
+
+func TestBridgeHostSecFetchSiteWakeHealthAndWindowsAgentPathDrift(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17998, true)
+	defer ctrl.QuitApplication()
+	bridge := NewBridgeServer(17998, ctrl)
+
+	// 1) DNS Rebinding / 非回环 Host 拦截 403，合法回环放行
+	for _, badHost := range []string{"evil.rebind.invalid:17998", "192.168.1.20:17998", "attacker.localhost.evil:17998"} {
+		req := httptest.NewRequest(http.MethodGet, "/health", nil)
+		req.Host = badHost
+		req.RemoteAddr = "127.0.0.1:54321"
+		rec := httptest.NewRecorder()
+		bridge.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for non-loopback Host %q, got %d", badHost, rec.Code)
+		}
+	}
+	for _, okHost := range []string{"127.0.0.1:17998", "localhost:17998", "[::1]:17998", "127.0.0.1"} {
+		req := httptest.NewRequest(http.MethodGet, "/health", nil)
+		req.Host = okHost
+		req.RemoteAddr = "127.0.0.1:54321"
+		rec := httptest.NewRecorder()
+		bridge.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for loopback Host %q, got %d", okHost, rec.Code)
+		}
+	}
+
+	// 2) Sec-Fetch-Site: cross-site 跨站浏览器请求拦截 403，无头/同源请求放行
+	reqCross := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	reqCross.Host = "127.0.0.1:17998"
+	reqCross.RemoteAddr = "127.0.0.1:54321"
+	reqCross.Header.Set("Sec-Fetch-Site", "cross-site")
+	recCross := httptest.NewRecorder()
+	bridge.ServeHTTP(recCross, reqCross)
+	if recCross.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", recCross.Code)
+	}
+	reqSame := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	reqSame.Host = "127.0.0.1:17998"
+	reqSame.RemoteAddr = "127.0.0.1:54321"
+	reqSame.Header.Set("Sec-Fetch-Site", "same-origin")
+	recSame := httptest.NewRecorder()
+	bridge.ServeHTTP(recSame, reqSame)
+	if recSame.Code != http.StatusOK {
+		t.Fatalf("expected 200 for Sec-Fetch-Site: same-origin, got %d", recSame.Code)
+	}
+
+	// 3) WakeExistingInstance 校验 /health engine == "meow-go-native" 且 !headless（内存 RoundTripper 兼容无套接字沙盒）
+	makeMockClient := func(fn func(*http.Request) *http.Response) *http.Client {
+		return &http.Client{
+			Transport: testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return fn(r), nil
+			}),
+		}
+	}
+	jsonResp := func(code int, body string) *http.Response {
+		return &http.Response{
+			StatusCode: code,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+	}
+
+	otherClient := makeMockClient(func(r *http.Request) *http.Response {
+		return jsonResp(http.StatusOK, `{"ok":true,"engine":"other-service","headless":false}`)
+	})
+	if wakeExistingInstanceWithClient("http://127.0.0.1:17920", otherClient) {
+		t.Fatal("expected wakeExistingInstanceWithClient to reject non-MeowPet engine")
+	}
+
+	headlessClient := makeMockClient(func(r *http.Request) *http.Response {
+		return jsonResp(http.StatusOK, `{"ok":true,"engine":"meow-go-native","headless":true}`)
+	})
+	if wakeExistingInstanceWithClient("http://127.0.0.1:17920", headlessClient) {
+		t.Fatal("expected wakeExistingInstanceWithClient to reject headless instance")
+	}
+
+	woke := false
+	guiClient := makeMockClient(func(r *http.Request) *http.Response {
+		if r.URL.Path == "/health" {
+			return jsonResp(http.StatusOK, `{"ok":true,"engine":"meow-go-native","headless":false}`)
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/settings" {
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), `"petHidden":false`) {
+				woke = true
+			}
+			return jsonResp(http.StatusOK, `{"ok":true}`)
+		}
+		return jsonResp(http.StatusNotFound, `{"ok":false}`)
+	})
+	if !wakeExistingInstanceWithClient("http://127.0.0.1:17920", guiClient) || !woke {
+		t.Fatalf("expected wakeExistingInstanceWithClient to wake real GUI instance via POST /api/settings (woke=%v)", woke)
+	}
+
+	// 4) Windows 大小写不敏感路径比对、旧程序未删 PathDrift 检测与 agyConn 有效配置文件校验
+	if !pathsEqualForOS(`D:\Apps\MeowPet\MeowPet.exe`, `d:\apps\meowpet\meowpet.exe`, "windows") {
+		t.Fatal("expected case-insensitive Windows path match in pathsEqualForOS")
+	}
+	winHome := t.TempDir()
+	winMeow := t.TempDir()
+	agyDir := filepath.Join(winHome, ".gemini", "config", "plugins", "meow-pet")
+	qoderDir := filepath.Join(winHome, ".qoder")
+	_ = os.MkdirAll(agyDir, 0o755)
+	_ = os.MkdirAll(qoderDir, 0o755)
+	// 仅有空壳 plugin.json 但无 .mcp.json / mcp_config.json 时，agyConn 必须为 false
+	_ = os.WriteFile(filepath.Join(agyDir, "plugin.json"), []byte(`{"name":"meow-pet"}`), 0o644)
+	oldWinExe := filepath.Join(winHome, "OldPortable", "MeowPet.exe")
+	_ = os.MkdirAll(filepath.Dir(oldWinExe), 0o755)
+	_ = os.WriteFile(oldWinExe, []byte("MZ"), 0o755)
+	_ = os.WriteFile(filepath.Join(qoderDir, "mcp.json"), []byte(fmt.Sprintf(`{"mcpServers":{"meowpet":{"command":%q,"args":["mcp"]}}}`, oldWinExe)), 0o644)
+
+	winEnv := AgentEnv{
+		HomeDir:        winHome,
+		MeowHomeDir:    winMeow,
+		ExecutablePath: `D:\Apps\MeowPet\MeowPet.exe`,
+		Port:           17920,
+		GOOS:           "windows",
+	}
+	stWin1 := winEnv.Status()
+	for _, c := range stWin1.Clients {
+		if c.ID == "antigravity" && c.Connected {
+			t.Fatalf("expected antigravity without valid MCP config file to report Connected=false, got %+v", c)
+		}
+		if c.ID == "qoder" && (!c.Connected || !c.PathDrift) {
+			t.Fatalf("expected Windows qoder with undeleted old exe != ExecutablePath to report Connected=true & PathDrift=true, got %+v", c)
+		}
+	}
+	// 写入大小写不同但指向同一 Windows 可执行路径的 .mcp.json 后，agyConn=true 且 PathDrift=false
+	_ = os.WriteFile(filepath.Join(agyDir, ".mcp.json"), []byte(`{"mcpServers":{"meowpet":{"command":"d:\\apps\\meowpet\\meowpet.exe","args":["mcp"]}}}`), 0o644)
+	stWin2 := winEnv.Status()
+	for _, c := range stWin2.Clients {
+		if c.ID == "antigravity" && (!c.Connected || c.PathDrift) {
+			t.Fatalf("expected case-insensitive Windows .mcp.json to report Connected=true & PathDrift=false, got %+v", c)
+		}
+	}
+}
+
+type testRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f testRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }

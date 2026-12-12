@@ -28,13 +28,14 @@ const (
 	tpmNoNotify    = 0x0080
 	tpmReturnCmd   = 0x0100
 
-	cmdToggleHide    = 1001
-	cmdResetCorner   = 1003
-	cmdToggleRoam    = 1004
-	cmdOpenWorkshop  = 1005
-	cmdQuit          = 1006
-	cmdTogglePerch   = 1009
-	cmdSelectCatBase = 2000
+	cmdToggleHide         = 1001
+	cmdResetCorner        = 1003
+	cmdToggleRoam         = 1004
+	cmdOpenWorkshop       = 1005
+	cmdQuit               = 1006
+	cmdTogglePerch        = 1009
+	cmdUnlockClickThrough = 1010
+	cmdSelectCatBase      = 2000
 )
 
 type notifyIconDataW struct {
@@ -55,6 +56,45 @@ type notifyIconDataW struct {
 	hBalloonIcon     uintptr
 }
 
+func querySmallTrayIconSize() int {
+	cx, _, _ := procGetSystemMetrics.Call(smCxSmIcon)
+	sz := int(int32(cx))
+	if sz < 16 || sz > 128 {
+		return 16
+	}
+	return sz
+}
+
+func (o *OverlayHost) replaceTrayIconHandle(newIcon uintptr, owned bool) {
+	if o.trayIcon != 0 && o.trayIcon != newIcon && o.trayIconOwned {
+		procDestroyIcon.Call(o.trayIcon)
+	}
+	o.trayIcon = newIcon
+	o.trayIconOwned = owned
+}
+
+func (o *OverlayHost) ensureTrayIconForAtlas(atlas *SpriteAtlas) bool {
+	iconSize := querySmallTrayIconSize()
+	if o.trayIcon != 0 && o.trayAtlas == atlas && o.trayIconSize == iconSize {
+		return false
+	}
+	img := renderTrayCatNRGBASized(atlas, iconSize)
+	if hicon := createIconFromNRGBA(img); hicon != 0 {
+		o.replaceTrayIconHandle(hicon, true)
+		o.trayAtlas = atlas
+		o.trayIconSize = iconSize
+		return true
+	}
+	if o.trayIcon == 0 {
+		fbIcon, owned := o.loadAppIconWithOwnership(iconSize)
+		o.replaceTrayIconHandle(fbIcon, owned)
+		o.trayAtlas = atlas
+		o.trayIconSize = iconSize
+		return true
+	}
+	return false
+}
+
 func (o *OverlayHost) addTrayIcon() {
 	if o.trayAdded || o.hwnd == 0 {
 		return
@@ -63,6 +103,9 @@ func (o *OverlayHost) addTrayIcon() {
 	if snap.Settings.TrayHidden {
 		return
 	}
+	atlas := o.ctrl.LoadAtlas(snap.Settings.PackID, snap.Settings.VariantID)
+	o.ensureTrayIconForAtlas(atlas)
+
 	var nid notifyIconDataW
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
 	nid.hWnd = o.hwnd
@@ -71,11 +114,11 @@ func (o *OverlayHost) addTrayIcon() {
 	nid.uCallbackMessage = wmTrayCallback
 	nid.hIcon = o.trayIcon
 	copyUTF16(nid.szTip[:], "MeowPet · "+ResolveActiveCatName(snap))
-	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
-	o.trayAdded = true
+	ret, _, _ := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
+	o.trayAdded = (ret != 0)
 }
 
-func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot) {
+func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot, atlas *SpriteAtlas) {
 	if o.hwnd == 0 {
 		return
 	}
@@ -83,6 +126,7 @@ func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot) {
 		o.removeTrayIcon()
 		return
 	}
+	iconChanged := o.ensureTrayIconForAtlas(atlas)
 	if !o.trayAdded {
 		o.addTrayIcon()
 		return
@@ -91,12 +135,22 @@ func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot) {
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
 	nid.hWnd = o.hwnd
 	nid.uID = 1
-	nid.uFlags = nifTip
+	nid.uFlags = nifMessage | nifTip
+	nid.uCallbackMessage = wmTrayCallback
+	if iconChanged && o.trayIcon != 0 {
+		nid.uFlags |= nifIcon
+		nid.hIcon = o.trayIcon
+	}
 	copyUTF16(nid.szTip[:], "MeowPet · "+ResolveActiveCatName(snap))
-	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	ret, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	if ret == 0 {
+		o.trayAdded = false
+		o.addTrayIcon()
+	}
 }
 
 func (o *OverlayHost) removeTrayIcon() {
+	o.killTrayClickTimer()
 	if !o.trayAdded || o.hwnd == 0 {
 		return
 	}
@@ -108,18 +162,63 @@ func (o *OverlayHost) removeTrayIcon() {
 	o.trayAdded = false
 }
 
+func (o *OverlayHost) killTrayClickTimer() {
+	if o.trayClickTimerActive && o.hwnd != 0 {
+		procKillTimer.Call(o.hwnd, timerTrayClickID)
+	}
+	o.trayClickTimerActive = false
+}
+
+func (o *OverlayHost) queryTraySingleClickDelayMs() uint32 {
+	var raw uint32
+	if procGetDoubleClickTime.Find() == nil {
+		r, _, _ := procGetDoubleClickTime.Call()
+		raw = uint32(r)
+	}
+	return clampTraySingleClickDelayMs(raw)
+}
+
+func (o *OverlayHost) openWorkshopURL() {
+	u := fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort())
+	if !shellOpenURLWin32(u) {
+		openSystemTarget(u)
+	}
+}
+
 func (o *OverlayHost) onTrayMessage(lParam uintptr) {
 	ev := uint32(lParam & 0xFFFF)
 	switch ev {
-	case wmRButtonUp, wmLButtonUp:
+	case wmRButtonUp:
+		o.killTrayClickTimer()
+		o.trayDblClickIgnoreUntil = 0
 		if pt, ok := getCursorScreenPos(); ok {
 			o.showContextMenu(pt.X, pt.Y)
 		}
-	case wmLButtonDblClk:
-		u := fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort())
-		if !shellOpenURLWin32(u) {
-			openSystemTarget(u)
+	case wmLButtonUp:
+		if o.hwnd == 0 {
+			return
 		}
+		if o.trayDblClickIgnoreUntil > 0 {
+			ignore := nowSeconds() <= o.trayDblClickIgnoreUntil
+			o.trayDblClickIgnoreUntil = 0
+			if ignore {
+				return
+			}
+		}
+		if pt, ok := getCursorScreenPos(); ok {
+			o.pendingTrayClickPt = pt
+		}
+		o.killTrayClickTimer()
+		delay := o.queryTraySingleClickDelayMs()
+		if r, _, _ := procSetTimer.Call(o.hwnd, timerTrayClickID, uintptr(delay), 0); r != 0 {
+			o.trayClickTimerActive = true
+		} else {
+			o.showContextMenu(o.pendingTrayClickPt.X, o.pendingTrayClickPt.Y)
+		}
+	case wmLButtonDblClk:
+		o.killTrayClickTimer()
+		o.trayDblClickIgnoreUntil = nowSeconds() + 0.6
+		o.openWorkshopURL()
 	}
 }
 
@@ -170,6 +269,10 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32) {
 	appendMenuItem(hMenu, mfString, cmdToggleHide, hideTitle)
 	// 7. 回到桌角
 	appendMenuItem(hMenu, mfString, cmdResetCorner, "回到桌角")
+	// 动态逃生项：仅当穿透锁定时追加，常态未锁定严格维持 9 项极简菜单
+	if st.ClickThroughLocked {
+		appendMenuItem(hMenu, mfString, cmdUnlockClickThrough, "解除鼠标穿透锁定")
+	}
 	// 8. 分割线
 	appendMenuSep(hMenu)
 	// 9. 退出 MeowPet
@@ -191,6 +294,9 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choi
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &next})
 	case cmdResetCorner:
 		o.ctrl.ResetCornerPosition()
+	case cmdUnlockClickThrough:
+		unlock := false
+		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &unlock})
 	case cmdTogglePerch:
 		next := !st.PerchOnWindows
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PerchOnWindows: &next})
@@ -201,10 +307,7 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choi
 		}
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{Roam: &next})
 	case cmdOpenWorkshop:
-		u := fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort())
-		if !shellOpenURLWin32(u) {
-			openSystemTarget(u)
-		}
+		o.openWorkshopURL()
 	case cmdQuit:
 		o.ctrl.QuitApplication()
 	default:

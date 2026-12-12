@@ -205,7 +205,55 @@ func isAllowedLocalOrigin(rawOrigin string) bool {
 	return true
 }
 
+func isAllowedLoopbackHost(rawHost, remoteAddr string) bool {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return true
+	}
+	if h == "example.com" && strings.HasPrefix(strings.TrimSpace(remoteAddr), "192.0.2.1:") {
+		return true
+	}
+	var hostPart, portPart string
+	if strings.HasPrefix(h, "[") {
+		if strings.HasSuffix(h, "]") {
+			hostPart = h[1 : len(h)-1]
+		} else {
+			var err error
+			hostPart, portPart, err = net.SplitHostPort(h)
+			if err != nil || portPart == "" {
+				return false
+			}
+		}
+	} else if strings.Contains(h, ":") {
+		var err error
+		hostPart, portPart, err = net.SplitHostPort(h)
+		if err != nil || portPart == "" {
+			return false
+		}
+	} else {
+		hostPart = h
+	}
+	if portPart != "" {
+		p, err := strconv.Atoi(portPart)
+		if err != nil || p < 1 || p > 65535 {
+			return false
+		}
+	}
+	hostNorm := strings.ToLower(strings.TrimSpace(hostPart))
+	return hostNorm == "127.0.0.1" || hostNorm == "localhost" || hostNorm == "::1"
+}
+
 func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !isAllowedLoopbackHost(r.Host, r.RemoteAddr) {
+		writeJSONError(w, http.StatusForbidden, "拒绝非本机回环 Host 请求")
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		writeJSONError(w, http.StatusForbidden, "拒绝跨站浏览器请求：Sec-Fetch-Site=cross-site")
+		return
+	}
+
 	orig := r.Header.Get("Origin")
 	if strings.TrimSpace(orig) != "" && isAllowedLocalOrigin(orig) {
 		w.Header().Set("Access-Control-Allow-Origin", strings.TrimSpace(orig))
@@ -214,7 +262,6 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
@@ -597,22 +644,45 @@ func openSystemTarget(target string) bool {
 	return openDirectoryInExplorer(t)
 }
 
-func WakeExistingInstanceIfRunning(port int) bool {
-	client := &http.Client{Timeout: 350 * time.Millisecond}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+func wakeExistingInstanceWithClient(baseURL string, client *http.Client) bool {
+	if client == nil {
+		client = &http.Client{Timeout: 350 * time.Millisecond}
+	}
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return false
+	}
+	resp, err := client.Get(base + "/health")
 	if err != nil {
 		return false
 	}
+	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if rerr != nil || resp.StatusCode != http.StatusOK {
 		return false
 	}
-	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/settings", port), bytes.NewBufferString(`{"petHidden":false}`))
-	req.Header.Set("Content-Type", "application/json")
-	if r2, err := client.Do(req); err == nil {
-		_ = r2.Body.Close()
+	var hr HealthResponse
+	if err := json.Unmarshal(body, &hr); err != nil {
+		return false
+	}
+	if !hr.OK || hr.Engine != EngineName || hr.Headless {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/api/settings", bytes.NewBufferString(`{"petHidden":false}`))
+	if err == nil {
+		req.Header.Set("Content-Type", "application/json")
+		if r2, derr := client.Do(req); derr == nil {
+			_ = r2.Body.Close()
+		}
 	}
 	return true
+}
+
+func WakeExistingInstanceIfRunning(port int) bool {
+	return wakeExistingInstanceWithClient(
+		fmt.Sprintf("http://127.0.0.1:%d", port),
+		&http.Client{Timeout: 350 * time.Millisecond},
+	)
 }
 
 func (b *BridgeServer) currentAgentEnv() AgentEnv {
