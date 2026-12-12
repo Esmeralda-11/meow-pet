@@ -4981,6 +4981,19 @@ func TestBridgeHostSecFetchSiteWakeHealthAndWindowsAgentPathDrift(t *testing.T) 
 		GOOS:           "windows",
 	}
 	stWin1 := winEnv.Status()
+	if !stWin1.InApplications {
+		t.Fatalf("expected fixed Windows folder %q to report InApplications=true", winEnv.ExecutablePath)
+	}
+	winTempEnv := winEnv
+	winTempEnv.ExecutablePath = `C:\Windows\Temp\MeowPet\MeowPet.exe`
+	if winTempEnv.Status().InApplications {
+		t.Fatal("expected Windows Temp directory to report InApplications=false")
+	}
+	winUNCEnv := winEnv
+	winUNCEnv.ExecutablePath = `\\Mac\Home\Desktop\MeowPet.exe`
+	if winUNCEnv.Status().InApplications {
+		t.Fatal("expected Windows UNC network path to report InApplications=false")
+	}
 	for _, c := range stWin1.Clients {
 		if c.ID == "antigravity" && c.Connected {
 			t.Fatalf("expected antigravity without valid MCP config file to report Connected=false, got %+v", c)

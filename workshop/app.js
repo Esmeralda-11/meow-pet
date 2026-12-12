@@ -2496,7 +2496,21 @@ async function refreshAgentsStatus() {
   try {
     const data = await api('/api/agents/status');
     state.agentsLoaded = true;
-    $('agents-app-notice').hidden = data.inApplications !== false;
+    const noticeEl = $('agents-app-notice');
+    const isWinPlatform = String(data.platform || '').toLowerCase() === 'windows' || IS_WIN;
+    if (data.inApplications === false) {
+      const exeStr = String(data.executablePath || '');
+      if (isWinPlatform) {
+        noticeEl.textContent = (exeStr.startsWith('\\\\') || exeStr.startsWith('//'))
+          ? '当前正从共享网络路径运行，建议复制到本机固定目录（如 D:\\MeowPet）后再接入'
+          : '当前正从临时或下载目录运行，建议移到本机固定目录（如 D:\\MeowPet）后再接入';
+      } else {
+        noticeEl.textContent = '当前正从临时目录运行，建议拖进「应用程序」后再接入';
+      }
+      noticeEl.hidden = false;
+    } else {
+      noticeEl.hidden = true;
+    }
     renderAgentsList(Array.isArray(data.agents) ? data.agents : (Array.isArray(data.clients) ? data.clients : []));
   } catch (err) {
     $('agents-app-notice').hidden = true; listEl.innerHTML = '';

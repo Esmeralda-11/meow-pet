@@ -136,6 +136,19 @@ func (e AgentEnv) normalized() AgentEnv {
 }
 
 func (e AgentEnv) isInApplications() bool {
+	if strings.EqualFold(e.GOOS, "windows") {
+		p := strings.TrimSpace(e.ExecutablePath)
+		if p == "" || strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//") {
+			return false
+		}
+		low := strings.ToLower(strings.ReplaceAll(p, "/", `\`))
+		for _, tmpMarker := range []string{`\appdata\local\temp\`, `\windows\temp\`, `\downloads\`} {
+			if strings.Contains(low, tmpMarker) {
+				return false
+			}
+		}
+		return true
+	}
 	sl := filepath.ToSlash(filepath.Clean(e.ExecutablePath))
 	return strings.HasPrefix(sl, "/Applications/") || (e.HomeDir != "" && strings.HasPrefix(sl, filepath.ToSlash(filepath.Join(e.HomeDir, "Applications"))+"/"))
 }
