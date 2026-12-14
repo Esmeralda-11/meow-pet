@@ -99,7 +99,7 @@
                 </div>
               </div>
               <div id="ref-photo-slot" class="photo-slot-wrap">
-                <input id="inp-ref-photo" type="file" accept="image/png,image/webp,image/jpeg,image/gif" multiple hidden />
+                <input id="inp-ref-photo" type="file" accept="image/*,.jpg,.jpeg,.jfif,.png,.webp,.gif,.heic,.heif,.avif,.bmp" multiple hidden />
                 <button type="button" id="ref-dropzone" class="photo-tile" title="可传 1–4 张猫照并标记正面/特写/右侧/左侧角度">
                   <img id="img-ref-preview" class="photo-tile-img" alt="自家猫照预览" hidden />
                   <span id="ref-empty-copy" class="photo-tile-empty">
@@ -163,7 +163,7 @@
             </div>
 
             <div class="panel-card drop-card">
-              <input id="inp-batch-image" type="file" accept="image/png,image/webp,image/jpeg,image/gif" hidden />
+              <input id="inp-batch-image" type="file" accept="image/*,.jpg,.jpeg,.jfif,.png,.webp,.gif,.heic,.heif,.avif,.bmp" hidden />
               <div id="batch-dropzone" class="paste-zone" tabindex="0" role="button" aria-label="拖入或粘贴本批四格动作图">
                 <div class="paste-icon" aria-hidden="true">
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
@@ -212,7 +212,7 @@
             </div>
 
             <div class="panel-card drop-card">
-              <input id="inp-single-image" type="file" accept="image/png,image/webp,image/jpeg,image/gif" hidden />
+              <input id="inp-single-image" type="file" accept="image/*,.jpg,.jpeg,.jfif,.png,.webp,.gif,.heic,.heif,.avif,.bmp" hidden />
               <div id="single-dropzone" class="paste-zone" tabindex="0" role="button" aria-label="拖入或粘贴单张猫咪全身图">
                 <div class="paste-icon" aria-hidden="true">
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -265,7 +265,7 @@
                   <button type="button" id="btn-close-refiner" class="link-btn">收起</button>
                 </div>
                 <div class="refiner-row">
-                  <input id="inp-cell-replace" type="file" accept="image/png,image/webp,image/jpeg,image/gif" hidden />
+                  <input id="inp-cell-replace" type="file" accept="image/*,.jpg,.jpeg,.jfif,.png,.webp,.gif,.heic,.heif,.avif,.bmp" hidden />
                   <button type="button" id="btn-cell-replace" class="btn btn-xs">替换</button>
                   <button type="button" id="btn-cell-paste" class="btn btn-xs" title="将剪贴板里的单张动作图贴入当前格">粘贴</button>
                   <button type="button" id="btn-cell-copy-prompt" class="btn btn-xs">复制单格指令</button>

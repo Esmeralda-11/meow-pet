@@ -54,7 +54,7 @@ func decodeBase64Payload(raw string) ([]byte, string, error) {
 		switch {
 		case strings.Contains(meta, "webp"):
 			ext = ".webp"
-		case strings.Contains(meta, "jpeg"), strings.Contains(meta, "jpg"):
+		case strings.Contains(meta, "jpeg"), strings.Contains(meta, "jpg"), strings.Contains(meta, "jfif"):
 			ext = ".jpg"
 		case strings.Contains(meta, "gif"):
 			ext = ".gif"
@@ -273,7 +273,7 @@ func SliceBatchGrid(img *image.NRGBA, cols, rows int, preserveLift bool) (cells 
 	if img == nil || img.Bounds().Dx() < cols*2 || img.Bounds().Dy() < rows*2 {
 		return cells, false, false, false, "#3c6117"
 	}
-	work, hadAlpha, stripped, domHex, messy := stripSolidBackgroundCanvas(img)
+	work, hadAlpha, stripped, domHex, messy := stripSolidBackgroundCanvasOpts(img, cols, rows, preserveLift)
 	if messy {
 		return cells, false, false, true, domHex
 	}

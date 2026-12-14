@@ -218,8 +218,8 @@ func executeMCPTool(port int, name string, args map[string]any) (map[string]any,
 			return nil, err
 		}
 		ext := strings.ToLower(filepath.Ext(absPath))
-		if ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".webp" && ext != ".gif" {
-			return nil, errors.New("仅支持 PNG、JPG、WebP 或 GIF 图片")
+		if ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".jfif" && ext != ".webp" && ext != ".gif" {
+			return nil, errors.New("仅支持 PNG、JPG/JFIF、WebP 或 GIF 图片")
 		}
 		rawBytes, err := os.ReadFile(absPath)
 		if err != nil {

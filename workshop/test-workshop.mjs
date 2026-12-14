@@ -33,6 +33,9 @@ import {
   buildSinglePosePrompt,
   buildSingleCatPrompt,
   sampleDominantCatColor,
+  SUPPORTED_IMAGE_EXT_RE,
+  isSupportedImageFile,
+  readFileAsDataURL,
 } from './prompt-kit.js';
 
 const WORKSHOP_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -760,6 +763,7 @@ test('全量提示词（8 批次 × 3 档头身比 × 8 套画风 + 单图速成
   assert.equal(builtInPresets.length, 8);
 
   const forbiddenPromptTokens = [
+    '水印',
     '贴纸',
     '地面', '贴地', '着地', '蹬地', '撑地',
     '白袜',
@@ -774,6 +778,11 @@ test('全量提示词（8 批次 × 3 档头身比 × 8 套画风 + 单图速成
       assert.equal(promptText.includes(bad), false, `${label} 严禁出现违禁词/字符 "${bad}":\n${promptText}`);
     }
     assert.equal(promptText.includes('严禁白色外描边'), true, `${label} 必须包含「严禁白色外描边」`);
+    assert.equal(
+      promptText.includes('整图四周及四个边角留足宽阔纯色安全边距、猫咪远离画布边缘与四角'),
+      true,
+      `${label} 必须包含正向四角安全边距指令`
+    );
   };
 
   // 全量组合扫描：8 批次 × 3 档头身比 × 11 套内置画风 + 单图速成 + 32 格单格精修
@@ -1836,4 +1845,116 @@ test('replaceAllPoses 同步删除、rawDataUrl 跨多批归一化不覆写原�
   renderStageFrame(stageCtx, 260, 176, 800);
   const movingWalkDraw = stageCtx._ops.find((o) => o.type === 'drawImage');
   assert.notEqual(movingWalkDraw.tx, 130, '已满足左走 ≥ 2 帧后舞台 walk 应正常双向平移走动');
+});
+
+// ── 测试 5：全格式图片识别（空 MIME / JPG / JFIF / HEIC / AVIF）+ 小体积 JPG 统一转 PNG + 剪贴板与非图片提示 ──
+
+test('isSupportedImageFile + readFileAsDataURL 小体积 JPG 转 PNG + 4 处 accept 属性与剪贴板兜底', async () => {
+  const html = readWorkshopFile('index.html');
+  const expectedAccept = 'image/*,.jpg,.jpeg,.jfif,.png,.webp,.gif,.heic,.heif,.avif,.bmp';
+  for (const inputId of ['inp-ref-photo', 'inp-batch-image', 'inp-single-image', 'inp-cell-replace']) {
+    const tagMatch = html.match(new RegExp(`<input\\b[^>]*\\bid="${inputId}"[^>]*>`));
+    assert.ok(tagMatch, `index.html 缺少上传框 #${inputId}`);
+    const acceptMatch = tagMatch[0].match(/\baccept="([^"]+)"/);
+    assert.ok(acceptMatch, `上传框 #${inputId} 缺少 accept 属性`);
+    assert.equal(acceptMatch[1], expectedAccept, `上传框 #${inputId} accept 属性必须覆盖 JPG/JFIF/HEIC/AVIF 与 image/*`);
+    assert.equal(acceptMatch[1].includes('.jpg,.jpeg,.jfif') && acceptMatch[1].includes('image/*'), true);
+  }
+
+  // 空 MIME 或 application/octet-stream 下的常见及伪装图片后缀全面兼容
+  assert.equal(SUPPORTED_IMAGE_EXT_RE.test('doubao_cat.jfif'), true);
+  for (const ext of ['jpg', 'JPG', 'jpeg', 'JPEG', 'jfif', 'JFIF', 'png', 'webp', 'gif', 'bmp', 'avif', 'heic', 'heif']) {
+    assert.equal(isSupportedImageFile({ name: `sample.${ext}`, type: '' }), true, `空 MIME 的 .${ext} 应识别为有效图片`);
+    assert.equal(
+      isSupportedImageFile({ name: `sample.${ext}`, type: 'application/octet-stream' }),
+      true,
+      `octet-stream 的 .${ext} 应识别为有效图片`
+    );
+  }
+  assert.equal(isSupportedImageFile({ name: 'clipboard_blob', type: 'image/jpeg' }), true);
+  assert.equal(isSupportedImageFile({ name: 'notes.txt', type: 'text/plain' }), false);
+  assert.equal(isSupportedImageFile({ name: 'report.pdf', type: '' }), false);
+  assert.equal(isSupportedImageFile(null), false);
+  assert.equal(isSupportedImageFile({}), false);
+
+  // 安装工坊离线 DOM/Canvas 环境，验证小体积 (< 1.8MB) JPG/空 MIME JPG/伪装后缀统一经 Canvas 导出 data:image/png
+  installWorkshopDomFromHtml(html);
+  const PrevFileReader = globalThis.FileReader;
+  globalThis.FileReader = class CustomMockFileReader {
+    readAsDataURL(file) {
+      this.result = file._rawDataUrl || 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc=';
+      queueMicrotask(() => this.onload?.());
+    }
+  };
+  try {
+    const smallJpgUrl = await readFileAsDataURL({
+      name: 'doubao_small.jpg',
+      type: 'image/jpeg',
+      size: 120_000,
+      _rawDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc=',
+    });
+    assert.equal(smallJpgUrl.startsWith('data:image/png;base64,'), true, '小体积 JPG (< 1.8MB) 必须经 Canvas 统一转为 data:image/png');
+
+    const emptyMimeJpgUrl = await readFileAsDataURL({
+      name: 'WECHAT_DROP.JPG',
+      type: '',
+      size: 85_000,
+      _rawDataUrl: 'data:octet-stream;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc=',
+    });
+    assert.equal(emptyMimeJpgUrl.startsWith('data:image/png;base64,'), true, '空 MIME 的 .JPG 必须经 Canvas 统一转为 data:image/png');
+
+    const disguisedPngUrl = await readFileAsDataURL({
+      name: 'disguised.png',
+      type: 'image/png',
+      size: 90_000,
+      _rawDataUrl: 'data:image/png;base64,AAAA_NOT_REAL_PNG_HEADER',
+    });
+    assert.equal(disguisedPngUrl.startsWith('data:image/png;base64,iVBORw0KGgo'), true, '非标准 PNG 头伪装文件应走 Canvas 重编码为标准 PNG');
+
+    const rawGifPayload = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+    const smallGifUrl = await readFileAsDataURL({
+      name: 'anim.gif',
+      type: 'image/gif',
+      size: 64_000,
+      _rawDataUrl: rawGifPayload,
+    });
+    assert.equal(smallGifUrl, rawGifPayload, '小体积 GIF 应保留原始 GIF DataURL 不被压扁');
+  } finally {
+    globalThis.FileReader = PrevFileReader;
+  }
+
+  // 验证剪贴板 items 兜底提取与拖入非图片文件时的中文提示
+  const appMod = await import(`./app.js?compat=${Date.now()}`);
+  const { extractClipboardImageFiles, initWorkshop } = appMod;
+  const fromFiles = extractClipboardImageFiles({
+    files: [{ name: 'a.jfif', type: '' }, { name: 'readme.txt', type: 'text/plain' }],
+    items: [],
+  });
+  assert.equal(fromFiles.length, 1);
+  assert.equal(fromFiles[0].name, 'a.jfif');
+
+  const fallbackFile = { name: 'paste.heic', type: '' };
+  const fromItems = extractClipboardImageFiles({
+    files: [],
+    items: [
+      { kind: 'string', getAsFile: () => null },
+      { kind: 'file', getAsFile: () => fallbackFile },
+    ],
+  });
+  assert.equal(fromItems.length, 1);
+  assert.equal(fromItems[0].name, 'paste.heic');
+
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => 'application/json' },
+    async json() { return { ok: true, packs: [], settings: {} }; },
+  });
+  await initWorkshop();
+  const batchDrop = globalThis.document.getElementById('batch-dropzone');
+  batchDrop.dispatchEvent('drop', {
+    dataTransfer: { files: [{ name: 'invalid.txt', type: 'text/plain', size: 128 }] },
+  });
+  const toastEl = globalThis.document.getElementById('toast');
+  assert.equal(toastEl.textContent.includes('请选择 PNG、JPG、WebP 或 GIF 等常见图片文件'), true, '拖入非图片文件必须弹出清晰中文提示');
 });

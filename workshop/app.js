@@ -6,12 +6,28 @@ import {
   STYLE_PRESETS, getStylePreset, BATCH_META, POSE_SLOTS, POSE_INDEX_BY_KEY,
   PREVIEW_MODES, AGENT_DEFAULTS, normalizeAgentItem, selectLockedFramesForBatch,
   buildBatchPrompt, buildSingleCellPrompt, buildSinglePosePrompt, composeReferencePngDataUrl,
-  h, toDataUrl, extractPoseUrl, loadImage, readFileAsDataURL, detectAlphaBounds,
+  h, toDataUrl, extractPoseUrl, isSupportedImageFile, loadImage, readFileAsDataURL, detectAlphaBounds,
   copyTextSafe, sampleDominantCatColor, translateFriendlyError,
 } from './prompt-kit.js';
 
 const $ = (id) => document.getElementById(id);
 const IS_WIN = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '');
+const UNSUPPORTED_FILE_TOAST = '请选择 PNG、JPG、WebP 或 GIF 等常见图片文件';
+
+export function extractClipboardImageFiles(clipboardData) {
+  if (!clipboardData) return [];
+  const directFiles = Array.from(clipboardData.files || []).filter((f) => isSupportedImageFile(f));
+  if (directFiles.length > 0) return directFiles;
+  const fromItems = [];
+  for (const item of Array.from(clipboardData.items || [])) {
+    if (!item || item.kind !== 'file' || typeof item.getAsFile !== 'function') continue;
+    const f = item.getAsFile();
+    if (f && (isSupportedImageFile(f) || String(item.type || '').toLowerCase().startsWith('image/'))) {
+      fromItems.push(f);
+    }
+  }
+  return fromItems;
+}
 const KBD_PASTE = IS_WIN ? 'Ctrl+V' : '⌘V';
 const PALETTES = ['sage', 'clay', 'slate', 'pebble'];
 const LEGACY_PALETTES = { forest: 'sage', amber: 'clay', ocean: 'slate', graphite: 'pebble' };
@@ -928,8 +944,12 @@ export function clearAllRefPhotos() {
 }
 
 export async function handleRefPhotoFiles(rawFiles) {
-  const files = Array.from(rawFiles || []).filter((f) => f && String(f.type || '').startsWith('image/'));
-  if (files.length === 0) return;
+  const allFiles = Array.from(rawFiles || []).filter(Boolean);
+  const files = allFiles.filter((f) => isSupportedImageFile(f));
+  if (files.length === 0) {
+    if (allFiles.length > 0) showToast(UNSUPPORTED_FILE_TOAST);
+    return;
+  }
 
   const remaining = MAX_REF_PHOTOS - state.refPhotos.length;
   if (remaining <= 0) {
@@ -1387,8 +1407,10 @@ function createPoseCellButton(slot) {
   cellEl.ondragleave = () => cellEl.classList.remove('is-dragover');
   cellEl.ondrop = async (e) => {
     e.preventDefault(); cellEl.classList.remove('is-dragover');
-    const f = Array.from(e.dataTransfer?.files || []).find((x) => x.type.startsWith('image/'));
+    const allFiles = Array.from(e.dataTransfer?.files || []).filter(Boolean);
+    const f = allFiles.find((x) => isSupportedImageFile(x));
     if (f) { selectPoseCell(slot.index, false); await replaceSingleCellWithFile(slot.index, f); }
+    else if (allFiles.length > 0) showToast(UNSUPPORTED_FILE_TOAST);
   };
   return cellEl;
 }
@@ -1682,7 +1704,11 @@ async function sliceIncomingBatchDataUrl(rawDataUrl, targetBatch = state.activeB
     else setStatus('batch-status-msg', err.message, 'err');
   } finally { $('batch-loading').hidden = true; }
 }
-const handleBatchFile = async (file) => { if (file && file.type.startsWith('image/')) await sliceIncomingBatchDataUrl(await readFileAsDataURL(file, 2400), state.activeBatch); };
+const handleBatchFile = async (file) => {
+  if (!file) return;
+  if (!isSupportedImageFile(file)) { showToast(UNSUPPORTED_FILE_TOAST); return; }
+  await sliceIncomingBatchDataUrl(await readFileAsDataURL(file, 2400), state.activeBatch);
+};
 
 async function normalizeSingleCellDataUrl(srcUrl) {
   const clean = toDataUrl(srcUrl);
@@ -1721,7 +1747,11 @@ async function replaceSingleCellDataUrl(idx, rawDataUrl) {
     setStatus('refiner-status', (err.code === 'messy_photo' || err.status === 422) ? '这张像是实拍生活照，请先复制「本格单画指令」生成纯色底全身图再贴入' : err.message, 'err');
   }
 }
-const replaceSingleCellWithFile = async (idx, file) => { if (file && file.type.startsWith('image/')) await replaceSingleCellDataUrl(idx, await readFileAsDataURL(file, 1400)); };
+const replaceSingleCellWithFile = async (idx, file) => {
+  if (!file) return;
+  if (!isSupportedImageFile(file)) { showToast(UNSUPPORTED_FILE_TOAST); return; }
+  await replaceSingleCellDataUrl(idx, await readFileAsDataURL(file, 1400));
+};
 
 export async function previewSingleCatDataUrl(rawDataUrl) {
   if (!rawDataUrl) return;
@@ -1740,7 +1770,11 @@ export async function previewSingleCatDataUrl(rawDataUrl) {
     else setStatus('single-status-msg', err.message, 'err');
   } finally { $('single-loading').hidden = true; }
 }
-const handleSingleFile = async (file) => { if (file && file.type.startsWith('image/')) await previewSingleCatDataUrl(await readFileAsDataURL(file, 2048)); };
+const handleSingleFile = async (file) => {
+  if (!file) return;
+  if (!isSupportedImageFile(file)) { showToast(UNSUPPORTED_FILE_TOAST); return; }
+  await previewSingleCatDataUrl(await readFileAsDataURL(file, 2048));
+};
 
 export async function commitMainAction() {
   const name = $('inp-cat-name').value.trim() || (state.editingCat?.name || '新猫咪'), color = $('inp-cat-color').value || '#5A6B5C';
@@ -2598,10 +2632,12 @@ function bindDropzone(el, inputEl, onFile) {
   el.ondragleave = () => el.classList.remove('is-dragover');
   el.ondrop = (e) => {
     e.preventDefault(); el.classList.remove('is-dragover');
-    const f = Array.from(e.dataTransfer?.files || []).find((x) => x.type.startsWith('image/'));
+    const allFiles = Array.from(e.dataTransfer?.files || []).filter(Boolean);
+    const f = allFiles.find((x) => isSupportedImageFile(x));
     if (f) onFile(f);
+    else if (allFiles.length > 0) showToast(UNSUPPORTED_FILE_TOAST);
   };
-  inputEl.onchange = (e) => { onFile(e.target.files?.[0]); e.target.value = ''; };
+  inputEl.onchange = (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onFile(f); };
 }
 
 function bindRefPhotoSlot() {
@@ -2760,7 +2796,7 @@ export function initWorkshop() {
   $('btn-commit-main').onclick = commitMainAction;
 
   window.addEventListener('paste', (e) => {
-    const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'));
+    const files = extractClipboardImageFiles(e.clipboardData);
     if (files.length === 0) return;
     e.preventDefault();
     const refSlot = $('ref-photo-slot');

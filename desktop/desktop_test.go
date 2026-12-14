@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"math"
@@ -5016,4 +5017,309 @@ type testRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f testRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+func fillNRGBARect(img *image.NRGBA, x0, y0, x1, y1 int, c color.NRGBA) {
+	b := img.Bounds()
+	if x0 < b.Min.X {
+		x0 = b.Min.X
+	}
+	if y0 < b.Min.Y {
+		y0 = b.Min.Y
+	}
+	if x1 > b.Max.X {
+		x1 = b.Max.X
+	}
+	if y1 > b.Max.Y {
+		y1 = b.Max.Y
+	}
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+}
+
+// drawSyntheticDoubaoCat 绘制带深炭黑描边、白胸毛、闭合粉鼻头、双腿间封闭玫红镂空、爪底暗玫红投射影及外圈 3px JPEG 玫红染边的测试猫。
+func drawSyntheticDoubaoCat(img *image.NRGBA, cx, cy int, bodyCol, bgCol color.NRGBA, addBleedAndShadow bool) {
+	outline := color.NRGBA{44, 46, 50, 255}
+	whiteFur := color.NRGBA{246, 246, 248, 255}
+	pinkNose := color.NRGBA{238, 146, 160, 255}
+	darkRoseShadow := color.NRGBA{148, 24, 94, 255}
+
+	if addBleedAndShadow {
+		// 爪底与背景直接连通的暗玫红投射影
+		fillNRGBARect(img, cx-30, cy+50, cx+30, cy+58, darkRoseShadow)
+		// 模拟 4:2:0 JPEG 在外轮廓外侧与描边过渡的 3px 玫红染边
+		bleedOuter := color.NRGBA{138, 42, 98, 255}
+		bleedMid := color.NRGBA{106, 44, 82, 255}
+		bleedWhite := color.NRGBA{242, 186, 218, 255}
+		fillNRGBARect(img, cx-39, cy-49, cx+39, cy+51, bleedOuter)
+		fillNRGBARect(img, cx-38, cy-48, cx+38, cy+50, bleedMid)
+		// 右侧亮白颊毛贴边 3px 染粉
+		fillNRGBARect(img, cx+33, cy-18, cx+37, cy+16, bleedWhite)
+	}
+
+	// 闭合深炭灰描边主体与双耳
+	fillNRGBARect(img, cx-36, cy-46, cx+36, cy+48, outline)
+	fillNRGBARect(img, cx-32, cy-60, cx-14, cy-44, outline)
+	fillNRGBARect(img, cx+14, cy-60, cx+32, cy-44, outline)
+	// 主体毛色填充
+	fillNRGBARect(img, cx-32, cy-42, cx+32, cy+44, bodyCol)
+	fillNRGBARect(img, cx-29, cy-56, cx-17, cy-44, bodyCol)
+	fillNRGBARect(img, cx+17, cy-56, cx+29, cy-44, bodyCol)
+	// 胸口与右侧脸颊白毛
+	fillNRGBARect(img, cx-18, cy-12, cx+32, cy+22, whiteFur)
+	// 闭合轮廓内部的粉鼻头与耳内粉肉（不得被泛洪误伤）
+	fillNRGBARect(img, cx-5, cy-24, cx+5, cy-17, pinkNose)
+	fillNRGBARect(img, cx-26, cy-53, cx-20, cy-47, pinkNose)
+	// 下半身（>= 62% 高度）双腿之间被描边完全包围的封闭玫红底色空洞
+	fillNRGBARect(img, cx-8, cy+26, cx+8, cy+44, bgCol)
+}
+
+func encodeTestJPEGDataURL(t *testing.T, img image.Image, mimeSubtype string, quality int) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
+		t.Fatalf("jpeg.Encode failed: %v", err)
+	}
+	return "data:image/" + mimeSubtype + ";base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func TestDoubaoRoseBgCornerWatermarksJpegAndJfifCompat(t *testing.T) {
+	roseBg := color.NRGBA{252, 37, 152, 255}
+
+	// 1. 四角紧贴边缘高对比水印不触发 IsMessyRealPhoto 误报，且四边中段中位数采底精准还原 (252,37,152)
+	sheet := image.NewNRGBA(image.Rect(0, 0, 480, 480))
+	fillNRGBARect(sheet, 0, 0, 480, 480, roseBg)
+	centers := [][2]int{{125, 128}, {355, 128}, {125, 358}, {355, 358}}
+	for _, c := range centers {
+		drawSyntheticDoubaoCat(sheet, c[0], c[1], color.NRGBA{72, 76, 84, 255}, roseBg, true)
+	}
+	// 四个外角（左上/右上/左下/右下）分别放置紧贴边缘的不透明白字水印与半透明融合粉灰水印
+	// 左上 TL：紧贴左上边角的高对比条块 + 半透明玫红混色字块
+	fillNRGBARect(sheet, 0, 0, 54, 18, color.NRGBA{250, 250, 252, 255})
+	fillNRGBARect(sheet, 10, 22, 66, 34, color.NRGBA{246, 150, 202, 255})
+	// 右上 TR：贴右上的双块角标
+	fillNRGBARect(sheet, 422, 4, 478, 22, color.NRGBA{242, 244, 248, 255})
+	fillNRGBARect(sheet, 436, 26, 474, 38, color.NRGBA{245, 138, 196, 255})
+	// 左下 BL：纵向贴左下的小角标
+	fillNRGBARect(sheet, 3, 432, 26, 477, color.NRGBA{236, 238, 242, 255})
+	fillNRGBARect(sheet, 30, 456, 72, 474, color.NRGBA{248, 144, 200, 255})
+	// 右下 BR：模拟「豆包 AI 生成」多字离散笔划聚簇
+	for i := 0; i < 5; i++ {
+		x0 := 396 + i*15
+		fillNRGBARect(sheet, x0, 452, x0+10, 468, color.NRGBA{252, 226, 240, 255})
+	}
+
+	if IsMessyRealPhoto(sheet) {
+		t.Fatal("expected 4-corner border-hugging watermarks on solid Doubao rose sheet NOT to trigger IsMessyRealPhoto")
+	}
+	br, bg, bb := sampleMiddleEdgeBgMedian(sheet)
+	if br != 252 || bg != 37 || bb != 152 {
+		t.Fatalf("expected middle-edge median background (252,37,152), got (%.0f,%.0f,%.0f)", br, bg, bb)
+	}
+
+	// 2. 执行 2×2 去底：断言四角水印、爪底深玫红影、双腿封闭镂空全部清零，粉鼻保留，外圈炭黑描边与白毛无玫红残边
+	work, hadAlpha, stripped, _, messy := stripSolidBackgroundCanvasOpts(sheet, 2, 2, false)
+	if hadAlpha || !stripped || messy {
+		t.Fatalf("expected hadAlpha=false stripped=true messy=false on Doubao rose sheet, got hadAlpha=%v stripped=%v messy=%v", hadAlpha, stripped, messy)
+	}
+	cornerRects := []image.Rectangle{
+		image.Rect(0, 0, 74, 42),
+		image.Rect(416, 0, 480, 44),
+		image.Rect(0, 426, 80, 480),
+		image.Rect(390, 446, 480, 480),
+	}
+	for idx, cr := range cornerRects {
+		for y := cr.Min.Y; y < cr.Max.Y; y++ {
+			for x := cr.Min.X; x < cr.Max.X; x++ {
+				if a := work.NRGBAAt(x, y).A; a != 0 {
+					t.Fatalf("corner %d watermark pixel (%d,%d) not cleared: alpha=%d rgba=%+v", idx, x, y, a, work.NRGBAAt(x, y))
+				}
+			}
+		}
+	}
+	for idx, c := range centers {
+		// 猫胸心、闭合粉鼻头必须 100% 不透明保留
+		if nose := work.NRGBAAt(c[0], c[1]-20); nose.A != 255 || int(nose.R)-int(nose.G) < 60 {
+			t.Fatalf("cat %d enclosed pink nose damaged: %+v", idx, nose)
+		}
+		// 爪底暗玫红影必须清零透明
+		if pawShadow := work.NRGBAAt(c[0], c[1]+54); pawShadow.A != 0 {
+			t.Fatalf("cat %d dark rose paw shadow should be stripped, got %+v", idx, pawShadow)
+		}
+		// 双腿间封闭玫红镂空必须被打穿透明
+		if legHole := work.NRGBAAt(c[0], c[1]+34); legHole.A != 0 {
+			t.Fatalf("cat %d lower-body enclosed rose hole should be stripped, got %+v", idx, legHole)
+		}
+		// 检查外圈染边区与白毛边缘：所有可见像素 (A >= 36) 不得残留玫红溢色 (R-G <= 12)
+		for y := c[1] - 50; y <= c[1]+52; y++ {
+			for x := c[0] - 40; x <= c[0]+40; x++ {
+				// 排除内部闭合粉鼻与耳粉区
+				if y >= c[1]-55 && y <= c[1]-16 && x >= c[0]-28 && x <= c[0]+6 {
+					continue
+				}
+				p := work.NRGBAAt(x, y)
+				if p.A >= 36 && int(p.R)-int(p.G) > 12 {
+					t.Fatalf("cat %d pixel (%d,%d) still has rose/magenta fringe: %+v (R-G=%d)", idx, x, y, p, int(p.R)-int(p.G))
+				}
+			}
+		}
+	}
+
+	// 验证 SliceBatch2x2 单格 bbox 未被四角水印拉大（水印未清除时猫会被缩得很小并偏移到一侧）
+	cleanSheet := image.NewNRGBA(image.Rect(0, 0, 480, 480))
+	fillNRGBARect(cleanSheet, 0, 0, 480, 480, roseBg)
+	for _, c := range centers {
+		drawSyntheticDoubaoCat(cleanSheet, c[0], c[1], color.NRGBA{72, 76, 84, 255}, roseBg, true)
+	}
+	cellsWithWM, _, strippedWM, messyWM, _ := SliceBatch2x2(sheet)
+	cellsNoWM, _, _, _, _ := SliceBatch2x2(cleanSheet)
+	if !strippedWM || messyWM {
+		t.Fatalf("expected SliceBatch2x2 stripped=true messy=false, got stripped=%v messy=%v", strippedWM, messyWM)
+	}
+	for i := 0; i < 4; i++ {
+		bbWM, ok1 := findOpaqueBoundsInRect(cellsWithWM[i], cellsWithWM[i].Bounds(), 16)
+		bbClean, ok2 := findOpaqueBoundsInRect(cellsNoWM[i], cellsNoWM[i].Bounds(), 16)
+		if !ok1 || !ok2 {
+			t.Fatalf("cell %d expected non-empty findOpaqueBoundsInRect, got ok1=%v ok2=%v", i, ok1, ok2)
+		}
+		if absDiff := bbWM.Dx() - bbClean.Dx(); absDiff > 4 || absDiff < -4 {
+			t.Fatalf("cell %d width distorted by corner watermark: withWM=%v clean=%v", i, bbWM, bbClean)
+		}
+		if absDiffY := bbWM.Dy() - bbClean.Dy(); absDiffY > 4 || absDiffY < -4 {
+			t.Fatalf("cell %d height distorted by corner watermark: withWM=%v clean=%v", i, bbWM, bbClean)
+		}
+	}
+
+	// 3. 伸进外角区域但与猫身相连的尾巴/耳朵绝不被误删
+	tailSheet := image.NewNRGBA(image.Rect(0, 0, 480, 480))
+	fillNRGBARect(tailSheet, 0, 0, 480, 480, roseBg)
+	for _, c := range centers {
+		drawSyntheticDoubaoCat(tailSheet, c[0], c[1], color.NRGBA{68, 72, 80, 255}, roseBg, false)
+	}
+	// 左上猫一条长尾巴一路延伸进左上外角 (12,10)，但与猫身 (89..125) 连续相连
+	for step := 0; step <= 80; step++ {
+		tx := 12 + step
+		ty := 10 + step
+		fillNRGBARect(tailSheet, tx, ty, tx+10, ty+10, color.NRGBA{52, 56, 64, 255})
+	}
+	// 右下角同时放独立水印，验证独立水印被清而左上相连尾巴完整保留
+	fillNRGBARect(tailSheet, 420, 454, 474, 472, color.NRGBA{250, 232, 244, 255})
+	tailWork, _, _, _, _ := stripSolidBackgroundCanvasOpts(tailSheet, 2, 2, false)
+	if tailTip := tailWork.NRGBAAt(16, 14); tailTip.A != 255 {
+		t.Fatalf("cat tail extending into top-left corner while connected to body must be 100%% preserved, got %+v", tailTip)
+	}
+	if brWM := tailWork.NRGBAAt(440, 462); brWM.A != 0 {
+		t.Fatalf("isolated bottom-right watermark on tailSheet should be cleared, got %+v", brWM)
+	}
+
+	// 4. 4×2 追蝴蝶模式（protectYellowProp=true）：外角白字水印被清除，右上外角高饱和明黄小蝴蝶完整保留
+	butterflySheet := image.NewNRGBA(image.Rect(0, 0, 800, 420))
+	fillNRGBARect(butterflySheet, 0, 0, 800, 420, roseBg)
+	for row := 0; row < 2; row++ {
+		for col := 0; col < 4; col++ {
+			drawSyntheticDoubaoCat(butterflySheet, 100+col*200, 115+row*210, color.NRGBA{82, 86, 94, 255}, roseBg, false)
+		}
+	}
+	// 左下外角与右下外角贴边白字水印
+	fillNRGBARect(butterflySheet, 8, 392, 74, 412, color.NRGBA{248, 248, 250, 255})
+	fillNRGBARect(butterflySheet, 724, 394, 792, 412, color.NRGBA{250, 230, 242, 255})
+	// 右上外角区域内的游离高饱和明黄小蝴蝶（完全落在右上角带内且紧贴右上角）
+	yellowWing := color.NRGBA{255, 222, 46, 255}
+	fillNRGBARect(butterflySheet, 760, 14, 778, 30, yellowWing)
+	bfWork, _, _, _, _ := stripSolidBackgroundCanvasOpts(butterflySheet, 4, 2, true)
+	if bfPx := bfWork.NRGBAAt(768, 22); bfPx.A != 255 || bfPx.R < 220 || bfPx.G < 190 {
+		t.Fatalf("expected top-right yellow butterfly prop to be protected in 4x2 mode, got %+v", bfPx)
+	}
+	if blWM := bfWork.NRGBAAt(30, 402); blWM.A != 0 {
+		t.Fatalf("expected bottom-left white watermark to be cleared in 4x2 mode, got %+v", blWM)
+	}
+	if brWM2 := bfWork.NRGBAAt(756, 402); brWM2.A != 0 {
+		t.Fatalf("expected bottom-right watermark to be cleared in 4x2 mode, got %+v", brWM2)
+	}
+	bfCells, _, bfStripped, bfMessy, _ := SliceBatchGrid(butterflySheet, 4, 2, true)
+	if !bfStripped || bfMessy || len(bfCells) != 8 {
+		t.Fatalf("expected 8 clean cells from 4x2 butterfly SliceBatchGrid, got len=%d stripped=%v messy=%v", len(bfCells), bfStripped, bfMessy)
+	}
+
+	// 5. 橘猫在豆包玫红底上去底：色相隔离去溢色绝不把橘毛误当红边洗灰
+	orangeSheet := image.NewNRGBA(image.Rect(0, 0, 240, 240))
+	fillNRGBARect(orangeSheet, 0, 0, 240, 240, roseBg)
+	orangeFur := color.NRGBA{236, 148, 62, 255}
+	// 直接让橘毛无深色描边贴合玫红背景，检验 1..4 环不会洗掉橘毛色度
+	fillNRGBARect(orangeSheet, 70, 60, 170, 180, orangeFur)
+	orangeWork, _, _, _, _ := stripSolidBackgroundCanvasOpts(orangeSheet, 1, 1, false)
+	// 检查距离背景仅 2px~3px 的橘毛边缘环 (rv=2,3) 依然保持浓郁暖橘色 (R-G >= 65 && G-B >= 55)
+	for _, pt := range [][2]int{{72, 120}, {73, 120}, {120, 120}} {
+		p := orangeWork.NRGBAAt(pt[0], pt[1])
+		if p.A < 200 || int(p.R)-int(p.G) < 65 || int(p.G)-int(p.B) < 55 {
+			t.Fatalf("orange cat fur at (%d,%d) lost warm orange chroma on Doubao rose bg: %+v", pt[0], pt[1], p)
+		}
+	}
+
+	// 6. 真实 JPEG / JFIF 编码经过 /api/workshop/batch-slice、/api/workshop/preview-cat 与 MCP .jfif 校验全链路打通
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	ctrl := NewAppController(17998, true)
+	defer ctrl.QuitApplication()
+	doJSON := func(method, path string, payload any) (int, map[string]any) {
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req := httptest.NewRequest(method, path, body)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rr := httptest.NewRecorder()
+		ctrl.bridge.ServeHTTP(rr, req)
+		var out map[string]any
+		_ = json.Unmarshal(rr.Body.Bytes(), &out)
+		return rr.Code, out
+	}
+
+	jpegBatchURL := encodeTestJPEGDataURL(t, sheet, "jpeg", 92)
+	cBatch, rBatch := doJSON(http.MethodPost, "/api/workshop/batch-slice", map[string]any{
+		"imageBase64": jpegBatchURL,
+		"batchIndex":  1,
+	})
+	if cBatch != 200 || rBatch["ok"] != true || rBatch["bgStripped"] != true {
+		t.Fatalf("expected real JPEG batch-slice 200 ok bgStripped=true, got %d %+v", cBatch, rBatch)
+	}
+	batchCells, _ := rBatch["cells"].([]any)
+	if len(batchCells) != 4 {
+		t.Fatalf("expected 4 cells from JPEG batch-slice, got %d", len(batchCells))
+	}
+
+	singleRose := image.NewNRGBA(image.Rect(0, 0, 240, 240))
+	fillNRGBARect(singleRose, 0, 0, 240, 240, roseBg)
+	drawSyntheticDoubaoCat(singleRose, 120, 124, color.NRGBA{76, 80, 88, 255}, roseBg, true)
+	fillNRGBARect(singleRose, 182, 214, 234, 232, color.NRGBA{250, 224, 238, 255})
+	jfifSingleURL := encodeTestJPEGDataURL(t, singleRose, "jfif", 92)
+	cPrev, rPrev := doJSON(http.MethodPost, "/api/workshop/preview-cat", map[string]any{
+		"imageBase64": jfifSingleURL,
+	})
+	if cPrev != 200 || rPrev["ok"] != true || rPrev["bgStripped"] != true || rPrev["previewBase64"] == "" {
+		t.Fatalf("expected real JFIF preview-cat 200 ok bgStripped=true, got %d %+v", cPrev, rPrev)
+	}
+
+	// 验证 MCP meow_pet_import_sheet 拒绝非图片后缀时的提示文案包含 JPG/JFIF，且接受 .jfif 后缀进入文件读取阶段
+	_, errTxt := executeMCPTool(17998, "meow_pet_import_sheet", map[string]any{
+		"imagePath": filepath.Join(tmp, "not-image.txt"),
+		"name":      "测试猫",
+	})
+	if errTxt == nil || !strings.Contains(errTxt.Error(), "JPG/JFIF") {
+		t.Fatalf("expected meow_pet_import_sheet .txt error to mention JPG/JFIF, got %v", errTxt)
+	}
+	_, errMissingJfif := executeMCPTool(17998, "meow_pet_import_sheet", map[string]any{
+		"imagePath": filepath.Join(tmp, "missing.jfif"),
+		"name":      "测试猫",
+	})
+	if errMissingJfif == nil || strings.Contains(errMissingJfif.Error(), "仅支持") {
+		t.Fatalf("expected .jfif extension to pass suffix gate and fail at file read, got %v", errMissingJfif)
+	}
 }

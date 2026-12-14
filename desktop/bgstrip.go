@@ -62,27 +62,59 @@ func IsMessyRealPhoto(img *image.NRGBA) bool {
 		return false
 	}
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	x0, x1 := 0, w-1
+	if w >= 40 {
+		mx := int(float64(w) * 0.15)
+		x0, x1 = mx, w-1-mx
+	}
+	y0, y1 := 0, h-1
+	if h >= 40 {
+		my := int(float64(h) * 0.15)
+		y0, y1 = my, h-1-my
+	}
+	spanX := maxInt(1, x1-x0+1)
+	spanY := maxInt(1, y1-y0+1)
+	sx, sy := maxInt(1, spanX/64), maxInt(1, spanY/64)
+
 	var pts [][3]float64
-	jumps, edges, sx, sy := 0, 0, maxInt(1, w/64), maxInt(1, h/64)
-	scan := func(x0, y0, dx, dy, n int) {
+	jumps, edges := 0, 0
+	scanHoriz := func(y int) {
 		var prev [3]float64
-		for i := 0; i < n; i++ {
-			p := (y0+i*dy)*img.Stride + (x0+i*dx)*4
+		first := true
+		for x := x0; x <= x1; x += sx {
+			p := y*img.Stride + x*4
 			c := [3]float64{float64(img.Pix[p]), float64(img.Pix[p+1]), float64(img.Pix[p+2])}
 			pts = append(pts, c)
-			if i > 0 {
+			if !first {
 				edges++
 				if math.Abs(c[0]-prev[0])+math.Abs(c[1]-prev[1])+math.Abs(c[2]-prev[2]) > 36 {
 					jumps++
 				}
 			}
-			prev = c
+			prev, first = c, false
 		}
 	}
-	scan(0, 0, sx, 0, (w+sx-1)/sx)
-	scan(0, h-1, sx, 0, (w+sx-1)/sx)
-	scan(0, 0, 0, sy, (h+sy-1)/sy)
-	scan(w-1, 0, 0, sy, (h+sy-1)/sy)
+	scanVert := func(x int) {
+		var prev [3]float64
+		first := true
+		for y := y0; y <= y1; y += sy {
+			p := y*img.Stride + x*4
+			c := [3]float64{float64(img.Pix[p]), float64(img.Pix[p+1]), float64(img.Pix[p+2])}
+			pts = append(pts, c)
+			if !first {
+				edges++
+				if math.Abs(c[0]-prev[0])+math.Abs(c[1]-prev[1])+math.Abs(c[2]-prev[2]) > 36 {
+					jumps++
+				}
+			}
+			prev, first = c, false
+		}
+	}
+	scanHoriz(0)
+	scanHoriz(h - 1)
+	scanVert(0)
+	scanVert(w - 1)
+
 	var mr, mg, mb float64
 	for _, c := range pts {
 		mr, mg, mb = mr+c[0], mg+c[1], mb+c[2]
@@ -129,7 +161,243 @@ func circularHueDiffDeg(h1, h2 float64) float64 {
 	return diff
 }
 
+func medianChannelFloat(vals []float64) float64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	sort.Float64s(vals)
+	mid := len(vals) / 2
+	if len(vals)%2 == 1 {
+		return vals[mid]
+	}
+	return 0.5 * (vals[mid-1] + vals[mid])
+}
+
+func sampleMiddleEdgeBgMedian(src *image.NRGBA) (float64, float64, float64) {
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
+	inset := 0
+	if minInt(w, h) >= 6 {
+		inset = clampInt(minInt(w, h)/120, 1, 2)
+	}
+	x0, x1 := inset, maxInt(inset, w-1-inset)
+	if w >= 40 {
+		mx := int(float64(w) * 0.15)
+		x0, x1 = mx, w-1-mx
+	}
+	y0, y1 := inset, maxInt(inset, h-1-inset)
+	if h >= 40 {
+		my := int(float64(h) * 0.15)
+		y0, y1 = my, h-1-my
+	}
+	stepX := maxInt(1, (x1-x0+1)/48)
+	stepY := maxInt(1, (y1-y0+1)/48)
+
+	capHint := ((x1-x0)/stepX + (y1-y0)/stepY + 4) * 2
+	rs := make([]float64, 0, capHint)
+	gs := make([]float64, 0, capHint)
+	bs := make([]float64, 0, capHint)
+	pushPx := func(x, y int) {
+		p := clampInt(y, 0, h-1)*src.Stride + clampInt(x, 0, w-1)*4
+		rs = append(rs, float64(src.Pix[p]))
+		gs = append(gs, float64(src.Pix[p+1]))
+		bs = append(bs, float64(src.Pix[p+2]))
+	}
+	for x := x0; x <= x1; x += stepX {
+		pushPx(x, inset)
+		pushPx(x, h-1-inset)
+	}
+	for y := y0; y <= y1; y += stepY {
+		pushPx(inset, y)
+		pushPx(w-1-inset, y)
+	}
+	return medianChannelFloat(rs), medianChannelFloat(gs), medianChannelFloat(bs)
+}
+
+func stripCornerWatermarkComponents(src *image.NRGBA, bgMask []bool, cols, rows int, protectYellowProp bool) {
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
+	if w < 24 || h < 24 {
+		return
+	}
+	effCols, effRows := maxInt(1, cols), maxInt(1, rows)
+	cellArea := float64(w*h) / float64(effCols*effRows)
+	maxSmallArea := maxInt(1, int(cellArea*0.08))
+
+	hCornerRatio := 0.28
+	if effCols >= 4 {
+		hCornerRatio = 0.22
+	}
+	hCornerW := int(float64(w) * hCornerRatio)
+	hCornerH := int(float64(h) * 0.12)
+	vCornerW := int(float64(w) * 0.10)
+	vCornerH := int(float64(h) * 0.24)
+	if (hCornerW <= 0 || hCornerH <= 0) && (vCornerW <= 0 || vCornerH <= 0) {
+		return
+	}
+
+	type fgComponent struct {
+		start, end             int
+		area                   int
+		minX, maxX, minY, maxY int
+		cellIdx                int
+		yellowCnt              int
+	}
+
+	visited := make([]bool, w*h)
+	flatPixels := make([]int, 0, maxInt(64, (w*h)/8))
+	comps := make([]fgComponent, 0, 32)
+	maxCellCompArea := make([]int, effCols*effRows)
+	dirs8 := [8][2]int{{-1, -1}, {0, -1}, {1, -1}, {-1, 0}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}}
+
+	for idx, isBg := range bgMask {
+		if isBg || visited[idx] {
+			continue
+		}
+		start := len(flatPixels)
+		visited[idx] = true
+		flatPixels = append(flatPixels, idx)
+		x0, y0 := idx%w, idx/w
+		minX, maxX, minY, maxY := x0, x0, y0, y0
+		yellowCnt := 0
+
+		for hd := start; hd < len(flatPixels); hd++ {
+			cur := flatPixels[hd]
+			cx, cy := cur%w, cur/w
+			if cx < minX {
+				minX = cx
+			}
+			if cx > maxX {
+				maxX = cx
+			}
+			if cy < minY {
+				minY = cy
+			}
+			if cy > maxY {
+				maxY = cy
+			}
+			if protectYellowProp {
+				p := cy*src.Stride + cx*4
+				r, g, b := float64(src.Pix[p]), float64(src.Pix[p+1]), float64(src.Pix[p+2])
+				if r >= 175 && g >= 140 && b <= 125 && (math.Min(r, g)-b) >= 50 {
+					yellowCnt++
+				}
+			}
+			for _, d := range dirs8 {
+				nx, ny := cx+d[0], cy+d[1]
+				if nx < 0 || nx >= w || ny < 0 || ny >= h {
+					continue
+				}
+				ni := ny*w + nx
+				if !bgMask[ni] && !visited[ni] {
+					visited[ni] = true
+					flatPixels = append(flatPixels, ni)
+				}
+			}
+		}
+
+		end := len(flatPixels)
+		area := end - start
+		midX, midY := (minX+maxX)/2, (minY+maxY)/2
+		gx := clampInt((midX*effCols)/w, 0, effCols-1)
+		gy := clampInt((midY*effRows)/h, 0, effRows-1)
+		cellIdx := gy*effCols + gx
+		if area > maxCellCompArea[cellIdx] {
+			maxCellCompArea[cellIdx] = area
+		}
+		comps = append(comps, fgComponent{
+			start:     start,
+			end:       end,
+			area:      area,
+			minX:      minX,
+			maxX:      maxX,
+			minY:      minY,
+			maxY:      maxY,
+			cellIdx:   cellIdx,
+			yellowCnt: yellowCnt,
+		})
+	}
+
+	matchOuterCorner := func(c fgComponent) int {
+		if (c.maxX < hCornerW && c.maxY < hCornerH) || (c.maxX < vCornerW && c.maxY < vCornerH) {
+			return 0 // TL
+		}
+		if (c.minX >= w-hCornerW && c.maxY < hCornerH) || (c.minX >= w-vCornerW && c.maxY < vCornerH) {
+			return 1 // TR
+		}
+		if (c.maxX < hCornerW && c.minY >= h-hCornerH) || (c.maxX < vCornerW && c.minY >= h-vCornerH) {
+			return 2 // BL
+		}
+		if (c.minX >= w-hCornerW && c.minY >= h-hCornerH) || (c.minX >= w-vCornerW && c.minY >= h-vCornerH) {
+			return 3 // BR
+		}
+		return -1
+	}
+
+	var cornerCands [4][]fgComponent
+	for _, c := range comps {
+		cid := matchOuterCorner(c)
+		if cid < 0 {
+			continue
+		}
+		if c.area > maxSmallArea {
+			continue
+		}
+		if mainArea := maxCellCompArea[c.cellIdx]; mainArea > maxSmallArea && c.area >= int(float64(mainArea)*0.20) {
+			continue
+		}
+		if protectYellowProp && c.area > 0 && float64(c.yellowCnt)/float64(c.area) >= 0.35 {
+			continue
+		}
+		cornerCands[cid] = append(cornerCands[cid], c)
+	}
+
+	maxEdgeDistX := int(float64(w) * 0.075)
+	maxEdgeDistY := int(float64(h) * 0.075)
+	for cid, cands := range cornerCands {
+		if len(cands) == 0 {
+			continue
+		}
+		uMinX, uMaxX, uMinY, uMaxY := w, -1, h, -1
+		for _, c := range cands {
+			if c.minX < uMinX {
+				uMinX = c.minX
+			}
+			if c.maxX > uMaxX {
+				uMaxX = c.maxX
+			}
+			if c.minY < uMinY {
+				uMinY = c.minY
+			}
+			if c.maxY > uMaxY {
+				uMaxY = c.maxY
+			}
+		}
+		var distX, distY int
+		switch cid {
+		case 0: // TL
+			distX, distY = uMinX, uMinY
+		case 1: // TR
+			distX, distY = (w-1)-uMaxX, uMinY
+		case 2: // BL
+			distX, distY = uMinX, (h-1)-uMaxY
+		default: // BR
+			distX, distY = (w-1)-uMaxX, (h-1)-uMaxY
+		}
+		clusterHugsCorner := distX <= maxEdgeDistX && distY <= maxEdgeDistY
+		for _, c := range cands {
+			if clusterHugsCorner || c.area <= 32 {
+				for k := c.start; k < c.end; k++ {
+					bgMask[flatPixels[k]] = true
+				}
+			}
+		}
+	}
+}
+
 func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha bool, stripped bool, dominantHex string, messy bool) {
+	return stripSolidBackgroundCanvasOpts(img, 1, 1, false)
+}
+
+func stripSolidBackgroundCanvasOpts(img *image.NRGBA, cols, rows int, protectYellowProp bool) (work *image.NRGBA, hadAlpha bool, stripped bool, dominantHex string, messy bool) {
 	if img == nil {
 		return image.NewNRGBA(image.Rect(0, 0, 1, 1)), false, false, "#3c6117", false
 	}
@@ -141,19 +409,9 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 		return src, false, false, dominantColorHex(src), true
 	}
 	w, h := src.Bounds().Dx(), src.Bounds().Dy()
-	var br, bg, bb, cnt float64
-	pad := clampInt(minInt(w, h)/20, 1, 8)
-	for _, c := range [][2]int{{0, 0}, {w - pad, 0}, {0, h - pad}, {w - pad, h - pad}} {
-		for dy := 0; dy < pad; dy++ {
-			for dx := 0; dx < pad; dx++ {
-				p := clampInt(c[1]+dy, 0, h-1)*src.Stride + clampInt(c[0]+dx, 0, w-1)*4
-				br, bg, bb, cnt = br+float64(src.Pix[p]), bg+float64(src.Pix[p+1]), bb+float64(src.Pix[p+2]), cnt+1
-			}
-		}
-	}
-	br, bg, bb = br/cnt, bg/cnt, bb/cnt
+	br, bg, bb := sampleMiddleEdgeBgMedian(src)
 
-	isMagenta := br >= 165 && bb >= 165 && (math.Min(br, bb)-bg) >= 75
+	isMagenta := br >= 165 && bb >= 105 && (math.Min(br, bb)-bg) >= 65 && (br-bg) >= 90
 	isGreen := !isMagenta && bg >= 150 && (bg-math.Max(br, bb)) >= 65
 	isBlue := !isMagenta && !isGreen && bb >= 155 && (bb-math.Max(br, bg)) >= 65
 	isChromaKey := isMagenta || isGreen || isBlue
@@ -168,6 +426,7 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 		tol = 90.0
 	}
 	tolSq := tol * tol
+	const magentaShadowMaxDistSq = 155.0 * 155.0
 	const primaryPairBlockSq = 34.0 * 34.0
 	const shadowPairMaxSq = 32.0 * 32.0
 
@@ -202,11 +461,23 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 		db := float64(src.Pix[p1+2]) - float64(src.Pix[p2+2])
 		return dr*dr + dg*dg + db*db
 	}
+	isMagentaDarkCastShadow := func(p int, d2 float64) bool {
+		if !isMagenta || d2 > magentaShadowMaxDistSq {
+			return false
+		}
+		r, g, b := float64(src.Pix[p]), float64(src.Pix[p+1]), float64(src.Pix[p+2])
+		return r >= 120 && b >= 75 && (math.Min(r, b)-g) >= 55
+	}
 
 	bgMask, q := make([]bool, w*h), make([]int, 0, (w+h)*2)
 	tryPushSeed := func(x, y int) {
+		idx := y*w + x
+		if bgMask[idx] {
+			return
+		}
 		p := y*src.Stride + x*4
-		if idx := y*w + x; !bgMask[idx] && distSq(p) <= tolSq && matchesPrimaryTint(p) {
+		d2 := distSq(p)
+		if (d2 <= tolSq && matchesPrimaryTint(p)) || isMagentaDarkCastShadow(p, d2) {
 			bgMask[idx], q = true, append(q, idx)
 		}
 	}
@@ -232,68 +503,153 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 				continue
 			}
 			np := ny*src.Stride + nx*4
-			if distSq(np) > tolSq {
-				continue
-			}
-			if !matchesPrimaryTint(np) {
-				continue
-			}
-			if !isChromaKey && pairDistSq(cp, np) > primaryPairBlockSq {
-				continue
+			d2 := distSq(np)
+			if isMagenta {
+				if d2 > tolSq && !isMagentaDarkCastShadow(np, d2) {
+					continue
+				}
+			} else {
+				if d2 > tolSq || !matchesPrimaryTint(np) {
+					continue
+				}
+				if !isChromaKey && pairDistSq(cp, np) > primaryPairBlockSq {
+					continue
+				}
 			}
 			bgMask[nIdx], q = true, append(q, nIdx)
 		}
 	}
 
-	// 纯品红（#FF00FF）下肢封闭镂空兜底：仅作用于主体下半段腿爪间隙（>= 62% 高度），既清理双爪合拢围出的品红三角，又严守上半身猫眼/配饰防镂空硬底线
+	// 广域品红/玫红下肢封闭镂空兜底：按网格单格独立定位猫咪主体下半段腿爪间隙（>= 62% 高度），既清理各行双爪合拢围出的品红/玫红三角，又严守各行上半身猫眼/粉耳/粉鼻防镂空硬底线
 	if isMagenta {
-		minCatY, maxCatY := h, -1
-		for y := 0; y < h; y++ {
-			rowOff := y * w
-			for x := 0; x < w; x++ {
-				if !bgMask[rowOff+x] {
-					if y < minCatY {
-						minCatY = y
-					}
-					if y > maxCatY {
-						maxCatY = y
+		gCols, gRows := maxInt(1, cols), maxInt(1, rows)
+		hq := make([]int, 0, 64)
+		for gr := 0; gr < gRows; gr++ {
+			cellY0 := gr * h / gRows
+			cellY1 := (gr + 1) * h / gRows
+			for gc := 0; gc < gCols; gc++ {
+				cellX0 := gc * w / gCols
+				cellX1 := (gc + 1) * w / gCols
+				cw, ch := cellX1-cellX0, cellY1-cellY0
+				if cw <= 4 || ch <= 16 {
+					continue
+				}
+				// 在当前格内通过 8-邻域连通域排除细小孤立角标干扰，提取主体真实上下边界
+				visited := make([]bool, cw*ch)
+				type cellComp struct {
+					area       int
+					minY, maxY int
+				}
+				comps := make([]cellComp, 0, 8)
+				cq := make([]int, 0, 256)
+				maxArea := 0
+				for ly := 0; ly < ch; ly++ {
+					gy := cellY0 + ly
+					for lx := 0; lx < cw; lx++ {
+						gx := cellX0 + lx
+						lIdx := ly*cw + lx
+						if visited[lIdx] || bgMask[gy*w+gx] {
+							continue
+						}
+						visited[lIdx] = true
+						cq = append(cq[:0], lIdx)
+						cMinY, cMaxY := gy, gy
+						for hd := 0; hd < len(cq); hd++ {
+							cur := cq[hd]
+							cx, cy := cur%cw, cur/cw
+							gcy := cellY0 + cy
+							if gcy < cMinY {
+								cMinY = gcy
+							}
+							if gcy > cMaxY {
+								cMaxY = gcy
+							}
+							for dy := -1; dy <= 1; dy++ {
+								ny := cy + dy
+								if ny < 0 || ny >= ch {
+									continue
+								}
+								for dx := -1; dx <= 1; dx++ {
+									if dx == 0 && dy == 0 {
+										continue
+									}
+									nx := cx + dx
+									if nx < 0 || nx >= cw {
+										continue
+									}
+									nLocal := ny*cw + nx
+									if visited[nLocal] || bgMask[(cellY0+ny)*w+(cellX0+nx)] {
+										continue
+									}
+									visited[nLocal] = true
+									cq = append(cq, nLocal)
+								}
+							}
+						}
+						area := len(cq)
+						if area > maxArea {
+							maxArea = area
+						}
+						comps = append(comps, cellComp{area: area, minY: cMinY, maxY: cMaxY})
 					}
 				}
-			}
-		}
-		if maxCatY > minCatY+16 {
-			legZoneTop := minCatY + int(float64(maxCatY-minCatY)*0.62)
-			hq := make([]int, 0, 64)
-			for y := maxInt(1, legZoneTop); y < h-1; y++ {
-				row := y * src.Stride
-				for x := 1; x < w-1; x++ {
-					idx := y*w + x
-					if bgMask[idx] {
+				if maxArea == 0 {
+					continue
+				}
+				minCatY, maxCatY := cellY1, -1
+				areaFloor := maxInt(32, int(float64(maxArea)*0.30))
+				for _, comp := range comps {
+					if comp.area < areaFloor {
 						continue
 					}
-					p := row + x*4
-					r, g, b := float64(src.Pix[p]), float64(src.Pix[p+1]), float64(src.Pix[p+2])
-					if r >= 175 && b >= 175 && (math.Min(r, b)-g) >= 95 && math.Abs(r-b) <= 45 {
-						bgMask[idx] = true
-						hq = append(hq, idx)
+					if comp.minY < minCatY {
+						minCatY = comp.minY
+					}
+					if comp.maxY > maxCatY {
+						maxCatY = comp.maxY
 					}
 				}
-			}
-			for hd := 0; hd < len(hq); hd++ {
-				cx, cy := hq[hd]%w, hq[hd]/w
-				for _, d := range dirs {
-					nx, ny := cx+d[0], cy+d[1]
-					if nx <= 0 || nx >= w-1 || ny < legZoneTop || ny >= h-1 {
-						continue
+				if maxCatY <= minCatY+16 {
+					continue
+				}
+				legZoneTop := minCatY + int(float64(maxCatY-minCatY)*0.62)
+				yStart := maxInt(1, maxInt(cellY0, legZoneTop))
+				yEnd := minInt(h-1, cellY1)
+				xStart := maxInt(1, cellX0)
+				xEnd := minInt(w-1, cellX1)
+				hq = hq[:0]
+				for y := yStart; y < yEnd; y++ {
+					row := y * src.Stride
+					for x := xStart; x < xEnd; x++ {
+						idx := y*w + x
+						if bgMask[idx] {
+							continue
+						}
+						p := row + x*4
+						r, g, b := float64(src.Pix[p]), float64(src.Pix[p+1]), float64(src.Pix[p+2])
+						if r >= 165 && b >= 105 && (math.Min(r, b)-g) >= 75 && (r-g) >= 95 {
+							bgMask[idx] = true
+							hq = append(hq, idx)
+						}
 					}
-					nIdx := ny*w + nx
-					if bgMask[nIdx] {
-						continue
-					}
-					np := ny*src.Stride + nx*4
-					if distSq(np) <= tolSq {
-						bgMask[nIdx] = true
-						hq = append(hq, nIdx)
+				}
+				for hd := 0; hd < len(hq); hd++ {
+					cx, cy := hq[hd]%w, hq[hd]/w
+					for _, d := range dirs {
+						nx, ny := cx+d[0], cy+d[1]
+						if nx < xStart || nx >= xEnd || ny < yStart || ny >= yEnd {
+							continue
+						}
+						nIdx := ny*w + nx
+						if bgMask[nIdx] {
+							continue
+						}
+						np := ny*src.Stride + nx*4
+						d2 := distSq(np)
+						if d2 <= tolSq || isMagentaDarkCastShadow(np, d2) {
+							bgMask[nIdx] = true
+							hq = append(hq, nIdx)
+						}
 					}
 				}
 			}
@@ -379,9 +735,16 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 		}
 	}
 
+	// 整图四角孤立水印连通域智能清除（不盲裁，豁免与猫身相连的耳朵/尾巴及追蝴蝶模式下的明黄小蝴蝶）
+	stripCornerWatermarkComponents(src, bgMask, cols, rows, protectYellowProp)
+
+	maxRing := uint8(2)
+	if isMagenta {
+		maxRing = 4
+	}
 	work, ring, opaque := image.NewNRGBA(image.Rect(0, 0, w, h)), make([]uint8, w*h), 0
 	copy(work.Pix, src.Pix)
-	for pass := uint8(1); pass <= 2; pass++ {
+	for pass := uint8(1); pass <= maxRing; pass++ {
 		for i, isBg := range bgMask {
 			if isBg {
 				if pass == 1 {
@@ -398,7 +761,7 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 			}
 			for _, d := range dirs {
 				if nx, ny := i%w+d[0], i/w+d[1]; nx >= 0 && nx < w && ny >= 0 && ny < h {
-					if ni := ny*w + nx; (pass == 1 && bgMask[ni]) || (pass == 2 && ring[ni] == 1) {
+					if ni := ny*w + nx; (pass == 1 && bgMask[ni]) || (pass > 1 && ring[ni] == pass-1) {
 						ring[i] = pass
 						break
 					}
@@ -410,7 +773,11 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 		return src, false, false, dominantColorHex(src), false
 	}
 
+	bgHue := rgbHueDeg(br, bg, bb)
+	dR := math.Max(1.0, br-bg)
+	dB := math.Max(1.0, bb-bg)
 	isSoftGreenish := !isChromaKey && bg > br+6.0 && bg > bb+6.0
+
 	for i, isBg := range bgMask {
 		if isBg {
 			continue
@@ -423,6 +790,70 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 			continue
 		}
 		r, g, b := float64(work.Pix[p]), float64(work.Pix[p+1]), float64(work.Pix[p+2])
+		if isMagenta {
+			dist := math.Sqrt(distSq(p))
+			var alpha float64
+			switch rv {
+			case 1:
+				alpha = clampFloat((dist-tol*0.32)/math.Max(14.0, tol*0.85), 0.18, 1.0)
+				pxMax := math.Max(r, math.Max(g, b))
+				pxMin := math.Min(r, math.Min(g, b))
+				if pxSat := pxMax - pxMin; pxSat >= 40.0 && circularHueDiffDeg(rgbHueDeg(r, g, b), bgHue) <= 38.0 {
+					tLeak := math.Min(1.0, math.Max((r-g)/dR, (b-g)/dB))
+					alpha = math.Min(alpha, clampFloat(1.0-tLeak*1.15, 0.08, 0.85))
+				}
+				if alpha < 0.14 {
+					clear(work.Pix[p : p+4])
+					continue
+				}
+			case 2:
+				alpha = clampFloat((dist-tol*0.25)/math.Max(18.0, tol*0.85), 0.55, 1.0)
+			default:
+				alpha = 1.0
+			}
+
+			cr, cg, cb := r, g, b
+			if rv <= 2 && alpha < 0.99 {
+				af := math.Max(0.32, alpha)
+				cr = clampFloat((r-(1-af)*br)/af, 0, 255)
+				cg = clampFloat((g-(1-af)*bg)/af, 0, 255)
+				cb = clampFloat((b-(1-af)*bb)/af, 0, 255)
+			}
+
+			inRoseSector := circularHueDiffDeg(rgbHueDeg(cr, cg, cb), bgHue) <= 52.0 && cr > cg+4.0 && cb >= cg-14.0
+			inMagSector := math.Min(cr, cb) > cg+4.0
+			strength := 1.0
+			if rv == 3 {
+				strength = 0.92
+			} else if rv == 4 {
+				strength = 0.65
+			}
+			if inRoseSector {
+				capVal := 0.0
+				if rv >= 3 {
+					capVal = 4.0
+				}
+				rmR := math.Max(0, (cr-cg)-capVal) * strength
+				rmB := math.Max(0, (cb-cg)-capVal) * strength
+				cr = clampFloat(cr-rmR, 0, 255)
+				cb = clampFloat(cb-rmB, 0, 255)
+				if cg > 110.0 {
+					cg = clampFloat(cg+(rmR*0.16+rmB*0.10)*clampFloat((cg-110.0)/70.0, 0, 1), 0, 255)
+				}
+			} else if inMagSector {
+				sp := (math.Min(cr, cb) - (cg + 4.0)) * strength
+				cr = clampFloat(cr-sp, 0, 255)
+				cb = clampFloat(cb-sp, 0, 255)
+				cg = clampFloat(cg+sp*0.25, 0, 255)
+			}
+
+			work.Pix[p] = uint8(math.Round(cr))
+			work.Pix[p+1] = uint8(math.Round(cg))
+			work.Pix[p+2] = uint8(math.Round(cb))
+			work.Pix[p+3] = uint8(math.Round(alpha * 255))
+			continue
+		}
+
 		alpha := clampFloat((math.Sqrt(distSq(p))-tol*0.32)/math.Max(14.0, tol*0.85), 0.18, 1.0)
 		if rv == 2 {
 			alpha = math.Max(0.72, alpha)
@@ -432,13 +863,6 @@ func stripSolidBackgroundCanvas(img *image.NRGBA) (work *image.NRGBA, hadAlpha b
 		cg := clampFloat((g-(1-af)*bg)/af, 0, 255)
 		cb := clampFloat((b-(1-af)*bb)/af, 0, 255)
 		switch {
-		case isMagenta:
-			if minRB := math.Min(cr, cb); minRB > cg+6.0 {
-				sp := minRB - (cg + 6.0)
-				cr = clampFloat(cr-sp, 0, 255)
-				cb = clampFloat(cb-sp, 0, 255)
-				cg = clampFloat(cg+sp*0.30, 0, 255)
-			}
 		case isGreen:
 			if capG := math.Max(cr, cb) + 6.0; cg > capG {
 				sp := cg - capG

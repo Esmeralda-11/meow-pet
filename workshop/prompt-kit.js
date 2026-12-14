@@ -913,8 +913,8 @@ export function buildBatchPrompt({
   const slots = POSE_SLOTS.filter((p) => p.batch === bIdx);
   const isEightGrid = (meta.cols || 2) * (meta.rows || 2) >= 8 || slots.length >= 8;
   const canvasLine = isEightGrid
-    ? '画幅：16:9横幅4列×2行均匀八格2D逐帧精灵表（上排1~4为第1~4帧，下排1~4为第5~8帧；每格1只独立完整小猫和1只明黄小蝴蝶），纯平品红背景（#FF00FF），格间留宽阔空白互不接触，严禁分割线、网格框、边框、编号或文字。'
-    : '画幅：1:1正方形2×2均匀四格（每格1只独立完整小猫），纯平品红背景（#FF00FF），格间留宽阔空白互不接触，无分割线、无边框、无文字。';
+    ? '画幅：16:9横幅4列×2行均匀八格2D逐帧精灵表（上排1~4为第1~4帧，下排1~4为第5~8帧；每格1只独立完整小猫和1只明黄小蝴蝶），纯平品红背景（#FF00FF），整图四周及四个边角留足宽阔纯色安全边距、猫咪远离画布边缘与四角，格间留宽阔空白互不接触，严禁分割线、网格框、边框、编号或文字。'
+    : '画幅：1:1正方形2×2均匀四格（每格1只独立完整小猫），纯平品红背景（#FF00FF），整图四周及四个边角留足宽阔纯色安全边距、猫咪远离画布边缘与四角，格间留宽阔空白互不接触，无分割线、无边框、无文字。';
   const lines = [
     canvasLine,
     buildReferenceLine({ pickedPhotos, hasPhoto, isLocked, isBatch: true, batchIndex: bIdx, hasMirrorGuide, proportionId, styleRefCat }),
@@ -947,7 +947,7 @@ export function buildSinglePosePrompt({
     requireImg: false,
   });
   const lines = [
-    '画幅：1:1正方形单只猫咪居中全身图，纯平品红背景（#FF00FF），四周留足边距不裁切，无边框、无文字、无多余道具。',
+    '画幅：1:1正方形单只猫咪居中全身图，纯平品红背景（#FF00FF），整图四周及四个边角留足宽阔纯色安全边距、猫咪远离画布边缘与四角不裁切，无边框、无文字、无多余道具。',
     buildReferenceLine({ pickedPhotos, hasPhoto, isLocked: false, isBatch: false, proportionId, styleRefCat }),
     buildStyleLine(styleId, customStyle, styleRefCat),
     buildProportionLine(proportionId, { isLocked: false, styleRefCat }),
@@ -988,7 +988,7 @@ export function buildSingleCellPrompt({
     requireImg: false,
   });
   const lines = [
-    '画幅：1:1正方形单只猫咪居中全身图，纯平品红背景（#FF00FF），四周留足边距不裁切，无边框、无文字、无多余道具。',
+    '画幅：1:1正方形单只猫咪居中全身图，纯平品红背景（#FF00FF），整图四周及四个边角留足宽阔纯色安全边距、猫咪远离画布边缘与四角不裁切，无边框、无文字、无多余道具。',
     buildReferenceLine({ pickedPhotos, hasPhoto, isLocked, isBatch: false, batchIndex: slot.batch, hasMirrorGuide, proportionId, styleRefCat }),
     buildStyleLine(styleId, customStyle, styleRefCat),
     buildProportionLine(proportionId, { isLocked, styleRefCat }),
@@ -1024,30 +1024,82 @@ export function extractPoseUrl(item) {
   return toDataUrl(item.dataUrl || item.previewUrl || item.imageUrl || item.url || item.imageBase64 || item.pngBase64 || item.previewBase64 || '');
 }
 
+export const SUPPORTED_IMAGE_EXT_RE = /\.(png|jpe?g|jfif|webp|gif|bmp|avif|heic|heif)$/i;
+
+export function isSupportedImageFile(file) {
+  if (!file || typeof file !== 'object') return false;
+  const mime = String(file.type || '').trim().toLowerCase();
+  if (mime.startsWith('image/')) return true;
+  const name = String(file.name || '').trim();
+  return SUPPORTED_IMAGE_EXT_RE.test(name);
+}
+
 export function loadImage(src, crossOrigin = false) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     if (crossOrigin) img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('无法读取该图片，请换一张清晰的 PNG 或 WebP 图片试试'));
+    img.onerror = () => reject(new Error('无法读取该图片，请换一张清晰的 PNG、JPG 或 WebP 图片试试'));
     img.src = src;
   });
+}
+
+function normalizeImageDataUrlMime(raw, fileName = '') {
+  const s = String(raw || '');
+  const comma = s.indexOf(',');
+  if (!s.startsWith('data:') || comma < 0) return s;
+  const header = s.slice(0, comma).toLowerCase();
+  if (header.startsWith('data:image/')) return s;
+  const b64 = s.slice(comma + 1);
+  let mime = '';
+  if (b64.startsWith('/9j/')) mime = 'image/jpeg';
+  else if (b64.startsWith('iVBORw0KGgo')) mime = 'image/png';
+  else if (b64.startsWith('UklGR')) mime = 'image/webp';
+  else if (b64.startsWith('R0lGOD')) mime = 'image/gif';
+  else if (b64.startsWith('Qk')) mime = 'image/bmp';
+  else {
+    const lower = String(fileName || '').toLowerCase();
+    if (/\.(jpe?g|jfif)$/.test(lower)) mime = 'image/jpeg';
+    else if (/\.png$/.test(lower)) mime = 'image/png';
+    else if (/\.webp$/.test(lower)) mime = 'image/webp';
+    else if (/\.gif$/.test(lower)) mime = 'image/gif';
+    else if (/\.avif$/.test(lower)) mime = 'image/avif';
+    else if (/\.heic$/.test(lower)) mime = 'image/heic';
+    else if (/\.heif$/.test(lower)) mime = 'image/heif';
+    else if (/\.bmp$/.test(lower)) mime = 'image/bmp';
+  }
+  return mime ? `data:${mime};base64,${b64}` : s;
 }
 
 export function readFileAsDataURL(file, maxEdge = 2200) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = async () => {
-      const raw = String(reader.result || '');
-      if (file.type === 'image/gif' || file.size < 1_800_000) return resolve(raw);
+      const raw = normalizeImageDataUrlMime(String(reader.result || ''), file?.name || '');
+      const mime = String(file?.type || '').trim().toLowerCase();
+      const name = String(file?.name || '').trim();
+      const size = Number(file?.size ?? 0);
+      if (mime === 'image/gif' && size >= 0 && size < 1_800_000) return resolve(raw);
+      const isStandardSmallPng = mime === 'image/png'
+        && (!name || /\.png$/i.test(name))
+        && size >= 0
+        && size < 1_800_000
+        && /^data:image\/png;base64,iVBORw0KGgo/.test(raw);
+      if (isStandardSmallPng) return resolve(raw);
+      if (typeof document === 'undefined' || typeof Image === 'undefined') return resolve(raw);
       try {
         const img = await loadImage(raw);
-        const sc = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-        if (sc >= 1) return resolve(raw);
+        const iw = Math.max(1, Number(img.naturalWidth || img.width || 1));
+        const ih = Math.max(1, Number(img.naturalHeight || img.height || 1));
+        const sc = Math.min(1, maxEdge / Math.max(iw, ih));
         const cv = document.createElement('canvas');
-        [cv.width, cv.height] = [Math.max(1, Math.round(img.naturalWidth * sc)), Math.max(1, Math.round(img.naturalHeight * sc))];
-        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-        resolve(cv.toDataURL('image/png'));
+        if (!cv || typeof cv.getContext !== 'function' || typeof cv.toDataURL !== 'function') return resolve(raw);
+        [cv.width, cv.height] = [Math.max(1, Math.round(iw * sc)), Math.max(1, Math.round(ih * sc))];
+        const ctx = cv.getContext('2d');
+        if (!ctx || typeof ctx.drawImage !== 'function') return resolve(raw);
+        ctx.drawImage(img, 0, 0, cv.width, cv.height);
+        const pngUrl = String(cv.toDataURL('image/png') || '');
+        resolve(pngUrl.startsWith('data:image/png') ? pngUrl : raw);
       } catch { resolve(raw); }
     };
     reader.onerror = () => reject(new Error('读取图片失败，请换一张图片再试'));
