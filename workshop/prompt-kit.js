@@ -1071,6 +1071,19 @@ function normalizeImageDataUrlMime(raw, fileName = '') {
   return mime ? `data:${mime};base64,${b64}` : s;
 }
 
+function isBackendNativeRasterDataUrl(raw) {
+  const s = String(raw || '');
+  const comma = s.indexOf(',');
+  if (comma < 0) return false;
+  const header = s.slice(0, comma).toLowerCase();
+  const b64 = s.slice(comma + 1);
+  if (header.startsWith('data:image/png;base64')) return b64.startsWith('iVBORw0KGgo');
+  if (header.startsWith('data:image/jpeg;base64') || header.startsWith('data:image/jpg;base64')) return b64.startsWith('/9j/');
+  if (header.startsWith('data:image/webp;base64')) return b64.startsWith('UklGR');
+  if (header.startsWith('data:image/gif;base64')) return b64.startsWith('R0lGOD');
+  return false;
+}
+
 export function readFileAsDataURL(file, maxEdge = 2200) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1079,8 +1092,9 @@ export function readFileAsDataURL(file, maxEdge = 2200) {
       const mime = String(file?.type || '').trim().toLowerCase();
       const name = String(file?.name || '').trim();
       const size = Number(file?.size ?? 0);
-      if (mime === 'image/gif' && size >= 0 && size < 1_800_000) return resolve(raw);
-      const isStandardSmallPng = mime === 'image/png'
+      const isSmallGif = (mime === 'image/gif' || /^data:image\/gif;/i.test(raw)) && size >= 0 && size < 1_800_000;
+      if (isSmallGif) return resolve(raw);
+      const isStandardSmallPng = (mime === 'image/png' || (!mime && /\.png$/i.test(name)))
         && (!name || /\.png$/i.test(name))
         && size >= 0
         && size < 1_800_000
@@ -1100,7 +1114,10 @@ export function readFileAsDataURL(file, maxEdge = 2200) {
         ctx.drawImage(img, 0, 0, cv.width, cv.height);
         const pngUrl = String(cv.toDataURL('image/png') || '');
         resolve(pngUrl.startsWith('data:image/png') ? pngUrl : raw);
-      } catch { resolve(raw); }
+      } catch {
+        if (isBackendNativeRasterDataUrl(raw)) return resolve(raw);
+        reject(new Error('当前浏览器暂不支持直接解析该图片格式（如 HEIC），请先转为 JPG 或 PNG 再试'));
+      }
     };
     reader.onerror = () => reject(new Error('读取图片失败，请换一张图片再试'));
     reader.readAsDataURL(file);

@@ -46,17 +46,18 @@ jobs:
 
       - name: 编译并打包通用独立版 MeowPet.app
         env:
+          INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           RAW_VER="2.0.0"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RAW_VER="${GITHUB_REF_NAME}"
-          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${INPUT_RELEASE_TAG}" ]]; then
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${INPUT_CREATE_RELEASE}" == "true" && -n "${INPUT_RELEASE_TAG}" ]]; then
             RAW_VER="${INPUT_RELEASE_TAG}"
           fi
           APP_VER="${RAW_VER#v}"
           APP_VER="${APP_VER#V}"
-          if [[ -z "${APP_VER}" || ! "${APP_VER}" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+          if [[ -z "${APP_VER}" || ! "${APP_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             APP_VER="2.0.0"
           fi
           echo "Building macOS MeowPet v${APP_VER}"
@@ -102,8 +103,26 @@ jobs:
         with:
           node-version: '22'
 
-      - name: 准备内嵌大黑模板、2.0 极简工坊与抽象猫图标资源
-        run: node scripts/prepare-desktop-embed.mjs
+      - name: 解析构建版本号并准备内嵌资源与 Windows 清单
+        shell: pwsh
+        env:
+          INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $rawVer = "2.0.0"
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $rawVer = $env:GITHUB_REF_NAME
+          } elseif ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch" -and $env:INPUT_CREATE_RELEASE -eq "true" -and -not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
+            $rawVer = $env:INPUT_RELEASE_TAG.Trim()
+          }
+          $APP_VER = $rawVer -replace '^[vV]', ''
+          if ([string]::IsNullOrWhiteSpace($APP_VER) -or ($APP_VER -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$')) {
+            $APP_VER = "2.0.0"
+          }
+          "MEOW_APP_VERSION=$APP_VER" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $env:MEOW_APP_VERSION = $APP_VER
+          Write-Host "Resolved Windows MeowPet v$APP_VER"
+          node scripts/prepare-desktop-embed.mjs
 
       - name: 生成多分辨率 Windows 图标 (256/64/48/32/16) 与 PE 清单 (.syso)
         shell: powershell
@@ -131,19 +150,8 @@ jobs:
 
       - name: 运行 Go 静态检查、单元测试并编译纯原生 MeowPet.exe
         shell: pwsh
-        env:
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          $rawVer = "2.0.0"
-          if ($env:GITHUB_REF -like "refs/tags/v*") {
-            $rawVer = $env:GITHUB_REF_NAME
-          } elseif ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch" -and -not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
-            $rawVer = $env:INPUT_RELEASE_TAG.Trim()
-          }
-          $APP_VER = $rawVer -replace '^[vV]', ''
-          if ([string]::IsNullOrWhiteSpace($APP_VER) -or ($APP_VER -notmatch '^[0-9A-Za-z._+-]+$')) {
-            $APP_VER = "2.0.0"
-          }
+          $APP_VER = if ([string]::IsNullOrWhiteSpace($env:MEOW_APP_VERSION)) { "2.0.0" } else { $env:MEOW_APP_VERSION.Trim() }
           Write-Host "Building Windows MeowPet v$APP_VER"
           Push-Location desktop
           go vet ./...
@@ -186,7 +194,7 @@ jobs:
           retention-days: 30
 
   publish-draft-release:
-    name: 生成双平台 Release 草稿
+    name: 发布双平台 GitHub Release
     needs: [build-macos, build-windows]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
     runs-on: ubuntu-latest
@@ -203,35 +211,48 @@ jobs:
           name: MeowPet-Windows-x64
           path: release-assets
 
-      - name: 生成校验和并创建 Draft Release
+      - name: 生成校验和并发布 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
+          set -euo pipefail
           cd release-assets
           sha256sum *.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
           TAG="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            TAG="${{ inputs.release_tag }}"
+            TAG="${INPUT_RELEASE_TAG}"
           fi
-          cat > release-notes.md <<'EOF'
-          ## MeowPet 2.0 桌面猫宠 · 统一单核双平台开箱即用包
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "非法发布标签格式（须形如 v2.0.0 或 v2.1.0-beta.1）: ${TAG}" >&2
+            exit 1
+          fi
+          cat > release-notes.md <<EOF
+          ## MeowPet ${TAG} 桌面猫宠 · 统一单核双平台开箱即用包
 
-          - **双端统一 Go 原生引擎**：macOS 与 Windows 共用同一套核心物理、猫包与工坊逻辑，彻底移除 Python 依赖与本地抠图负担。
-          - **零抠图极简工坊**：只需 1 张 AI 全身立绘，粘贴进来 10ms 静默透明并立刻变活，自带呼吸、轻跳、拎起摇摆与窗口顶边趴着陪伴。
-          - **低配省电**：默认 60 帧丝滑渲染 + 静止与熟睡自动降频/0Hz 停绘，4GB 老电脑流畅常驻。
-          - **macOS（Apple Silicon + Intel 通用版）**：下载 `MeowPet-macOS-universal.zip` 解压后将 `MeowPet.app` 拖入「应用程序」双击即用。
-          - **Windows 10 / 11（64 位纯原生绿色版）**：下载 `MeowPet-Windows-x64.zip` 解压后直接双击 `MeowPet.exe` 即用。
+          - **双端统一 Go 原生引擎**：macOS 与 Windows 共用同一套核心物理、猫包与工坊逻辑，零 Python / 零 Node.js 运行时依赖。
+          - **零抠图极简工坊（兼容免费模型与 JPG）**：全面兼容 JPG/JFIF/PNG/WebP 等格式，自动避开并清理免费生图四角水印、消除玫红/绿幕边缘杂色，粘贴即可变活。
+          - **内建克制新版本提醒**：双端自动静默检测 GitHub Releases 新版，在托盘菜单与设置页一键下载覆盖升级，不丢失本地猫咪与设置。
+          - **低配省电**：默认 60 帧丝滑渲染 + 静止与熟睡自动降频/0Hz 停绘，老电脑流畅常驻。
+          - **macOS（Apple Silicon + Intel 通用版）**：下载 \`MeowPet-macOS-universal.zip\` 解压后将 \`MeowPet.app\` 拖入「应用程序」双击即用。
+          - **Windows 10 / 11（64 位纯原生绿色版）**：下载 \`MeowPet-Windows-x64.zip\` 解压后直接双击 \`MeowPet.exe\` 即用。
 
           > 首次打开若系统提示未签名开发者：macOS 请按住 Control 键点击打开（或在「隐私与安全性」点击仍要打开）；Windows 请点击「更多信息 → 仍要运行」。
           EOF
           sed -i 's/^          //' release-notes.md
+          EXTRA_FLAGS=()
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            EXTRA_FLAGS+=(--draft)
+          elif [[ "${TAG}" == *-* ]]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" MeowPet-macOS-universal.zip MeowPet-Windows-x64.zip SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" \
               MeowPet-macOS-universal.zip MeowPet-Windows-x64.zip SHA256SUMS.txt \
-              --draft \
+              "${EXTRA_FLAGS[@]}" \
               --title "MeowPet $TAG" \
               --notes-file release-notes.md
           fi

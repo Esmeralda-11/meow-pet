@@ -222,10 +222,7 @@ func stripCornerWatermarkComponents(src *image.NRGBA, bgMask []bool, cols, rows 
 	cellArea := float64(w*h) / float64(effCols*effRows)
 	maxSmallArea := maxInt(1, int(cellArea*0.08))
 
-	hCornerRatio := 0.28
-	if effCols >= 4 {
-		hCornerRatio = 0.22
-	}
+	hCornerRatio := 0.22
 	hCornerW := int(float64(w) * hCornerRatio)
 	hCornerH := int(float64(h) * 0.12)
 	vCornerW := int(float64(w) * 0.10)
@@ -352,39 +349,73 @@ func stripCornerWatermarkComponents(src *image.NRGBA, bgMask []bool, cols, rows 
 
 	maxEdgeDistX := int(float64(w) * 0.075)
 	maxEdgeDistY := int(float64(h) * 0.075)
+	tinyEdgeDistX := maxInt(12, int(float64(w)*0.03))
+	tinyEdgeDistY := maxInt(12, int(float64(h)*0.03))
+	chainGapX := maxInt(18, int(float64(w)*0.04))
+	chainGapY := maxInt(14, int(float64(h)*0.035))
+
+	compCornerDist := func(c fgComponent, cid int) (int, int) {
+		switch cid {
+		case 0: // TL
+			return c.minX, c.minY
+		case 1: // TR
+			return (w - 1) - c.maxX, c.minY
+		case 2: // BL
+			return c.minX, (h - 1) - c.maxY
+		default: // BR
+			return (w - 1) - c.maxX, (h - 1) - c.maxY
+		}
+	}
+
+	boxesNear := func(a, b fgComponent) bool {
+		gapX := 0
+		if a.maxX < b.minX {
+			gapX = b.minX - a.maxX
+		} else if b.maxX < a.minX {
+			gapX = a.minX - b.maxX
+		}
+		gapY := 0
+		if a.maxY < b.minY {
+			gapY = b.minY - a.maxY
+		} else if b.maxY < a.minY {
+			gapY = a.minY - b.maxY
+		}
+		return gapX <= chainGapX && gapY <= chainGapY
+	}
+
 	for cid, cands := range cornerCands {
 		if len(cands) == 0 {
 			continue
 		}
-		uMinX, uMaxX, uMinY, uMaxY := w, -1, h, -1
-		for _, c := range cands {
-			if c.minX < uMinX {
-				uMinX = c.minX
-			}
-			if c.maxX > uMaxX {
-				uMaxX = c.maxX
-			}
-			if c.minY < uMinY {
-				uMinY = c.minY
-			}
-			if c.maxY > uMaxY {
-				uMaxY = c.maxY
+		remove := make([]bool, len(cands))
+		queue := make([]int, 0, len(cands))
+		for i, c := range cands {
+			dx, dy := compCornerDist(c, cid)
+			if dx <= maxEdgeDistX && dy <= maxEdgeDistY {
+				remove[i] = true
+				queue = append(queue, i)
 			}
 		}
-		var distX, distY int
-		switch cid {
-		case 0: // TL
-			distX, distY = uMinX, uMinY
-		case 1: // TR
-			distX, distY = (w-1)-uMaxX, uMinY
-		case 2: // BL
-			distX, distY = uMinX, (h-1)-uMaxY
-		default: // BR
-			distX, distY = (w-1)-uMaxX, (h-1)-uMaxY
+		for head := 0; head < len(queue); head++ {
+			cur := cands[queue[head]]
+			for j, cand := range cands {
+				if remove[j] {
+					continue
+				}
+				if boxesNear(cur, cand) {
+					remove[j] = true
+					queue = append(queue, j)
+				}
+			}
 		}
-		clusterHugsCorner := distX <= maxEdgeDistX && distY <= maxEdgeDistY
-		for _, c := range cands {
-			if clusterHugsCorner || c.area <= 32 {
+		for i, c := range cands {
+			if !remove[i] && c.area <= 32 {
+				dx, dy := compCornerDist(c, cid)
+				if dx <= tinyEdgeDistX && dy <= tinyEdgeDistY {
+					remove[i] = true
+				}
+			}
+			if remove[i] {
 				for k := c.start; k < c.end; k++ {
 					bgMask[flatPixels[k]] = true
 				}

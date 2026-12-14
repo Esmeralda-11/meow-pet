@@ -12,6 +12,11 @@ RAW_APP_VERSION="${MEOW_APP_VERSION:-2.0.0}"
 APP_VERSION="${RAW_APP_VERSION#v}"
 APP_VERSION="${APP_VERSION#V}"
 if [ -z "${APP_VERSION}" ]; then APP_VERSION="2.0.0"; fi
+if [[ ! "${APP_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "[MeowPet] 错误：非法版本号 MEOW_APP_VERSION=${RAW_APP_VERSION}（须形如 2.0.0 或 2.1.0-beta.1）" >&2
+  exit 1
+fi
+BUNDLE_BUILD_VERSION="${APP_VERSION%%-*}"
 GO_LDFLAGS="-s -w -X main.AppVersion=${APP_VERSION}"
 
 mkdir -p "${RAW_OUT_DIR}"
@@ -26,7 +31,7 @@ RES_DIR="${CONTENTS}/Resources"
 mkdir -p "${MACOS_DIR}" "${RES_DIR}"
 
 echo "[MeowPet] 同步嵌入式大黑模板、2.0 极简工坊与图标..."
-node "${REPO_ROOT}/scripts/prepare-desktop-embed.mjs"
+MEOW_APP_VERSION="${APP_VERSION}" node "${REPO_ROOT}/scripts/prepare-desktop-embed.mjs"
 
 echo "[MeowPet] 编译 macOS 统一原生引擎 (${ARCH_MODE}, v${APP_VERSION})..."
 pushd "${REPO_ROOT}/desktop" >/dev/null
@@ -57,7 +62,7 @@ cat > "${CONTENTS}/Info.plist" <<PLIST
   <key>CFBundleName</key><string>MeowPet</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleVersion</key><string>${BUNDLE_BUILD_VERSION}</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

@@ -87,9 +87,23 @@ func NormalizeVersionString(raw string) string {
 	return s
 }
 
+func isValidPrereleaseSegment(seg string) bool {
+	if seg == "" {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		isAlphaNum := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-'
+		if !isAlphaNum {
+			return false
+		}
+	}
+	return true
+}
+
 func parseSemver(raw string) parsedSemver {
 	s := NormalizeVersionString(raw)
-	if s == "" {
+	if s == "" || len(s) > 64 {
 		return parsedSemver{}
 	}
 	corePart := s
@@ -97,8 +111,14 @@ func parseSemver(raw string) parsedSemver {
 	if dash := strings.IndexByte(s, '-'); dash >= 0 {
 		corePart = s[:dash]
 		preStr := strings.TrimSpace(s[dash+1:])
-		if preStr != "" {
-			preParts = strings.Split(preStr, ".")
+		if preStr == "" {
+			return parsedSemver{}
+		}
+		preParts = strings.Split(preStr, ".")
+		for _, seg := range preParts {
+			if !isValidPrereleaseSegment(seg) {
+				return parsedSemver{}
+			}
 		}
 	}
 	if corePart == "" {
@@ -391,12 +411,63 @@ type UpdateManager struct {
 	lastManualResult *UpdateInfo
 }
 
+func isLoopbackHTTPURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.IndexFunc(s, func(r rune) bool { return r <= 0x20 || r == 0x7f }) >= 0 {
+		return false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.User != nil {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+func isAllowedUpdateRedirectTarget(u *url.URL, allowLoopback bool) bool {
+	if u == nil || u.User != nil {
+		return false
+	}
+	if allowLoopback && isLoopbackHTTPURL(u.String()) {
+		return true
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	if p := u.Port(); p != "" && p != "443" {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func defaultUpdateHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: UpdateCheckTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("更新服务重定向次数过多")
+			}
+			allowLoopback := len(via) > 0 && via[0] != nil && via[0].URL != nil && isLoopbackHTTPURL(via[0].URL.String())
+			if !isAllowedUpdateRedirectTarget(req.URL, allowLoopback) {
+				return fmt.Errorf("拒绝跳转至非官方更新域名")
+			}
+			return nil
+		},
+	}
+}
+
 func NewUpdateManager(homeDir string) *UpdateManager {
 	m := &UpdateManager{
-		statePath: filepath.Join(homeDir, UpdateStateFilename),
-		httpClient: &http.Client{
-			Timeout: UpdateCheckTimeout,
-		},
+		statePath:        filepath.Join(homeDir, UpdateStateFilename),
+		httpClient:       defaultUpdateHTTPClient(),
 		goos:             runtime.GOOS,
 		nowFn:            time.Now,
 		currentVersionFn: func() string { return AppVersion },
@@ -467,7 +538,7 @@ func (m *UpdateManager) effectiveEndpoint() string {
 	if ep := strings.TrimSpace(m.apiEndpoint); ep != "" {
 		return ep
 	}
-	if envEP := strings.TrimSpace(os.Getenv("MEOW_UPDATE_API_URL")); envEP != "" {
+	if envEP := strings.TrimSpace(os.Getenv("MEOW_UPDATE_API_URL")); envEP != "" && isLoopbackHTTPURL(envEP) {
 		return envEP
 	}
 	return DefaultUpdateAPIEndpoint
@@ -477,7 +548,7 @@ func (m *UpdateManager) effectiveHTTPClient() *http.Client {
 	if m.httpClient != nil {
 		return m.httpClient
 	}
-	return &http.Client{Timeout: UpdateCheckTimeout}
+	return defaultUpdateHTTPClient()
 }
 
 func (m *UpdateManager) snapshotLocked() UpdateInfo {
@@ -550,8 +621,28 @@ func (m *UpdateManager) Dismiss(version string) UpdateInfo {
 }
 
 func (m *UpdateManager) recordManualOutcomeLocked(status, errMsg string, now time.Time) UpdateInfo {
+	curVer := m.currentVersion()
+	if status == "error" && m.persisted.LatestVersion != "" && CompareSemver(m.persisted.LatestVersion, curVer) > 0 {
+		st := m.persisted
+		res := UpdateInfo{
+			CurrentVersion: curVer,
+			LatestVersion:  st.LatestVersion,
+			HasUpdate:      true,
+			Dismissed:      st.DismissedVersion != "" && CompareSemver(st.DismissedVersion, st.LatestVersion) == 0,
+			ReleaseName:    st.ReleaseName,
+			ReleaseNotes:   st.ReleaseNotes,
+			ReleaseURL:     SanitizeUpdateURL(st.ReleaseURL),
+			DownloadURL:    SanitizeUpdateURL(firstNonEmpty(st.DownloadURL, st.ReleaseURL)),
+			PublishedAt:    st.PublishedAt,
+			CheckedAt:      now.UTC().Format(time.RFC3339),
+			Status:         "available",
+			Error:          errMsg,
+		}
+		m.lastManualResult = &res
+		return res
+	}
 	res := UpdateInfo{
-		CurrentVersion: m.currentVersion(),
+		CurrentVersion: curVer,
 		HasUpdate:      false,
 		CheckedAt:      now.UTC().Format(time.RFC3339),
 		Status:         status,
@@ -605,7 +696,7 @@ func (m *UpdateManager) Check(ctx context.Context, manual bool) (UpdateInfo, str
 	if err != nil {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if !manual {
+		if !manual || ctx.Err() == context.Canceled {
 			return m.snapshotLocked(), ""
 		}
 		return m.recordManualOutcomeLocked("error", "暂时无法连接更新服务，请稍后重试", now), ""
@@ -618,7 +709,7 @@ func (m *UpdateManager) Check(ctx context.Context, manual bool) (UpdateInfo, str
 	now = m.now()
 
 	if rerr != nil {
-		if !manual {
+		if !manual || ctx.Err() == context.Canceled {
 			return m.snapshotLocked(), ""
 		}
 		return m.recordManualOutcomeLocked("error", "暂时无法连接更新服务，请稍后重试", now), ""
@@ -651,7 +742,10 @@ func (m *UpdateManager) Check(ctx context.Context, manual bool) (UpdateInfo, str
 	}
 
 	latestVer := NormalizeVersionString(rel.TagName)
-	if rel.Draft || rel.Prerelease || !parseSemver(latestVer).valid {
+	latestParsed := parseSemver(latestVer)
+	curVer = m.currentVersion()
+	curParsed := parseSemver(curVer)
+	if rel.Draft || rel.Prerelease || !latestParsed.valid || (len(curParsed.pre) == 0 && len(latestParsed.pre) > 0) {
 		if !manual {
 			return m.snapshotLocked(), ""
 		}
@@ -672,17 +766,21 @@ func (m *UpdateManager) Check(ctx context.Context, manual bool) (UpdateInfo, str
 	m.persisted.DownloadURL = dlURL
 	m.persisted.PublishedAt = strings.TrimSpace(rel.PublishedAt)
 
-	curVer = m.currentVersion()
 	var notifyVer string
 	if CompareSemver(latestVer, curVer) > 0 {
-		if manual || (m.persisted.DismissedVersion != "" && CompareSemver(m.persisted.DismissedVersion, latestVer) != 0) {
+		if manual {
 			m.persisted.DismissedVersion = ""
-		}
-		isDismissed := m.persisted.DismissedVersion != "" && CompareSemver(m.persisted.DismissedVersion, latestVer) == 0
-		alreadyNotified := m.persisted.NotifiedVersion != "" && CompareSemver(m.persisted.NotifiedVersion, latestVer) == 0
-		if !manual && !isDismissed && !alreadyNotified {
 			m.persisted.NotifiedVersion = latestVer
-			notifyVer = latestVer
+		} else {
+			if m.persisted.DismissedVersion != "" && CompareSemver(m.persisted.DismissedVersion, latestVer) != 0 {
+				m.persisted.DismissedVersion = ""
+			}
+			isDismissed := m.persisted.DismissedVersion != "" && CompareSemver(m.persisted.DismissedVersion, latestVer) == 0
+			alreadyNotified := m.persisted.NotifiedVersion != "" && CompareSemver(m.persisted.NotifiedVersion, latestVer) == 0
+			if !isDismissed && !alreadyNotified {
+				m.persisted.NotifiedVersion = latestVer
+				notifyVer = latestVer
+			}
 		}
 	}
 	m.saveLocked()

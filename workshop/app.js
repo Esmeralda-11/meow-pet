@@ -210,7 +210,7 @@ export async function syncState() {
     } else if (typeof data.update?.currentVersion === 'string' && data.update.currentVersion.trim()) {
       state.version = data.update.currentVersion.trim().replace(/^[vV]/, '');
     }
-    if ('update' in data) {
+    if ('update' in data && !state.checkingUpdate) {
       state.update = (data.update && typeof data.update === 'object') ? data.update : null;
     }
     $('live-dot').classList.add('is-online');
@@ -960,44 +960,52 @@ export async function handleRefPhotoFiles(rawFiles) {
     return;
   }
 
-  const remaining = MAX_REF_PHOTOS - state.refPhotos.length;
-  if (remaining <= 0) {
-    const f = files[0];
-    const dataUrl = await readFileAsDataURL(f, 1024);
-    const img = await loadImage(dataUrl);
-    const targetIdx = Math.max(0, Math.min(MAX_REF_PHOTOS - 1, state.activeRefPhotoIndex));
-    state.refPhotos[targetIdx] = {
-      ...state.refPhotos[targetIdx],
-      id: `ref-${++refPhotoSeq}`,
-      dataUrl,
-      img,
-      name: f.name || '',
-    };
-    if (files.length > 1) showToast(`最多支持 ${MAX_REF_PHOTOS} 张猫照参考，已替换当前选中猫照`);
-  } else {
-    const accepted = files.slice(0, remaining);
-    if (files.length > remaining) showToast(`最多支持放入 ${MAX_REF_PHOTOS} 张自家猫照`);
-    for (const file of accepted) {
-      const dataUrl = await readFileAsDataURL(file, 1024);
+  let addedOrReplaced = false;
+  try {
+    const remaining = MAX_REF_PHOTOS - state.refPhotos.length;
+    if (remaining <= 0) {
+      const f = files[0];
+      const dataUrl = await readFileAsDataURL(f, 1024);
       const img = await loadImage(dataUrl);
-      const wasEmpty = state.refPhotos.length === 0;
-      state.refPhotos.push({
+      const targetIdx = Math.max(0, Math.min(MAX_REF_PHOTOS - 1, state.activeRefPhotoIndex));
+      state.refPhotos[targetIdx] = {
+        ...state.refPhotos[targetIdx],
         id: `ref-${++refPhotoSeq}`,
         dataUrl,
         img,
-        tag: '',
-        name: file.name || '',
-      });
-      state.activeRefPhotoIndex = state.refPhotos.length - 1;
-      if (wasEmpty) {
-        if (!state.colorTouched) $('inp-cat-color').value = sampleDominantCatColor(img, '#5A6B5C');
-        if (!$('inp-cat-name').value.trim()) {
-          const clean = (file.name || '').replace(/\.[^.]+$/, '').replace(/[-_0-9]+$/g, '').trim().slice(0, 10);
-          if (clean && !/^(img|image|photo|screenshot|wechat|dsc)/i.test(clean)) $('inp-cat-name').value = clean;
+        name: f.name || '',
+      };
+      addedOrReplaced = true;
+      if (files.length > 1) showToast(`最多支持 ${MAX_REF_PHOTOS} 张猫照参考，已替换当前选中猫照`);
+    } else {
+      const accepted = files.slice(0, remaining);
+      if (files.length > remaining) showToast(`最多支持放入 ${MAX_REF_PHOTOS} 张自家猫照`);
+      for (const file of accepted) {
+        const dataUrl = await readFileAsDataURL(file, 1024);
+        const img = await loadImage(dataUrl);
+        const wasEmpty = state.refPhotos.length === 0;
+        state.refPhotos.push({
+          id: `ref-${++refPhotoSeq}`,
+          dataUrl,
+          img,
+          tag: '',
+          name: file.name || '',
+        });
+        addedOrReplaced = true;
+        state.activeRefPhotoIndex = state.refPhotos.length - 1;
+        if (wasEmpty) {
+          if (!state.colorTouched) $('inp-cat-color').value = sampleDominantCatColor(img, '#5A6B5C');
+          if (!$('inp-cat-name').value.trim()) {
+            const clean = (file.name || '').replace(/\.[^.]+$/, '').replace(/[-_0-9]+$/g, '').trim().slice(0, 10);
+            if (clean && !/^(img|image|photo|screenshot|wechat|dsc)/i.test(clean)) $('inp-cat-name').value = clean;
+          }
         }
       }
     }
+  } catch (err) {
+    showToast(err?.message || '无法读取该猫照，请先转为 JPG 或 PNG 再试');
   }
+  if (!addedOrReplaced) return;
   renderRefPhotoSlot();
   syncBatchSidePhotoHint();
   syncAllPrompts(true);
@@ -1716,7 +1724,13 @@ async function sliceIncomingBatchDataUrl(rawDataUrl, targetBatch = state.activeB
 const handleBatchFile = async (file) => {
   if (!file) return;
   if (!isSupportedImageFile(file)) { showToast(UNSUPPORTED_FILE_TOAST); return; }
-  await sliceIncomingBatchDataUrl(await readFileAsDataURL(file, 2400), state.activeBatch);
+  try {
+    await sliceIncomingBatchDataUrl(await readFileAsDataURL(file, 2400), state.activeBatch);
+  } catch (err) {
+    const msg = err?.message || '读取图片失败，请换一张 JPG 或 PNG 图片再试';
+    setStatus('batch-status-msg', msg, 'err');
+    showToast(msg);
+  }
 };
 
 async function normalizeSingleCellDataUrl(srcUrl) {
@@ -1759,7 +1773,13 @@ async function replaceSingleCellDataUrl(idx, rawDataUrl) {
 const replaceSingleCellWithFile = async (idx, file) => {
   if (!file) return;
   if (!isSupportedImageFile(file)) { showToast(UNSUPPORTED_FILE_TOAST); return; }
-  await replaceSingleCellDataUrl(idx, await readFileAsDataURL(file, 1400));
+  try {
+    await replaceSingleCellDataUrl(idx, await readFileAsDataURL(file, 1400));
+  } catch (err) {
+    const msg = err?.message || '读取图片失败，请换一张 JPG 或 PNG 图片再试';
+    setStatus('refiner-status', msg, 'err');
+    showToast(msg);
+  }
 };
 
 export async function previewSingleCatDataUrl(rawDataUrl) {
@@ -1782,7 +1802,13 @@ export async function previewSingleCatDataUrl(rawDataUrl) {
 const handleSingleFile = async (file) => {
   if (!file) return;
   if (!isSupportedImageFile(file)) { showToast(UNSUPPORTED_FILE_TOAST); return; }
-  await previewSingleCatDataUrl(await readFileAsDataURL(file, 2048));
+  try {
+    await previewSingleCatDataUrl(await readFileAsDataURL(file, 2048));
+  } catch (err) {
+    const msg = err?.message || '读取图片失败，请换一张 JPG 或 PNG 图片再试';
+    setStatus('single-status-msg', msg, 'err');
+    showToast(msg);
+  }
 };
 
 export async function commitMainAction() {
@@ -2659,8 +2685,13 @@ export function renderUpdateState() {
   let statusText = '';
   let statusCls = 'quiet-note';
   if (hasNew) {
-    statusText = upd.dismissed ? `发现新版本 v${latestVer}（已忽略提醒）` : `发现新版本 v${latestVer}`;
-    if (!upd.dismissed) statusCls = 'quiet-note update-status-ok';
+    if (upd.error) {
+      statusText = `发现新版本 v${latestVer}（${String(upd.error).trim()}）`;
+      statusCls = 'quiet-note update-status-err';
+    } else {
+      statusText = upd.dismissed ? `发现新版本 v${latestVer}（已忽略提醒）` : `发现新版本 v${latestVer}`;
+      if (!upd.dismissed) statusCls = 'quiet-note update-status-ok';
+    }
   } else if (upd.status === 'up_to_date') {
     statusText = '已是最新版本';
     statusCls = 'quiet-note update-status-ok';
@@ -2678,19 +2709,24 @@ export function renderUpdateState() {
 export async function checkAppUpdate() {
   if (state.checkingUpdate) return;
   state.checkingUpdate = true;
+  ++state.syncSeq;
   renderUpdateState();
   try {
     const res = await postJson('/api/update/check');
+    ++state.syncSeq;
     if (res?.update && typeof res.update === 'object') {
       state.update = res.update;
       if (res.update.currentVersion) state.version = String(res.update.currentVersion).trim().replace(/^[vV]/, '') || state.version;
     }
   } catch (err) {
+    ++state.syncSeq;
+    const prev = (state.update && typeof state.update === 'object') ? state.update : {};
+    const keepHasUpdate = Boolean(prev.hasUpdate && prev.latestVersion);
     state.update = {
-      ...(state.update || {}),
+      ...prev,
       currentVersion: state.version || '2.0.0',
-      hasUpdate: false,
-      status: 'error',
+      hasUpdate: keepHasUpdate,
+      status: keepHasUpdate ? 'available' : 'error',
       error: err?.rawError || err?.message || '暂时无法连接更新服务，请稍后重试',
     };
   } finally {
@@ -2703,8 +2739,12 @@ export async function openAppUpdateDownload() {
   const btn = $('btn-update-download');
   if (btn) btn.disabled = true;
   try {
-    await postJson('/api/update/open');
-    showToast('已在浏览器打开新版下载页面');
+    const res = await postJson('/api/update/open');
+    const targetUrl = String(res?.url || '').trim();
+    if (res?.opened === false && targetUrl && typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    }
+    showToast(/\.zip(\?|$)/i.test(targetUrl) ? '已开始在浏览器下载新版压缩包' : '已在浏览器打开新版下载页面');
   } catch (err) {
     showToast(err.message || '打开下载链接失败');
   } finally {
@@ -2718,6 +2758,7 @@ export async function dismissAppUpdate() {
   if (btn) btn.disabled = true;
   try {
     const res = await postJson('/api/update/dismiss', ver ? { version: ver } : {});
+    ++state.syncSeq;
     if (res?.update && typeof res.update === 'object') state.update = res.update;
     else if (state.update) state.update = { ...state.update, dismissed: true };
     renderUpdateState();

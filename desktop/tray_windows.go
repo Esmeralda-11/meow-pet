@@ -317,9 +317,11 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choi
 	case cmdOpenUpdate:
 		u := o.ctrl.SafeUpdateDownloadURL()
 		if strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) != "1" {
-			if !shellOpenURLWin32(u) {
-				openSystemTarget(u)
-			}
+			go func(target string) {
+				if !shellOpenURLWin32(target) {
+					openSystemTarget(target)
+				}
+			}(u)
 		}
 	case cmdQuit:
 		o.ctrl.QuitApplication()

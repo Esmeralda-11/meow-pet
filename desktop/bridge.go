@@ -27,7 +27,7 @@ type BridgeController interface {
 	UpdateSnapshot() UpdateInfo
 	CheckForUpdates(ctx context.Context, manual bool) UpdateInfo
 	DismissUpdate(version string) UpdateInfo
-	OpenUpdateDownload() string
+	OpenUpdateDownload() (string, bool)
 	PacksSnapshot() []PetPack
 	ReloadPacksFromDisk() []PetPack
 	ApplySettingsPatch(patch PetSettingsPatch) (PetSettings, error)
@@ -321,8 +321,8 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": upd})
 		return
 	case r.Method == http.MethodPost && p == "/api/update/open":
-		safeURL := b.controller.OpenUpdateDownload()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": safeURL})
+		safeURL, opened := b.controller.OpenUpdateDownload()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": safeURL, "opened": opened})
 		return
 	case r.Method == http.MethodGet && p == "/api/packs":
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot()})
@@ -605,6 +605,18 @@ func validateOpenAppRequest(appID, clientID, rawURL string) (string, string, err
 	return normApp, uStr, nil
 }
 
+func startAndReap(cmd *exec.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	configureBackgroundCmd(cmd)
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	go func() { _ = cmd.Wait() }()
+	return true
+}
+
 func openExternalClientApp(clientID, targetURL string) (bool, error) {
 	norm, validURL, err := validateOpenAppRequest(clientID, "", targetURL)
 	if err != nil {
@@ -620,8 +632,7 @@ func openExternalClientApp(clientID, targetURL string) (bool, error) {
 		} else {
 			cmd = exec.Command(appPath)
 		}
-		configureBackgroundCmd(cmd)
-		if cmd.Start() == nil {
+		if startAndReap(cmd) {
 			return true, nil
 		}
 	}
@@ -645,8 +656,7 @@ func openDirectoryInExplorer(dirPath string) bool {
 	default:
 		cmd = exec.Command("xdg-open", absDir)
 	}
-	configureBackgroundCmd(cmd)
-	return cmd.Start() == nil
+	return startAndReap(cmd)
 }
 
 func openURLInBrowser(targetURL string) bool {
@@ -663,8 +673,7 @@ func openURLInBrowser(targetURL string) bool {
 	default:
 		cmd = exec.Command("xdg-open", u)
 	}
-	configureBackgroundCmd(cmd)
-	return cmd.Start() == nil
+	return startAndReap(cmd)
 }
 
 func openSystemTarget(target string) bool {

@@ -72,6 +72,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -462,7 +463,12 @@ func goDarwinMenuAction(action *C.char) {
 		C.meowDarwinOpenURL(u)
 		C.free(unsafe.Pointer(u))
 	case act == "open_update":
-		o.ctrl.OpenUpdateDownload()
+		uStr := o.ctrl.SafeUpdateDownloadURL()
+		if strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) != "1" {
+			u := C.CString(uStr)
+			C.meowDarwinOpenURL(u)
+			C.free(unsafe.Pointer(u))
+		}
 	case act == "quit":
 		o.ctrl.QuitApplication()
 	case strings.HasPrefix(act, "cat:"):

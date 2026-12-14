@@ -5195,7 +5195,7 @@ func TestDoubaoRoseBgCornerWatermarksJpegAndJfifCompat(t *testing.T) {
 		}
 	}
 
-	// 3. 伸进外角区域但与猫身相连的尾巴/耳朵绝不被误删
+	// 3. 伸进外角区域但与猫身相连的尾巴/耳朵绝不被误删，且未贴外边的独立小笔触（如耳侧胡须/墨点）绝不被连坐误删
 	tailSheet := image.NewNRGBA(image.Rect(0, 0, 480, 480))
 	fillNRGBARect(tailSheet, 0, 0, 480, 480, roseBg)
 	for _, c := range centers {
@@ -5207,11 +5207,17 @@ func TestDoubaoRoseBgCornerWatermarksJpegAndJfifCompat(t *testing.T) {
 		ty := 10 + step
 		fillNRGBARect(tailSheet, tx, ty, tx+10, ty+10, color.NRGBA{52, 56, 64, 255})
 	}
-	// 右下角同时放独立水印，验证独立水印被清而左上相连尾巴完整保留
+	// 右上角放 1 个角落外缘微小噪点 (477,2) + 远离边角 80px 的独立小笔触 (392,38, 4x4=16px <= 32px)，验证小笔触绝不被误删或连坐清除
+	fillNRGBARect(tailSheet, 476, 1, 478, 3, color.NRGBA{250, 250, 252, 255})
+	fillNRGBARect(tailSheet, 392, 38, 396, 42, color.NRGBA{52, 56, 64, 255})
+	// 右下角同时放独立水印，验证独立水印被清而左上相连尾巴与右上远离边角的独立小笔触完整保留
 	fillNRGBARect(tailSheet, 420, 454, 474, 472, color.NRGBA{250, 232, 244, 255})
 	tailWork, _, _, _, _ := stripSolidBackgroundCanvasOpts(tailSheet, 2, 2, false)
 	if tailTip := tailWork.NRGBAAt(16, 14); tailTip.A != 255 {
 		t.Fatalf("cat tail extending into top-left corner while connected to body must be 100%% preserved, got %+v", tailTip)
+	}
+	if strayStroke := tailWork.NRGBAAt(394, 40); strayStroke.A != 255 {
+		t.Fatalf("non-edge small ink stroke inside top-right corner band must be preserved, got %+v", strayStroke)
 	}
 	if brWM := tailWork.NRGBAAt(440, 462); brWM.A != 0 {
 		t.Fatalf("isolated bottom-right watermark on tailSheet should be cleared, got %+v", brWM)
@@ -5663,5 +5669,138 @@ func TestUpdateCheckerSemverApiTrayAndPersistence(t *testing.T) {
 	silentInfo := ctrlSilent.CheckForUpdates(context.Background(), false)
 	if silentInfo.Status == "error" || silentInfo.Error != "" {
 		t.Fatalf("expected background 500 check to remain silent without error, got %+v", silentInfo)
+	}
+}
+
+func TestUpdateHardeningSecurityAndResilience(t *testing.T) {
+	// 1. parseSemver 拒绝非法预发布后缀与超长字符串
+	for _, bad := range []string{"2.1.0-", "2.1.0-beta..1", "2.1.0-beta&1", "2.1.0-rc 1", "2.1.0-" + strings.Repeat("a", 70)} {
+		if parseSemver(bad).valid {
+			t.Fatalf("expected parseSemver(%q) to be invalid", bad)
+		}
+	}
+	if !parseSemver("v2.1.0-beta.1").valid {
+		t.Fatal("expected v2.1.0-beta.1 to be valid semver")
+	}
+
+	// 2. MEOW_UPDATE_API_URL 仅允许本机回环地址，忽略任意外部地址
+	tmp := t.TempDir()
+	t.Setenv("MEOW_UPDATE_API_URL", "https://evil.example/releases/latest")
+	um := NewUpdateManager(tmp)
+	if got := um.effectiveEndpoint(); got != DefaultUpdateAPIEndpoint {
+		t.Fatalf("expected external MEOW_UPDATE_API_URL to be ignored, got %q", got)
+	}
+	t.Setenv("MEOW_UPDATE_API_URL", "http://127.0.0.1:18799/latest")
+	if got := um.effectiveEndpoint(); got != "http://127.0.0.1:18799/latest" {
+		t.Fatalf("expected loopback MEOW_UPDATE_API_URL to be accepted, got %q", got)
+	}
+	t.Setenv("MEOW_UPDATE_API_URL", "")
+
+	// 3. 默认 HTTP 客户端重定向钩子拦截跨域名与 HTTPS->HTTP 降级
+	defClient := defaultUpdateHTTPClient()
+	origReq, _ := http.NewRequest(http.MethodGet, DefaultUpdateAPIEndpoint, nil)
+	for _, badTarget := range []string{
+		"http://api.github.com/repos/Esmeralda-11/meow-pet/releases/latest",
+		"https://evil.example/payload.json",
+		"https://github.com.evil.example/releases/latest",
+	} {
+		nextReq, _ := http.NewRequest(http.MethodGet, badTarget, nil)
+		if err := defClient.CheckRedirect(nextReq, []*http.Request{origReq}); err == nil {
+			t.Fatalf("expected CheckRedirect to reject %q", badTarget)
+		}
+	}
+	okReq, _ := http.NewRequest(http.MethodGet, "https://github.com/Esmeralda-11/meow-pet/releases/latest", nil)
+	if err := defClient.CheckRedirect(okReq, []*http.Request{origReq}); err != nil {
+		t.Fatalf("expected CheckRedirect to allow official GitHub HTTPS redirect, got %v", err)
+	}
+
+	// 4. 已有缓存新版时，手动检查遇 429 限流或 ctx 取消不得抹掉 HasUpdate、DownloadURL 与托盘项；且手动首检记录 NotifiedVersion 防次日重弹气泡；漏勾 prerelease 标志的测试版标签也需拦截
+	repoBase := "https://github.com/Esmeralda-11/meow-pet"
+	var mode int32 // 0=v2.1.0, 1=429, 2=untagged-prerelease
+	fakeNow := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	mockClient := &http.Client{
+		Transport: testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
+			m := atomic.LoadInt32(&mode)
+			if m == 1 {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"message":"rate limit"}`)),
+					Request:    r,
+				}, nil
+			}
+			tag := "v2.1.0"
+			if m == 2 {
+				tag = "v2.4.0-rc.1"
+			}
+			payload := map[string]any{
+				"tag_name":   tag,
+				"name":       "MeowPet " + tag,
+				"body":       "## 新特性\n- 修复若干边界问题",
+				"html_url":   repoBase + "/releases/tag/" + tag,
+				"draft":      false,
+				"prerelease": false,
+				"assets": []map[string]any{
+					{"name": "MeowPet-macOS-universal.zip", "browser_download_url": repoBase + "/releases/download/" + tag + "/MeowPet-macOS-universal.zip"},
+				},
+			}
+			b, _ := json.Marshal(payload)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(b)),
+				Request:    r,
+			}, nil
+		}),
+	}
+
+	um2 := NewUpdateManager(t.TempDir())
+	um2.httpClient = mockClient
+	um2.goos = "darwin"
+	um2.nowFn = func() time.Time { return fakeNow }
+	um2.currentVersionFn = func() string { return "2.0.0" }
+
+	// 手动首检发现 v2.1.0 -> 记录 NotifiedVersion，随后 25 小时后后台静默检查不再弹气泡
+	infoManual, notifyManual := um2.Check(context.Background(), true)
+	if !infoManual.HasUpdate || infoManual.LatestVersion != "2.1.0" || notifyManual != "" {
+		t.Fatalf("expected manual discovery of v2.1.0 without bubble, got info=%+v notify=%q", infoManual, notifyManual)
+	}
+	fakeNow = fakeNow.Add(25 * time.Hour)
+	_, notifyBg := um2.Check(context.Background(), false)
+	if notifyBg != "" {
+		t.Fatalf("expected background check after manual discovery NOT to pop duplicate bubble, got %q", notifyBg)
+	}
+
+	// 手动重检遇到 429 限流 -> 必须保留 HasUpdate=true 与 DownloadURL，仅附加错误提示
+	atomic.StoreInt32(&mode, 1)
+	info429, _ := um2.Check(context.Background(), true)
+	wantDL := repoBase + "/releases/download/v2.1.0/MeowPet-macOS-universal.zip"
+	if !info429.HasUpdate || info429.LatestVersion != "2.1.0" || info429.DownloadURL != wantDL || !strings.Contains(info429.Error, "检查过于频繁") {
+		t.Fatalf("expected transient 429 manual error to preserve cached update & download URL, got %+v", info429)
+	}
+	if gotDL := um2.SafeDownloadURL(); gotDL != wantDL {
+		t.Fatalf("expected SafeDownloadURL to preserve cached asset URL after 429, got %q", gotDL)
+	}
+
+	// 手动检查遇到 context.Canceled -> 保持既有快照不被篡改
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	infoCanceled, _ := um2.Check(cancelCtx, true)
+	if !infoCanceled.HasUpdate || infoCanceled.LatestVersion != "2.1.0" {
+		t.Fatalf("expected canceled manual check to keep cached update, got %+v", infoCanceled)
+	}
+
+	// 漏勾 prerelease 的 v2.4.0-rc.1 标签，对稳定版 2.0.0 返回 no_release
+	atomic.StoreInt32(&mode, 2)
+	um3 := NewUpdateManager(t.TempDir())
+	um3.httpClient = mockClient
+	um3.goos = "darwin"
+	um3.currentVersionFn = func() string { return "2.0.0" }
+	infoUntaggedPre, _ := um3.Check(context.Background(), true)
+	if infoUntaggedPre.HasUpdate || infoUntaggedPre.Status != "no_release" {
+		t.Fatalf("expected untagged prerelease v2.4.0-rc.1 to be ignored for stable client, got %+v", infoUntaggedPre)
 	}
 }

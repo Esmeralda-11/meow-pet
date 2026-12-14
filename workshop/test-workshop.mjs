@@ -1919,6 +1919,33 @@ test('isSupportedImageFile + readFileAsDataURL 小体积 JPG 转 PNG + 4 处 acc
       _rawDataUrl: rawGifPayload,
     });
     assert.equal(smallGifUrl, rawGifPayload, '小体积 GIF 应保留原始 GIF DataURL 不被压扁');
+
+    const emptyMimeGifUrl = await readFileAsDataURL({
+      name: 'empty_mime.gif',
+      type: '',
+      size: 32_000,
+      _rawDataUrl: 'data:application/octet-stream;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==',
+    });
+    assert.equal(emptyMimeGifUrl, rawGifPayload, '空 MIME 的小体积 GIF 也应归一化 MIME 并保留原始动图');
+
+    // 模拟 Chromium 无法解码 HEIC 的场景：readFileAsDataURL 应拒绝并给出清晰中文转码指引，而非把原始 HEIC 塞给后端
+    const PrevImage = globalThis.Image;
+    globalThis.Image = class FailingMockImage {
+      set src(_v) { queueMicrotask(() => this.onerror?.(new Error('decode failed'))); }
+    };
+    try {
+      await assert.rejects(
+        () => readFileAsDataURL({
+          name: 'iphone_cat.heic',
+          type: 'image/heic',
+          size: 50_000,
+          _rawDataUrl: 'data:image/heic;base64,AAAAFGZ0eXBoZWlj',
+        }),
+        /先转为 JPG 或 PNG/
+      );
+    } finally {
+      globalThis.Image = PrevImage;
+    }
   } finally {
     globalThis.FileReader = PrevFileReader;
   }
@@ -2128,4 +2155,52 @@ test('设置页克制更新提示：#nav-update-dot / #update-banner / 暂不提
   };
   await checkBtn.onclick();
   assert.equal(statusLbl.textContent, '暂时无法连接更新服务，请稍后重试');
+
+  // 6) 已缓存新版时若手动检查返回带 error 的 available，横幅与圆点必须继续保留并显示附带错误说明
+  nextCheckResponse = {
+    ok: true,
+    update: {
+      currentVersion: '2.0.0',
+      latestVersion: '2.1.0',
+      hasUpdate: true,
+      dismissed: false,
+      downloadUrl: 'https://github.com/Esmeralda-11/meow-pet/releases/download/v2.1.0/MeowPet-macOS-universal.zip',
+      status: 'available',
+      error: '检查过于频繁，请稍后再试',
+    },
+  };
+  await checkBtn.onclick();
+  assert.equal(banner.hidden, false, '已有缓存新版时暂态错误不应抹除更新横幅');
+  assert.equal(navDot.hidden, false, '已有缓存新版时暂态错误不应抹除导航圆点');
+  assert.equal(statusLbl.textContent.includes('发现新版本 v2.1.0'), true);
+  assert.equal(statusLbl.textContent.includes('检查过于频繁'), true);
+
+  // 7) 下载 .zip 直链时轻提示准确反馈“已开始在浏览器下载新版压缩包”，若后台打开失败则走 window.open 兜底
+  const openedFallback = [];
+  globalThis.window.open = (u) => { openedFallback.push(u); };
+  statePayload = {
+    ...statePayload,
+    update: {
+      ...statePayload.update,
+      dismissed: false,
+      downloadUrl: 'https://github.com/Esmeralda-11/meow-pet/releases/download/v2.1.0/MeowPet-macOS-universal.zip',
+    },
+  };
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (reqUrl, opts = {}) => {
+    if (String(reqUrl).endsWith('/api/update/open')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() { return { ok: true, opened: false, url: statePayload.update.downloadUrl }; },
+      };
+    }
+    return prevFetch(reqUrl, opts);
+  };
+  await dlBtn.onclick();
+  assert.equal(toastEl.textContent.includes('已开始在浏览器下载新版压缩包'), true);
+  assert.equal(openedFallback.length, 1);
+  assert.equal(openedFallback[0].endsWith('MeowPet-macOS-universal.zip'), true);
+  globalThis.fetch = prevFetch;
 });

@@ -206,12 +206,12 @@ func (c *AppController) SafeUpdateDownloadURL() string {
 	return c.updater.SafeDownloadURL()
 }
 
-func (c *AppController) OpenUpdateDownload() string {
+func (c *AppController) OpenUpdateDownload() (string, bool) {
 	target := c.SafeUpdateDownloadURL()
-	if strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) != "1" {
-		openURLInBrowser(target)
+	if strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) == "1" {
+		return target, true
 	}
-	return target
+	return target, openURLInBrowser(target)
 }
 
 func (c *AppController) StateSnapshot() AppStateSnapshot {

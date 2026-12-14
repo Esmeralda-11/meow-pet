@@ -32,6 +32,18 @@ function copyTree(src, dst) {
   }
 }
 
+function resolveWinresVersions(rawEnv) {
+  const cleaned = String(rawEnv || '2.0.0').trim().replace(/^[vV]/, '').replace(/\+.*$/, '');
+  const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/);
+  if (!match) {
+    return { displayVersion: '2.0.0', quadVersion: '2.0.0.0' };
+  }
+  return {
+    displayVersion: cleaned,
+    quadVersion: `${match[1]}.${match[2]}.${match[3]}.0`,
+  };
+}
+
 function main() {
   cleanDirExceptGitkeep(EMBED_DIR);
 
@@ -56,7 +68,8 @@ function main() {
   fs.mkdirSync(brandDst, { recursive: true });
   fs.copyFileSync(iconSrc, path.join(brandDst, 'app-icon.png'));
 
-  // 4. 生成 go-winres 配置（嵌入多分辨率 PE 图标 + Per-Monitor DPI v2 清单 + 2.0.0 版本元数据）
+  // 4. 生成 go-winres 配置（嵌入多分辨率 PE 图标 + Per-Monitor DPI v2 清单 + 动态版本元数据）
+  const { displayVersion, quadVersion } = resolveWinresVersions(process.env.MEOW_APP_VERSION);
   fs.rmSync(WINRES_DIR, { recursive: true, force: true });
   fs.mkdirSync(WINRES_DIR, { recursive: true });
   fs.copyFileSync(iconSrc, path.join(WINRES_DIR, 'app-icon-src.png'));
@@ -72,9 +85,9 @@ function main() {
         '0409': {
           identity: {
             name: 'MeowPet',
-            version: '2.0.0.0'
+            version: quadVersion
           },
-          description: 'MeowPet 2.0 Native Desktop Cat Companion',
+          description: 'MeowPet Native Desktop Cat Companion',
           'minimum-os': 'win10',
           'execution-level': 'as invoker',
           'dpi-awareness': 'per monitor v2'
@@ -85,15 +98,15 @@ function main() {
       '#1': {
         '0000': {
           fixed: {
-            file_version: '2.0.0.0',
-            product_version: '2.0.0.0'
+            file_version: quadVersion,
+            product_version: quadVersion
           },
           info: {
             '0409': {
               ProductName: 'MeowPet',
-              FileDescription: 'MeowPet 2.0 Native Desktop Cat Companion',
-              FileVersion: '2.0.0',
-              ProductVersion: '2.0.0',
+              FileDescription: 'MeowPet Native Desktop Cat Companion',
+              FileVersion: displayVersion,
+              ProductVersion: displayVersion,
               OriginalFilename: 'MeowPet.exe',
               LegalCopyright: 'MIT License'
             }
@@ -104,7 +117,7 @@ function main() {
   };
   fs.writeFileSync(path.join(WINRES_DIR, 'winres.json'), JSON.stringify(winresCfg, null, 2) + '\n', 'utf8');
 
-  console.log('[prepare-desktop-embed] 已就绪：dahei 模板、2.0 工坊、抽象猫图标与 winres.json');
+  console.log(`[prepare-desktop-embed] 已就绪：dahei 模板、2.0 工坊、抽象猫图标与 winres.json (v${displayVersion})`);
 }
 
 main();
