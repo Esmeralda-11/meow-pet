@@ -214,6 +214,7 @@ jobs:
       - name: 生成校验和并发布 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
@@ -247,12 +248,13 @@ jobs:
           elif [[ "${TAG}" == *-* ]]; then
             EXTRA_FLAGS+=(--prerelease)
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" MeowPet-macOS-universal.zip MeowPet-Windows-x64.zip SHA256SUMS.txt --clobber
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GH_REPO" MeowPet-macOS-universal.zip MeowPet-Windows-x64.zip SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" \
+              --repo "$GH_REPO" \
               MeowPet-macOS-universal.zip MeowPet-Windows-x64.zip SHA256SUMS.txt \
-              "${EXTRA_FLAGS[@]}" \
+              ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
               --title "MeowPet $TAG" \
               --notes-file release-notes.md
           fi
