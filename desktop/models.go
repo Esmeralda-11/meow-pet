@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 )
 
+var AppVersion = "2.0.0"
+
 const (
-	AppVersion       = "2.0.0"
 	EngineName       = "meow-go-native"
 	DefaultPort      = 17920
 	TemplatePackID   = "dahei"
@@ -281,6 +282,8 @@ type HealthResponse struct {
 
 type AppStateSnapshot struct {
 	OK           bool        `json:"ok"`
+	Version      string      `json:"version"`
+	Update       *UpdateInfo `json:"update,omitempty"`
 	Settings     PetSettings `json:"settings"`
 	Packs        []PetPack   `json:"packs"`
 	ActivePack   *PetPack    `json:"activePack,omitempty"`
@@ -641,6 +644,12 @@ func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 	)
 	if st.ClickThroughLocked {
 		items = append(items, TrayMenuItem{Title: "解除鼠标穿透锁定", Action: "unlock_click_through"})
+	}
+	if snap.Update != nil && snap.Update.HasUpdate && !snap.Update.Dismissed && trimStr(snap.Update.LatestVersion) != "" {
+		items = append(items, TrayMenuItem{
+			Title:  "发现新版本 v" + trimStr(snap.Update.LatestVersion) + "…",
+			Action: "open_update",
+		})
 	}
 	items = append(items,
 		TrayMenuItem{Sep: true},

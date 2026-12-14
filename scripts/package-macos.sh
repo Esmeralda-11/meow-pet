@@ -8,6 +8,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 RAW_OUT_DIR="${1:-${REPO_ROOT}/dist/macos}"
 ARCH_MODE="${MEOW_MAC_ARCH:-universal}" # universal | arm64 | amd64
+RAW_APP_VERSION="${MEOW_APP_VERSION:-2.0.0}"
+APP_VERSION="${RAW_APP_VERSION#v}"
+APP_VERSION="${APP_VERSION#V}"
+if [ -z "${APP_VERSION}" ]; then APP_VERSION="2.0.0"; fi
+GO_LDFLAGS="-s -w -X main.AppVersion=${APP_VERSION}"
 
 mkdir -p "${RAW_OUT_DIR}"
 OUT_DIR="$(cd "${RAW_OUT_DIR}" && pwd)"
@@ -23,22 +28,22 @@ mkdir -p "${MACOS_DIR}" "${RES_DIR}"
 echo "[MeowPet] 同步嵌入式大黑模板、2.0 极简工坊与图标..."
 node "${REPO_ROOT}/scripts/prepare-desktop-embed.mjs"
 
-echo "[MeowPet] 编译 macOS 统一原生引擎 (${ARCH_MODE})..."
+echo "[MeowPet] 编译 macOS 统一原生引擎 (${ARCH_MODE}, v${APP_VERSION})..."
 pushd "${REPO_ROOT}/desktop" >/dev/null
 if [ "${ARCH_MODE}" = "universal" ]; then
-  CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/MeowPet-arm64" .
-  CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/MeowPet-amd64" .
+  CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/MeowPet-arm64" .
+  CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/MeowPet-amd64" .
   lipo -create "${STAGE_DIR}/MeowPet-arm64" "${STAGE_DIR}/MeowPet-amd64" -output "${MACOS_DIR}/MeowPet"
 else
   GO_ARCH="${ARCH_MODE}"
   if [ "${GO_ARCH}" = "x86_64" ]; then GO_ARCH="amd64"; fi
-  CGO_ENABLED=1 GOOS=darwin GOARCH="${GO_ARCH}" go build -trimpath -ldflags="-s -w" -o "${MACOS_DIR}/MeowPet" .
+  CGO_ENABLED=1 GOOS=darwin GOARCH="${GO_ARCH}" go build -trimpath -ldflags="${GO_LDFLAGS}" -o "${MACOS_DIR}/MeowPet" .
 fi
 popd >/dev/null
 chmod 755 "${MACOS_DIR}/MeowPet"
 
 # 1. Info.plist（纯英文 MeowPet + 托盘驻留模式）
-cat > "${CONTENTS}/Info.plist" <<'PLIST'
+cat > "${CONTENTS}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -51,7 +56,7 @@ cat > "${CONTENTS}/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>MeowPet</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+  <key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
   <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>

@@ -461,6 +461,8 @@ func goDarwinMenuAction(action *C.char) {
 		u := C.CString(fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort()))
 		C.meowDarwinOpenURL(u)
 		C.free(unsafe.Pointer(u))
+	case act == "open_update":
+		o.ctrl.OpenUpdateDownload()
 	case act == "quit":
 		o.ctrl.QuitApplication()
 	case strings.HasPrefix(act, "cat:"):

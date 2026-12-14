@@ -78,7 +78,7 @@ function buildProportionIcon(proportionId) {
 }
 
 export const state = {
-  packs: [], settings: {}, syncSeq: 0, menuEl: null,
+  packs: [], settings: {}, version: '2.0.0', update: null, checkingUpdate: false, syncSeq: 0, menuEl: null,
   agentsLoaded: false, agentsLoading: false,
   createMode: 'batches', editingCat: null,
   proportionId: DEFAULT_PROPORTION_ID, proportionDemoImgs: {},
@@ -198,13 +198,21 @@ function switchTab(tab) {
   if (location.hash !== `#${valid}`) history.replaceState(null, '', `#${valid}`);
 }
 
-async function syncState() {
+export async function syncState() {
   const seq = ++state.syncSeq;
   try {
     const data = await api('/api/state');
     if (seq < state.syncSeq) return;
     state.packs = Array.isArray(data.packs) ? data.packs : [];
     state.settings = data.settings || {};
+    if (typeof data.version === 'string' && data.version.trim()) {
+      state.version = data.version.trim().replace(/^[vV]/, '');
+    } else if (typeof data.update?.currentVersion === 'string' && data.update.currentVersion.trim()) {
+      state.version = data.update.currentVersion.trim().replace(/^[vV]/, '');
+    }
+    if ('update' in data) {
+      state.update = (data.update && typeof data.update === 'object') ? data.update : null;
+    }
     $('live-dot').classList.add('is-online');
 
     const s = state.settings;
@@ -217,6 +225,7 @@ async function syncState() {
     if (!state.menuEl) renderGallery();
     reconcileStyleRefCatWithPacks();
     renderSettings();
+    renderUpdateState();
   } catch {
     if (seq >= state.syncSeq) $('live-dot').classList.remove('is-online');
   }
@@ -2605,6 +2614,120 @@ function renderAgentsList(rawItems) {
 
 const setSegActive = (segId, attr, val) => document.querySelectorAll(`#${segId} .seg-btn`).forEach((b) => b.classList.toggle('is-active', b.dataset[attr] === String(val)));
 
+export function renderUpdateState() {
+  const upd = state.update || {};
+  const curVer = String(upd.currentVersion || state.version || '2.0.0').trim().replace(/^[vV]/, '') || '2.0.0';
+  const latestVer = String(upd.latestVersion || '').trim().replace(/^[vV]/, '');
+  const hasNew = Boolean(upd.hasUpdate && latestVer);
+  const showAlert = Boolean(hasNew && !upd.dismissed);
+
+  const verEl = $('lbl-app-version');
+  if (verEl) verEl.textContent = `当前 v${curVer}`;
+
+  const navDot = $('nav-update-dot');
+  if (navDot) navDot.hidden = !showAlert;
+
+  const banner = $('update-banner');
+  if (banner) {
+    banner.hidden = !showAlert;
+    if (showAlert) {
+      const titleEl = $('update-banner-title');
+      if (titleEl) titleEl.textContent = `发现新版本 v${latestVer}`;
+      const notesEl = $('update-banner-notes');
+      if (notesEl) {
+        const notes = String(upd.releaseNotes || '').trim();
+        notesEl.textContent = notes;
+        notesEl.hidden = !notes;
+      }
+    }
+  }
+
+  const checkBtn = $('btn-check-update');
+  const statusEl = $('lbl-update-status');
+  const isChecking = Boolean(state.checkingUpdate || upd.status === 'checking');
+  if (checkBtn) {
+    checkBtn.disabled = isChecking;
+    checkBtn.textContent = isChecking ? '检查中…' : '检查更新';
+  }
+  if (!statusEl) return;
+  if (isChecking) {
+    statusEl.textContent = '检查中…';
+    statusEl.className = 'quiet-note';
+    statusEl.hidden = false;
+    return;
+  }
+  let statusText = '';
+  let statusCls = 'quiet-note';
+  if (hasNew) {
+    statusText = upd.dismissed ? `发现新版本 v${latestVer}（已忽略提醒）` : `发现新版本 v${latestVer}`;
+    if (!upd.dismissed) statusCls = 'quiet-note update-status-ok';
+  } else if (upd.status === 'up_to_date') {
+    statusText = '已是最新版本';
+    statusCls = 'quiet-note update-status-ok';
+  } else if (upd.status === 'no_release') {
+    statusText = String(upd.error || '暂未发布公开版本').trim();
+  } else if (upd.status === 'error') {
+    statusText = String(upd.error || '暂时无法连接更新服务，请稍后重试').trim();
+    statusCls = 'quiet-note update-status-err';
+  }
+  statusEl.textContent = statusText;
+  statusEl.className = statusCls;
+  statusEl.hidden = !statusText;
+}
+
+export async function checkAppUpdate() {
+  if (state.checkingUpdate) return;
+  state.checkingUpdate = true;
+  renderUpdateState();
+  try {
+    const res = await postJson('/api/update/check');
+    if (res?.update && typeof res.update === 'object') {
+      state.update = res.update;
+      if (res.update.currentVersion) state.version = String(res.update.currentVersion).trim().replace(/^[vV]/, '') || state.version;
+    }
+  } catch (err) {
+    state.update = {
+      ...(state.update || {}),
+      currentVersion: state.version || '2.0.0',
+      hasUpdate: false,
+      status: 'error',
+      error: err?.rawError || err?.message || '暂时无法连接更新服务，请稍后重试',
+    };
+  } finally {
+    state.checkingUpdate = false;
+    renderUpdateState();
+  }
+}
+
+export async function openAppUpdateDownload() {
+  const btn = $('btn-update-download');
+  if (btn) btn.disabled = true;
+  try {
+    await postJson('/api/update/open');
+    showToast('已在浏览器打开新版下载页面');
+  } catch (err) {
+    showToast(err.message || '打开下载链接失败');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function dismissAppUpdate() {
+  const ver = String(state.update?.latestVersion || '').trim();
+  const btn = $('btn-update-dismiss');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await postJson('/api/update/dismiss', ver ? { version: ver } : {});
+    if (res?.update && typeof res.update === 'object') state.update = res.update;
+    else if (state.update) state.update = { ...state.update, dismissed: true };
+    renderUpdateState();
+  } catch (err) {
+    showToast(err.message || '操作未成功，请重试');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderSettings() {
   const s = state.settings, ms = Number(s.mainScale ?? 1.0);
   $('rng-main-scale').value = String(ms); $('val-main-scale').textContent = `${Math.round(ms * 100)}%`;
@@ -2696,8 +2819,10 @@ export function initWorkshop() {
   initAppearance();
   $('lbl-single-drop-main').textContent = `拖入或按 ${KBD_PASTE} 粘贴单张全身图`;
   $('lbl-click-lock').textContent = IS_WIN ? '鼠标穿透锁定（Alt+Shift+W）' : '鼠标穿透锁定（⌥⇧W）';
+  if ($('btn-update-download') && !$('btn-update-download').textContent) $('btn-update-download').textContent = '前往下载新版';
+  if ($('btn-update-dismiss') && !$('btn-update-dismiss').textContent) $('btn-update-dismiss').textContent = '暂不提醒';
 
-  renderRefPhotoSlot(); renderProportionSeg(); renderStyleChips(); syncStylePreview(); buildCorePoseGridDom(); buildExtPoseGridDom(); syncAllPrompts(true); renderStudioState();
+  renderRefPhotoSlot(); renderProportionSeg(); renderStyleChips(); syncStylePreview(); buildCorePoseGridDom(); buildExtPoseGridDom(); syncAllPrompts(true); renderStudioState(); renderUpdateState();
   startLiveStageLoop();
 
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
@@ -2822,6 +2947,9 @@ export function initWorkshop() {
   $('chk-power-saver').onchange = (e) => patchSettings({ powerSaverFps: e.target.checked ? 24 : 60 });
   $('btn-reset-pos').onclick = async () => { await postJson('/api/reset-position'); showToast('已把猫咪放回桌面角落'); };
   $('btn-open-packs-dir').onclick = () => postJson('/api/packs/open-dir');
+  if ($('btn-check-update')) $('btn-check-update').onclick = checkAppUpdate;
+  if ($('btn-update-download')) $('btn-update-download').onclick = openAppUpdateDownload;
+  if ($('btn-update-dismiss')) $('btn-update-dismiss').onclick = dismissAppUpdate;
 
   [['chk-perch-windows', 'perchOnWindows'], ['chk-sound', 'soundOn'], ['chk-geek-enabled', 'geekCompanionEnabled'], ['chk-speech', 'showSpeechBubble'], ['chk-status-pill', 'showStatusPill'], ['chk-click-lock', 'clickThroughLocked']]
     .forEach(([id, key]) => { $(id).onchange = (e) => patchSettings({ [key]: e.target.checked }); });

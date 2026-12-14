@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -15,6 +16,7 @@ import (
 type AppController struct {
 	mu              sync.Mutex
 	store           *PackStore
+	updater         *UpdateManager
 	port            int
 	headless        bool
 	startTime       time.Time
@@ -61,7 +63,7 @@ func NewAppController(port int, headless bool) *AppController {
 	}
 	now := time.Now()
 	ctrl := &AppController{
-		store: store, port: port, headless: headless, startTime: now,
+		store: store, updater: NewUpdateManager(store.HomeDir), port: port, headless: headless, startTime: now,
 		settings: st, status: "IDLE", badge: "待命", clientSource: "standalone",
 		atlasCache: make(map[string]*SpriteAtlas), quitCh: make(chan struct{}),
 	}
@@ -71,6 +73,9 @@ func NewAppController(port int, headless bool) *AppController {
 		ctrl.overlay = NewOverlayHost(ctrl)
 	}
 	go ctrl.runCareReminderLoop()
+	if !headless && strings.TrimSpace(os.Getenv("MEOW_DISABLE_UPDATE_CHECK")) != "1" {
+		go ctrl.runAutoUpdateLoop()
+	}
 	return ctrl
 }
 
@@ -133,8 +138,85 @@ func (c *AppController) HealthSnapshot() HealthResponse {
 	}
 }
 
+func (c *AppController) runAutoUpdateLoop() {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-c.quitCh
+		cancel()
+	}()
+	timer := time.NewTimer(5 * time.Second)
+	select {
+	case <-c.quitCh:
+		timer.Stop()
+		return
+	case <-timer.C:
+		c.CheckForUpdates(ctx, false)
+	}
+	tk := time.NewTicker(UpdateCheckCooldown)
+	defer tk.Stop()
+	for {
+		select {
+		case <-c.quitCh:
+			return
+		case <-tk.C:
+			c.CheckForUpdates(ctx, false)
+		}
+	}
+}
+
+func (c *AppController) UpdateSnapshot() UpdateInfo {
+	if c.updater == nil {
+		return UpdateInfo{CurrentVersion: firstNonEmpty(NormalizeVersionString(AppVersion), AppVersion), Status: "idle"}
+	}
+	return c.updater.Snapshot()
+}
+
+func (c *AppController) CheckForUpdates(ctx context.Context, manual bool) UpdateInfo {
+	if c.updater == nil {
+		return UpdateInfo{CurrentVersion: firstNonEmpty(NormalizeVersionString(AppVersion), AppVersion), Status: "idle"}
+	}
+	info, notifyVer := c.updater.Check(ctx, manual)
+	if notifyVer != "" {
+		c.mu.Lock()
+		if c.settings.ShowSpeechBubble {
+			c.speechText = "喵～发现 MeowPet v" + notifyVer + " 新版本啦，在工坊设置里可一键下载"
+		}
+		c.mu.Unlock()
+	}
+	c.syncOverlay()
+	if !manual && c.bridge != nil {
+		c.bridge.BroadcastSSE("state", c.StateSnapshot())
+	}
+	return info
+}
+
+func (c *AppController) DismissUpdate(version string) UpdateInfo {
+	if c.updater == nil {
+		return UpdateInfo{CurrentVersion: firstNonEmpty(NormalizeVersionString(AppVersion), AppVersion), Status: "idle"}
+	}
+	info := c.updater.Dismiss(version)
+	c.syncOverlay()
+	return info
+}
+
+func (c *AppController) SafeUpdateDownloadURL() string {
+	if c.updater == nil {
+		return OfficialReleasesPageURL
+	}
+	return c.updater.SafeDownloadURL()
+}
+
+func (c *AppController) OpenUpdateDownload() string {
+	target := c.SafeUpdateDownloadURL()
+	if strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) != "1" {
+		openURLInBrowser(target)
+	}
+	return target
+}
+
 func (c *AppController) StateSnapshot() AppStateSnapshot {
 	packs := c.store.Packs()
+	upd := c.UpdateSnapshot()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var active *PetPack
@@ -150,7 +232,8 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 		active = &cp
 	}
 	return AppStateSnapshot{
-		OK: true, Settings: c.settings, Packs: packs, ActivePack: active,
+		OK: true, Version: firstNonEmpty(NormalizeVersionString(AppVersion), AppVersion), Update: &upd,
+		Settings: c.settings, Packs: packs, ActivePack: active,
 		Status: c.status, Badge: c.badge, ThinkingText: c.thinkingText, SpeechText: c.speechText,
 		ClientSource: c.clientSource,
 	}

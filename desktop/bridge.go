@@ -24,6 +24,10 @@ type BridgeController interface {
 	ListenPort() int
 	HealthSnapshot() HealthResponse
 	StateSnapshot() AppStateSnapshot
+	UpdateSnapshot() UpdateInfo
+	CheckForUpdates(ctx context.Context, manual bool) UpdateInfo
+	DismissUpdate(version string) UpdateInfo
+	OpenUpdateDownload() string
 	PacksSnapshot() []PetPack
 	ReloadPacksFromDisk() []PetPack
 	ApplySettingsPatch(patch PetSettingsPatch) (PetSettings, error)
@@ -288,6 +292,37 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.Method == http.MethodGet && p == "/api/state":
 		writeJSON(w, http.StatusOK, b.controller.StateSnapshot())
+		return
+	case r.Method == http.MethodGet && p == "/api/update":
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": b.controller.UpdateSnapshot()})
+		return
+	case r.Method == http.MethodPost && p == "/api/update/check":
+		upd := b.controller.CheckForUpdates(r.Context(), true)
+		b.BroadcastSSE("state", b.controller.StateSnapshot())
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": upd})
+		return
+	case r.Method == http.MethodPost && p == "/api/update/dismiss":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		var req struct {
+			Version string `json:"version"`
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "参数格式无效: "+err.Error())
+				return
+			}
+		}
+		upd := b.controller.DismissUpdate(req.Version)
+		b.BroadcastSSE("state", b.controller.StateSnapshot())
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": upd})
+		return
+	case r.Method == http.MethodPost && p == "/api/update/open":
+		safeURL := b.controller.OpenUpdateDownload()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": safeURL})
 		return
 	case r.Method == http.MethodGet && p == "/api/packs":
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot()})

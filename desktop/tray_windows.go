@@ -4,6 +4,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -35,6 +37,7 @@ const (
 	cmdQuit               = 1006
 	cmdTogglePerch        = 1009
 	cmdUnlockClickThrough = 1010
+	cmdOpenUpdate         = 1011
 	cmdSelectCatBase      = 2000
 )
 
@@ -273,6 +276,9 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32) {
 	if st.ClickThroughLocked {
 		appendMenuItem(hMenu, mfString, cmdUnlockClickThrough, "解除鼠标穿透锁定")
 	}
+	if snap.Update != nil && snap.Update.HasUpdate && !snap.Update.Dismissed && trimStr(snap.Update.LatestVersion) != "" {
+		appendMenuItem(hMenu, mfString, cmdOpenUpdate, "发现新版本 v"+trimStr(snap.Update.LatestVersion)+"…")
+	}
 	// 8. 分割线
 	appendMenuSep(hMenu)
 	// 9. 退出 MeowPet
@@ -308,6 +314,13 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choi
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{Roam: &next})
 	case cmdOpenWorkshop:
 		o.openWorkshopURL()
+	case cmdOpenUpdate:
+		u := o.ctrl.SafeUpdateDownloadURL()
+		if strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) != "1" {
+			if !shellOpenURLWin32(u) {
+				openSystemTarget(u)
+			}
+		}
 	case cmdQuit:
 		o.ctrl.QuitApplication()
 	default:

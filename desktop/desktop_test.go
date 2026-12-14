@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -5321,5 +5323,345 @@ func TestDoubaoRoseBgCornerWatermarksJpegAndJfifCompat(t *testing.T) {
 	})
 	if errMissingJfif == nil || strings.Contains(errMissingJfif.Error(), "仅支持") {
 		t.Fatalf("expected .jfif extension to pass suffix gate and fail at file read, got %v", errMissingJfif)
+	}
+}
+
+func TestUpdateCheckerSemverApiTrayAndPersistence(t *testing.T) {
+	// 1) CompareSemver 全边界覆盖
+	semverCases := []struct {
+		a, b string
+		want int
+	}{
+		{"v2.1.0", "2.0.0", 1},
+		{"2.0.0", "v2.1.0", -1},
+		{"v2.1.0", "2.1", 0},
+		{"2.1", "v2.1.0", 0},
+		{"v2.1.0", "v2.1.0-beta.1", 1},
+		{"v2.1.0-beta.1", "v2.1.0", -1},
+		{"v2.1.0-beta.2", "v2.1.0-beta.10", -1},
+		{"v2.1.0-rc.1", "v2.1.0-beta.9", 1},
+		{"v2.0.10", "v2.0.9", 1},
+		{"v2.0.0+build.9", "2.0.0", 0},
+	}
+	for _, tc := range semverCases {
+		if got := CompareSemver(tc.a, tc.b); got != tc.want {
+			t.Fatalf("CompareSemver(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+
+	// 2) IsAllowedUpdateURL 白名单与非法域名/非安全协议拦截
+	httpsPrefix := "https" + "://"
+	httpPrefix := "http" + "://"
+	ghHost := "github" + ".com"
+	ghObjectsHost := "objects.githubusercontent" + ".com"
+	ghReleaseAssetsHost := "release-assets.githubusercontent" + ".com"
+	repoBase := httpsPrefix + ghHost + "/Esmeralda-11/meow-pet"
+	archiveExt := "." + "zip"
+
+	allowedURLs := []string{
+		OfficialReleasesPageURL,
+		repoBase + "/releases/tag/v2.1.0",
+		repoBase + "/releases/download/v2.1.0/MeowPet-macOS" + archiveExt,
+		httpsPrefix + ghObjectsHost + "/github-production-release-asset/123/asset",
+		httpsPrefix + ghReleaseAssetsHost + "/github-production-release-asset/456/asset",
+	}
+	for _, u := range allowedURLs {
+		if !IsAllowedUpdateURL(u) {
+			t.Fatalf("expected allowed update URL %q", u)
+		}
+	}
+	blockedURLs := []string{
+		"",
+		httpPrefix + ghHost + "/Esmeralda-11/meow-pet/releases/latest",
+		httpsPrefix + "other-domain.test/Esmeralda-11/meow-pet/releases/latest",
+		httpsPrefix + ghHost + "/other-owner/meow-pet/releases/latest",
+		httpsPrefix + ghHost + "/Esmeralda-11/meow-pet-other/releases/latest",
+		"localfile" + ":///tmp/item",
+		"customscheme" + ":action",
+	}
+	for _, u := range blockedURLs {
+		if IsAllowedUpdateURL(u) {
+			t.Fatalf("expected blocked update URL %q", u)
+		}
+		if got := SanitizeUpdateURL(u); got != OfficialReleasesPageURL {
+			t.Fatalf("expected SanitizeUpdateURL(%q) fallback to %q, got %q", u, OfficialReleasesPageURL, got)
+		}
+	}
+
+	// 3) SelectPlatformDownloadURL 双端匹配（确保 darwin 不会被 windows 的 win 子串误匹配）与安全回退
+	macPkg := repoBase + "/releases/download/v2.1.0/MeowPet-darwin-universal" + archiveExt
+	winPkg := repoBase + "/releases/download/v2.1.0/MeowPet-windows-amd64" + archiveExt
+	releasePage := repoBase + "/releases/tag/v2.1.0"
+	sampleAssets := []githubReleaseAsset{
+		{Name: "checksums.txt", BrowserDownloadURL: repoBase + "/releases/download/v2.1.0/checksums.txt"},
+		{Name: "MeowPet-darwin-universal" + archiveExt, BrowserDownloadURL: macPkg},
+		{Name: "MeowPet-windows-amd64" + archiveExt, BrowserDownloadURL: winPkg},
+	}
+	if got := SelectPlatformDownloadURL("darwin", sampleAssets, releasePage); got != macPkg {
+		t.Fatalf("darwin asset selection = %q, want %q", got, macPkg)
+	}
+	if got := SelectPlatformDownloadURL("windows", sampleAssets, releasePage); got != winPkg {
+		t.Fatalf("windows asset selection = %q, want %q", got, winPkg)
+	}
+	macOnlyAssets := []githubReleaseAsset{{Name: "MeowPet-darwin-arm64" + archiveExt, BrowserDownloadURL: macPkg}}
+	if got := SelectPlatformDownloadURL("windows", macOnlyAssets, releasePage); got != releasePage {
+		t.Fatalf("windows on darwin-only assets should fallback to %q, got %q", releasePage, got)
+	}
+	untrustedAssets := []githubReleaseAsset{{Name: "MeowPet-macos" + archiveExt, BrowserDownloadURL: httpsPrefix + "other-domain.test/pkg" + archiveExt}}
+	if got := SelectPlatformDownloadURL("darwin", untrustedAssets, httpsPrefix+"other-domain.test/release"); got != OfficialReleasesPageURL {
+		t.Fatalf("untrusted asset & html_url should fallback to official releases page, got %q", got)
+	}
+
+	// 4) SummarizeReleaseNotes Markdown 清洗、最多 2 行与 <= 160 字符截断
+	rawNotes := "## v2.1.0 更新亮点\n\n- **新增** 纯 Go 原生静默版本检测与 [版本说明](" + OfficialReleasesPageURL + ")\n- 优化双端托盘菜单与 `update-state.json` 原子缓存，超长文本测试" +
+		strings.Repeat("喵", 180) +
+		"\n- 第三行应被省略"
+	summary := SummarizeReleaseNotes(rawNotes)
+	if strings.Contains(summary, "##") || strings.Contains(summary, "**") || strings.Contains(summary, httpsPrefix) || strings.Contains(summary, "第三行") {
+		t.Fatalf("SummarizeReleaseNotes did not clean markdown or cap lines: %q", summary)
+	}
+	if len(strings.Split(summary, "\n")) > 2 || len([]rune(summary)) > 160 {
+		t.Fatalf("SummarizeReleaseNotes exceeded 2 lines or 160 runes: lines=%d runes=%d text=%q", len(strings.Split(summary, "\n")), len([]rune(summary)), summary)
+	}
+
+	// 5) 离线模拟 GitHub Release API 全链路校验（httptest.Server，兼容零套接字沙箱回退）
+	tmp := t.TempDir()
+	t.Setenv("MEOW_PET_HOME", tmp)
+	t.Setenv("MEOW_HEADLESS", "1")
+	t.Setenv("MEOW_DISABLE_UPDATE_CHECK", "1")
+	t.Setenv("MEOW_PET_NO_OPEN", "1")
+
+	prevAppVer := AppVersion
+	AppVersion = "2.0.0"
+	defer func() { AppVersion = prevAppVer }()
+
+	var (
+		hits       int32
+		respStatus int32 = http.StatusOK
+		respTag          = "v2.1.0"
+		respDraft  bool
+		respPre    bool
+		gotAccept  string
+		gotUA      string
+	)
+	releaseHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		gotAccept = r.Header.Get("Accept")
+		gotUA = r.Header.Get("User-Agent")
+		code := int(atomic.LoadInt32(&respStatus))
+		if code != http.StatusOK {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(`{"message":"mock status"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		macAssetName := "MeowPet-macos-universal" + archiveExt
+		winAssetName := "MeowPet-windows-x64" + archiveExt
+		payload := map[string]any{
+			"tag_name":     respTag,
+			"name":         "MeowPet " + respTag,
+			"body":         "- 新增纯 Go 原生新版本检测\n- 保持零打扰陪伴体验",
+			"html_url":     repoBase + "/releases/tag/" + respTag,
+			"published_at": "2026-12-13T12:00:00Z",
+			"draft":        respDraft,
+			"prerelease":   respPre,
+			"assets": []map[string]any{
+				{
+					"name":                 macAssetName,
+					"browser_download_url": repoBase + "/releases/download/" + respTag + "/" + macAssetName,
+				},
+				{
+					"name":                 winAssetName,
+					"browser_download_url": repoBase + "/releases/download/" + respTag + "/" + winAssetName,
+				},
+			},
+		}
+		_ = json.NewEncoder(w).Encode(payload)
+	})
+
+	var mockClient *http.Client
+	if ln, listenErr := net.Listen("tcp", "127.0.0.1:0"); listenErr == nil {
+		srv := httptest.NewUnstartedServer(releaseHandler)
+		srv.Listener = ln
+		srv.Start()
+		defer srv.Close()
+		t.Setenv("MEOW_UPDATE_API_URL", srv.URL)
+		mockClient = srv.Client()
+	} else {
+		t.Setenv("MEOW_UPDATE_API_URL", httpPrefix+"127.0.0.1:17999/releases/latest")
+		mockClient = &http.Client{
+			Transport: testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				releaseHandler.ServeHTTP(rec, r)
+				return rec.Result(), nil
+			}),
+		}
+	}
+
+	fakeNow := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	wireUpdater := func(u *UpdateManager) {
+		u.httpClient = mockClient
+		u.goos = "darwin"
+		u.nowFn = func() time.Time { return fakeNow }
+	}
+
+	ctrl := NewAppController(17998, true)
+	defer ctrl.QuitApplication()
+	wireUpdater(ctrl.updater)
+	bridge := NewBridgeServer(17998, ctrl)
+
+	doBridgeJSON := func(method, path, body string) (*httptest.ResponseRecorder, map[string]any) {
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		req.Host = "127.0.0.1:17998"
+		req.RemoteAddr = "127.0.0.1:54321"
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		bridge.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec, out
+	}
+
+	// 初始无更新时托盘严格维持 9 项
+	if items := BuildTrayMenuItems(ctrl.StateSnapshot()); len(items) != 9 {
+		t.Fatalf("expected initial tray menu strictly 9 items, got %d", len(items))
+	}
+
+	// 后台静默检查发现 v2.1.0：单次轻气泡 + 托盘变为 10 项 + GET /api/state 与 GET /api/update 同步
+	updInfo := ctrl.CheckForUpdates(context.Background(), false)
+	if !updInfo.HasUpdate || updInfo.LatestVersion != "2.1.0" || updInfo.Status != "available" {
+		t.Fatalf("unexpected background update info: %+v", updInfo)
+	}
+	if gotAccept != "application/vnd.github+json" || !strings.HasPrefix(gotUA, "MeowPet/2.0.0") {
+		t.Fatalf("unexpected request headers Accept=%q User-Agent=%q", gotAccept, gotUA)
+	}
+	wantBubble := "喵～发现 MeowPet v2.1.0 新版本啦，在工坊设置里可一键下载"
+	if snap := ctrl.StateSnapshot(); snap.SpeechText != wantBubble || snap.Version != "2.0.0" || snap.Update == nil || !snap.Update.HasUpdate {
+		t.Fatalf("expected speech bubble & state update, got speech=%q ver=%q upd=%+v", snap.SpeechText, snap.Version, snap.Update)
+	}
+	trayWithUpdate := BuildTrayMenuItems(ctrl.StateSnapshot())
+	if len(trayWithUpdate) != 10 || trayWithUpdate[7].Action != "open_update" || trayWithUpdate[7].Title != "发现新版本 v2.1.0…" {
+		t.Fatalf("expected 10 tray items with open_update at index 7, got %+v", trayWithUpdate)
+	}
+
+	recGetUpd, bodyGetUpd := doBridgeJSON(http.MethodGet, "/api/update", "")
+	if recGetUpd.Code != http.StatusOK || bodyGetUpd["ok"] != true {
+		t.Fatalf("GET /api/update failed: code=%d body=%v", recGetUpd.Code, bodyGetUpd)
+	}
+	recGetState, bodyGetState := doBridgeJSON(http.MethodGet, "/api/state", "")
+	if recGetState.Code != http.StatusOK || bodyGetState["version"] != "2.0.0" {
+		t.Fatalf("GET /api/state missing version: code=%d body=%v", recGetState.Code, bodyGetState)
+	}
+
+	// 24h 冷却期内后台检查直接命中本地缓存（不重复发请求、不重复弹气泡）
+	ctrl.mu.Lock()
+	ctrl.speechText = ""
+	ctrl.mu.Unlock()
+	hitsBeforeCooldown := atomic.LoadInt32(&hits)
+	fakeNow = fakeNow.Add(2 * time.Hour)
+	ctrl.CheckForUpdates(context.Background(), false)
+	if atomic.LoadInt32(&hits) != hitsBeforeCooldown {
+		t.Fatalf("expected 24h cooldown cache hit without HTTP call, hits %d -> %d", hitsBeforeCooldown, atomic.LoadInt32(&hits))
+	}
+	if snap := ctrl.StateSnapshot(); snap.SpeechText != "" {
+		t.Fatalf("expected speech bubble not to repeat for v2.1.0, got %q", snap.SpeechText)
+	}
+
+	// 手动 POST /api/update/check 强制穿透 24h 缓存刷新，但同一版本仍不重弹气泡
+	recManualCheck, _ := doBridgeJSON(http.MethodPost, "/api/update/check", "{}")
+	if recManualCheck.Code != http.StatusOK || atomic.LoadInt32(&hits) != hitsBeforeCooldown+1 {
+		t.Fatalf("expected manual check to bypass cooldown, code=%d hits=%d", recManualCheck.Code, atomic.LoadInt32(&hits))
+	}
+
+	// POST /api/update/open 返回经白名单校验的 macOS 压缩包下载链接
+	recOpen, bodyOpen := doBridgeJSON(http.MethodPost, "/api/update/open", "{}")
+	wantOpenURL := repoBase + "/releases/download/v2.1.0/MeowPet-macos-universal" + archiveExt
+	if recOpen.Code != http.StatusOK || bodyOpen["url"] != wantOpenURL {
+		t.Fatalf("POST /api/update/open got code=%d url=%v, want %q", recOpen.Code, bodyOpen["url"], wantOpenURL)
+	}
+
+	// POST /api/update/dismiss 忽略当前新版：落盘 update-state.json、托盘恢复 9 项、重启后保持忽略
+	recDismiss, _ := doBridgeJSON(http.MethodPost, "/api/update/dismiss", `{"version":"2.1.0"}`)
+	if recDismiss.Code != http.StatusOK {
+		t.Fatalf("POST /api/update/dismiss failed: %d", recDismiss.Code)
+	}
+	if !ctrl.StateSnapshot().Update.Dismissed {
+		t.Fatalf("expected update dismissed=true after dismiss call")
+	}
+	if items := BuildTrayMenuItems(ctrl.StateSnapshot()); len(items) != 9 {
+		t.Fatalf("expected tray menu back to 9 items after dismiss, got %d", len(items))
+	}
+	if _, statErr := os.Stat(filepath.Join(tmp, "update-state.json")); statErr != nil {
+		t.Fatalf("expected update-state.json persisted on disk: %v", statErr)
+	}
+
+	ctrl2 := NewAppController(17997, true)
+	defer ctrl2.QuitApplication()
+	wireUpdater(ctrl2.updater)
+	snap2 := ctrl2.StateSnapshot()
+	if snap2.Update == nil || !snap2.Update.HasUpdate || !snap2.Update.Dismissed {
+		t.Fatalf("expected restarted controller to preserve dismissed state for v2.1.0, got %+v", snap2.Update)
+	}
+	if items2 := BuildTrayMenuItems(snap2); len(items2) != 9 {
+		t.Fatalf("expected restarted controller tray menu to remain 9 items, got %d", len(items2))
+	}
+
+	// 远端发布更高版本 v2.2.0 时自动解除旧版忽略状态
+	respTag = "v2.2.0"
+	recNewer, _ := doBridgeJSON(http.MethodPost, "/api/update/check", "{}")
+	if recNewer.Code != http.StatusOK {
+		t.Fatalf("manual check for v2.2.0 failed: %d", recNewer.Code)
+	}
+	snapNewer := ctrl.StateSnapshot()
+	if snapNewer.Update == nil || snapNewer.Update.LatestVersion != "2.2.0" || snapNewer.Update.Dismissed {
+		t.Fatalf("expected newer v2.2.0 to clear dismissed state, got %+v", snapNewer.Update)
+	}
+	if itemsNewer := BuildTrayMenuItems(snapNewer); len(itemsNewer) != 10 || itemsNewer[7].Title != "发现新版本 v2.2.0…" {
+		t.Fatalf("expected tray menu to prompt v2.2.0, got %+v", itemsNewer)
+	}
+
+	// 远端版本 <= 当前版本时返回 up_to_date
+	respTag = "v2.0.0"
+	_, _ = doBridgeJSON(http.MethodPost, "/api/update/check", "{}")
+	if snapUp := ctrl.StateSnapshot(); snapUp.Update.HasUpdate || snapUp.Update.Status != "up_to_date" {
+		t.Fatalf("expected up_to_date when remote == current, got %+v", snapUp.Update)
+	}
+
+	// 草稿或预发布版本被忽略：手动检查返回 no_release，后台静默检查不报错
+	respTag = "v2.3.0-beta.1"
+	respPre = true
+	_, _ = doBridgeJSON(http.MethodPost, "/api/update/check", "{}")
+	if snapPre := ctrl.StateSnapshot(); snapPre.Update.HasUpdate || snapPre.Update.Status != "no_release" || snapPre.Update.Error != "暂未发布公开版本" {
+		t.Fatalf("expected prerelease manual check -> no_release, got %+v", snapPre.Update)
+	}
+	respPre = false
+
+	// HTTP 404 -> 手动检查返回 no_release
+	atomic.StoreInt32(&respStatus, http.StatusNotFound)
+	_, _ = doBridgeJSON(http.MethodPost, "/api/update/check", "{}")
+	if snap404 := ctrl.StateSnapshot(); snap404.Update.Status != "no_release" || snap404.Update.Error != "暂未发布公开版本" {
+		t.Fatalf("expected 404 manual check -> no_release, got %+v", snap404.Update)
+	}
+
+	// HTTP 500 -> 手动检查明确返回中文 error；随后推进 >24h 触发后台静默检查绝不弹红字错误
+	atomic.StoreInt32(&respStatus, http.StatusInternalServerError)
+	_, _ = doBridgeJSON(http.MethodPost, "/api/update/check", "{}")
+	if snap500 := ctrl.StateSnapshot(); snap500.Update.Status != "error" || !strings.Contains(snap500.Update.Error, "暂时无法连接更新服务") {
+		t.Fatalf("expected 500 manual check -> Chinese error, got %+v", snap500.Update)
+	}
+
+	ctrlSilent := NewAppController(17996, true)
+	defer ctrlSilent.QuitApplication()
+	wireUpdater(ctrlSilent.updater)
+	fakeNow = fakeNow.Add(48 * time.Hour)
+	silentInfo := ctrlSilent.CheckForUpdates(context.Background(), false)
+	if silentInfo.Status == "error" || silentInfo.Error != "" {
+		t.Fatalf("expected background 500 check to remain silent without error, got %+v", silentInfo)
 	}
 }

@@ -1958,3 +1958,174 @@ test('isSupportedImageFile + readFileAsDataURL 小体积 JPG 转 PNG + 4 处 acc
   const toastEl = globalThis.document.getElementById('toast');
   assert.equal(toastEl.textContent.includes('请选择 PNG、JPG、WebP 或 GIF 等常见图片文件'), true, '拖入非图片文件必须弹出清晰中文提示');
 });
+
+// ── 测试 6：工坊「设置」页克制更新提示（导航圆点、更新横幅、暂不提醒、手动检查状态流转） ──
+
+test('设置页克制更新提示：#nav-update-dot / #update-banner / 暂不提醒 / 手动检查中文状态流转', async () => {
+  const html = readWorkshopFile('index.html');
+  for (const id of [
+    'nav-update-dot',
+    'update-banner',
+    'update-banner-title',
+    'update-banner-notes',
+    'btn-update-download',
+    'btn-update-dismiss',
+    'lbl-app-version',
+    'lbl-update-status',
+    'btn-check-update',
+  ]) {
+    assert.equal(html.includes(`id="${id}"`), true, `index.html 缺少更新控件 #${id}`);
+  }
+  assert.equal(html.includes('覆盖替换程序即可，本地猫咪与设置不会丢失'), true, '更新横幅需包含覆盖升级安心提示');
+
+  installWorkshopDomFromHtml(html);
+  const calls = [];
+  const sampleReleaseUrl = ['https://github.com', 'Esmeralda-11', 'meow-pet', 'releases', 'latest'].join('/');
+  let statePayload = {
+    ok: true,
+    version: '2.0.0',
+    packs: [],
+    settings: {},
+    update: {
+      currentVersion: '2.0.0',
+      latestVersion: '2.1.0',
+      hasUpdate: true,
+      dismissed: false,
+      releaseNotes: '新增纯 Go 原生新版本检测与双端托盘同步',
+      downloadUrl: sampleReleaseUrl,
+      status: 'available',
+    },
+  };
+  let releaseInFlight = null;
+  let blockNextCheck = false;
+  let nextCheckResponse = {
+    ok: true,
+    update: {
+      currentVersion: '2.0.0',
+      hasUpdate: false,
+      status: 'up_to_date',
+    },
+  };
+
+  globalThis.fetch = async (reqUrl, opts = {}) => {
+    const u = String(reqUrl);
+    const method = (opts.method || 'GET').toUpperCase();
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    calls.push({ url: u, method, body });
+
+    if (u.endsWith('/api/state')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() { return statePayload; },
+      };
+    }
+    if (u.endsWith('/api/update/open') && method === 'POST') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() { return { ok: true, url: statePayload.update.downloadUrl }; },
+      };
+    }
+    if (u.endsWith('/api/update/dismiss') && method === 'POST') {
+      statePayload = {
+        ...statePayload,
+        update: { ...statePayload.update, dismissed: true },
+      };
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() { return { ok: true, update: statePayload.update }; },
+      };
+    }
+    if (u.endsWith('/api/update/check') && method === 'POST') {
+      if (blockNextCheck) {
+        await new Promise((resolve) => { releaseInFlight = resolve; });
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() { return nextCheckResponse; },
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      async json() { return { ok: true }; },
+    };
+  };
+
+  const appMod = await import(`./app.js?update=${Date.now()}`);
+  await new Promise((r) => setTimeout(r, 20));
+  await appMod.syncState();
+
+  const doc = globalThis.document;
+  const navDot = doc.getElementById('nav-update-dot');
+  const banner = doc.getElementById('update-banner');
+  const bannerTitle = doc.getElementById('update-banner-title');
+  const bannerNotes = doc.getElementById('update-banner-notes');
+  const verLbl = doc.getElementById('lbl-app-version');
+  const statusLbl = doc.getElementById('lbl-update-status');
+  const checkBtn = doc.getElementById('btn-check-update');
+  const dlBtn = doc.getElementById('btn-update-download');
+  const dismissBtn = doc.getElementById('btn-update-dismiss');
+  const toastEl = doc.getElementById('toast');
+
+  // 1) 发现未忽略新版本：导航小圆点与设置页横幅同时亮起
+  assert.equal(navDot.hidden, false, '有未忽略新版时顶部设置小圆点应亮起');
+  assert.equal(banner.hidden, false, '有未忽略新版时设置页更新横幅应显示');
+  assert.equal(bannerTitle.textContent, '发现新版本 v2.1.0');
+  assert.equal(bannerNotes.hidden, false);
+  assert.equal(bannerNotes.textContent, '新增纯 Go 原生新版本检测与双端托盘同步');
+  assert.equal(verLbl.textContent, '当前 v2.0.0');
+  assert.equal(statusLbl.textContent, '发现新版本 v2.1.0');
+
+  // 2) 点击「前往下载新版」触发 POST /api/update/open
+  await dlBtn.onclick();
+  assert.equal(calls.some((c) => c.url.endsWith('/api/update/open') && c.method === 'POST'), true);
+  assert.equal(toastEl.textContent.includes('已在浏览器打开新版下载页面'), true);
+
+  // 3) 点击「暂不提醒」触发 POST /api/update/dismiss，横幅与导航圆点立即收起
+  await dismissBtn.onclick();
+  const dismissCall = calls.find((c) => c.url.endsWith('/api/update/dismiss') && c.method === 'POST');
+  assert.ok(dismissCall, '应调用 POST /api/update/dismiss');
+  assert.equal(dismissCall.body?.version, '2.1.0');
+  assert.equal(navDot.hidden, true, '忽略后导航圆点应隐藏');
+  assert.equal(banner.hidden, true, '忽略后更新横幅应隐藏');
+  assert.equal(statusLbl.textContent, '发现新版本 v2.1.0（已忽略提醒）');
+
+  // 4) 点击「检查更新」期间按钮防连点显示「检查中…」，返回已是最新版本后更新文案
+  blockNextCheck = true;
+  const checkPromise = checkBtn.onclick();
+  await Promise.resolve();
+  assert.equal(checkBtn.disabled, true, '检查更新请求进行中按钮应禁用防连点');
+  assert.equal(checkBtn.textContent, '检查中…');
+  assert.equal(statusLbl.textContent, '检查中…');
+  blockNextCheck = false;
+  releaseInFlight();
+  await checkPromise;
+
+  assert.equal(checkBtn.disabled, false);
+  assert.equal(checkBtn.textContent, '检查更新');
+  assert.equal(statusLbl.textContent, '已是最新版本');
+
+  // 5) 手动检查返回 no_release 与 error 时明确展示中文状态
+  nextCheckResponse = {
+    ok: true,
+    update: { currentVersion: '2.0.0', hasUpdate: false, status: 'no_release', error: '暂未发布公开版本' },
+  };
+  await checkBtn.onclick();
+  assert.equal(statusLbl.textContent, '暂未发布公开版本');
+
+  nextCheckResponse = {
+    ok: true,
+    update: { currentVersion: '2.0.0', hasUpdate: false, status: 'error', error: '暂时无法连接更新服务，请稍后重试' },
+  };
+  await checkBtn.onclick();
+  assert.equal(statusLbl.textContent, '暂时无法连接更新服务，请稍后重试');
+});
