@@ -1530,9 +1530,10 @@ func (b *CatActor) SetExternalStatus(raw string) {
 		return
 	}
 	norm := normalizeStatus(raw)
-	if norm != b.ExternalStatus {
+	entered := norm != b.ExternalStatus
+	if entered {
 		b.ExternalStatus, b.StatusElapsed = norm, 0
-		if isActiveWork(norm) {
+		if isActiveWork(norm) || norm == "ATTENTION" {
 			b.RelaxElapsed, b.IdlePlayUntil, b.IdleTiltUntil = 0, -1, -1
 		}
 		b.MarkDirty()
@@ -1549,7 +1550,25 @@ func (b *CatActor) SetExternalStatus(raw string) {
 				}
 			}
 		}
-	} else if b.State == StateNapping && isActiveWork(norm) {
+	} else if norm == "ATTENTION" {
+		if b.State != StateHeld && b.State != StateAirborne && b.State != StateCoiling {
+			b.VX = 0
+			if b.OnWindowPerch {
+				b.transition(StatePerched)
+			} else {
+				b.transition(StateResting)
+			}
+		}
+		if entered && b.State != StateHeld {
+			if b.hasWave() {
+				b.TriggerGesture(GesturePawWave)
+			} else {
+				b.Gesture, b.GestureElapsed, b.GestureDuration = GestureNone, 0, 0
+			}
+			b.SquashVel += 0.8
+			b.MarkDirty()
+		}
+	} else if b.State == StateNapping && (isActiveWork(norm) || norm == "DONE") {
 		b.transition(StateResting)
 		if !b.isSingle() {
 			b.SquashVel += 1.0
@@ -2290,7 +2309,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 }
 
 func (b *CatActor) isCompanionCrouchActive(now float64) bool {
-	if b == nil || !b.hasRead() || b.Pressing || b.Gesture != GestureNone || now < b.PettingUntil {
+	if b == nil || !b.hasRead() || b.Pressing || b.Gesture != GestureNone || now < b.PettingUntil || b.ExternalStatus == "ATTENTION" {
 		return false
 	}
 	if (now - b.LastNearCursorAt) < 3.0 {
@@ -2935,8 +2954,10 @@ func pawWaveTotalSec() float64 {
 func normalizeStatus(raw string) string {
 	s := strings.ToUpper(strings.TrimSpace(raw))
 	switch s {
-	case "", "IDLE", "READY", "DONE":
+	case "", "IDLE", "READY", "STOP":
 		return "IDLE"
+	case "DONE", "COMPLETED":
+		return "DONE"
 	case "THINKING", "PLANNING":
 		return "THINKING"
 	case "READING", "SEARCHING":
@@ -2947,8 +2968,8 @@ func normalizeStatus(raw string) string {
 		return "WORKING"
 	case "WAITING", "SLEEP", "RESTING":
 		return "WAITING"
-	case "WAITING_USER":
-		return "WAITING_USER"
+	case "ATTENTION", "WAITING_USER", "APPROVAL_REQUIRED":
+		return "ATTENTION"
 	case "ERROR", "FAILED":
 		return "ERROR"
 	default:
@@ -2970,10 +2991,12 @@ func defaultBadgeForStatus(st string) string {
 		return "编写修改"
 	case "WORKING":
 		return "执行任务"
+	case "DONE":
+		return "已完成"
+	case "ATTENTION":
+		return "待确认"
 	case "WAITING":
 		return "休眠小憩"
-	case "WAITING_USER":
-		return "待确认"
 	case "ERROR":
 		return "遇到异常"
 	default:
@@ -2981,21 +3004,48 @@ func defaultBadgeForStatus(st string) string {
 	}
 }
 
-func statusDotRGB(st string) (uint8, uint8, uint8) {
-	switch normalizeStatus(st) {
-	case "THINKING", "READING":
-		return 56, 189, 248
-	case "CODING", "WORKING":
-		return 34, 197, 94
-	case "WAITING_USER":
-		return 245, 158, 11
-	case "ERROR":
-		return 239, 68, 68
-	case "WAITING":
-		return 148, 163, 184
-	default:
-		return 16, 185, 129
+func statusDotRGBForTheme(st, alertLevel string, isDark bool) (uint8, uint8, uint8) {
+	norm := normalizeStatus(st)
+	if isDark {
+		switch norm {
+		case "THINKING", "READING":
+			return 0x7F, 0xA2, 0xC2
+		case "CODING", "WORKING":
+			return 0x82, 0xB2, 0x97
+		case "DONE":
+			return 0xAE, 0xB9, 0xA0
+		case "ATTENTION":
+			if strings.EqualFold(strings.TrimSpace(alertLevel), "terracotta") {
+				return 0xE0, 0x89, 0x80
+			}
+			return 0xE5, 0xA9, 0x5C
+		case "ERROR":
+			return 0xE0, 0x89, 0x80
+		default:
+			return 0x9B, 0xA7, 0x99
+		}
 	}
+	switch norm {
+	case "THINKING", "READING":
+		return 0x6B, 0x8E, 0xAD
+	case "CODING", "WORKING":
+		return 0x6F, 0x9E, 0x84
+	case "DONE":
+		return 0x9C, 0xA8, 0x8E
+	case "ATTENTION":
+		if strings.EqualFold(strings.TrimSpace(alertLevel), "terracotta") {
+			return 0xC8, 0x5A, 0x4A
+		}
+		return 0xD9, 0x8A, 0x36
+	case "ERROR":
+		return 0xC8, 0x5A, 0x4A
+	default:
+		return 0x8A, 0x96, 0x88
+	}
+}
+
+func statusDotRGB(st string) (uint8, uint8, uint8) {
+	return statusDotRGBForTheme(st, "", false)
 }
 
 func FrameIntervalMsForMotion(fps int, interactive, active bool) int {

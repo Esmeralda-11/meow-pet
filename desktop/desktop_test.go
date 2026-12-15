@@ -910,8 +910,8 @@ func TestAgentConfigLosslessMergeBackupDriftAndMagpie409(t *testing.T) {
 		t.Fatalf("unexpected initial /api/agents/status: %d %+v", cSt, rSt)
 	}
 	clientsArr, _ := rSt["clients"].([]any)
-	if len(clientsArr) != 5 {
-		t.Fatalf("expected 5 agent clients, got %d", len(clientsArr))
+	if len(clientsArr) != 8 {
+		t.Fatalf("expected 8 agent clients, got %d", len(clientsArr))
 	}
 
 	// 2. Codex TOML 锚点无损合并 + 自动备份验证
@@ -994,9 +994,7 @@ func TestAgentConfigLosslessMergeBackupDriftAndMagpie409(t *testing.T) {
 			if c.Mode != "guide" || !strings.Contains(c.Snippet, "17996") {
 				t.Fatalf("unexpected doubao guide status: %+v", c)
 			}
-			continue
-		}
-		if !c.Connected || !c.PathDrift {
+		} else if c.ID != "claude-code" && c.ID != "cursor" && c.ID != "opencode" && (!c.Connected || !c.PathDrift) {
 			t.Fatalf("expected client %s to be connected=true and pathDrift=true after exe move, got %+v", c.ID, c)
 		}
 	}
@@ -5566,9 +5564,7 @@ func TestUpdateCheckerSemverApiTrayAndPersistence(t *testing.T) {
 	}
 
 	// 24h 冷却期内后台检查直接命中本地缓存（不重复发请求、不重复弹气泡）
-	ctrl.mu.Lock()
-	ctrl.speechText = ""
-	ctrl.mu.Unlock()
+	ctrl.ClearCareSpeech()
 	hitsBeforeCooldown := atomic.LoadInt32(&hits)
 	fakeNow = fakeNow.Add(2 * time.Hour)
 	ctrl.CheckForUpdates(context.Background(), false)

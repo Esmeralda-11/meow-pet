@@ -32,6 +32,8 @@ type BridgeController interface {
 	ReloadPacksFromDisk() []PetPack
 	ApplySettingsPatch(patch PetSettingsPatch) (PetSettings, error)
 	ReceiveEvent(ev PetEvent)
+	DismissCompanionAttention(revision uint64) CompanionSnapshot
+	TriggerTestAttention(clientID, alertLevel, summary string) CompanionSnapshot
 	ResetCornerPosition()
 	OpenPacksDirectory()
 	QuitApplication()
@@ -373,8 +375,45 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		b.controller.ReceiveEvent(ev)
-		b.BroadcastSSE("event", map[string]any{"text": ev.Text, "status": ev.Status, "state": b.controller.StateSnapshot()})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	case r.Method == http.MethodPost && p == "/api/companion/dismiss":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		var req struct {
+			Revision uint64 `json:"revision"`
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "参数格式无效: "+err.Error())
+				return
+			}
+		}
+		snap := b.controller.DismissCompanionAttention(req.Revision)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "companion": snap})
+		return
+	case r.Method == http.MethodPost && p == "/api/companion/test-attention":
+		raw, err := readBodyLimited(w, r)
+		if err != nil {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
+			return
+		}
+		var req struct {
+			Client     string `json:"client"`
+			AlertLevel string `json:"alertLevel"`
+			Text       string `json:"text"`
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "参数格式无效: "+err.Error())
+				return
+			}
+		}
+		snap := b.controller.TriggerTestAttention(req.Client, req.AlertLevel, req.Text)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "companion": snap})
 		return
 	case r.Method == http.MethodPost && p == "/api/reset-position":
 		b.controller.ResetCornerPosition()

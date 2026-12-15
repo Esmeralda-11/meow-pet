@@ -43,9 +43,9 @@ func DefaultPetSettings() PetSettings {
 	return PetSettings{
 		PackID: "dahei", VariantID: "dahei", PetHidden: false, TrayHidden: false,
 		Roam: "free", Temperament: "daily", MainScale: 1.0,
-		ShowSpeechBubble: true, ShowStatusPill: true,
+		ShowSpeechBubble: true, ShowStatusPill: false,
 		SoundOn: false, ClickThroughLocked: false,
-		SettingsVersion: 2, PerchOnWindows: true, PowerSaverFps: 60, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: false,
+		SettingsVersion: 2, PerchOnWindows: true, PowerSaverFps: 60, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: true,
 	}
 }
 
@@ -238,17 +238,23 @@ func (p PetPack) StrippedForDisk() PetPack {
 }
 
 type PetEvent struct {
-	Source       string          `json:"source"`
-	Event        string          `json:"event"`
-	Status       string          `json:"status"`
-	Badge        string          `json:"badge"`
-	Text         string          `json:"text"`
-	ThinkingText string          `json:"thinkingText"`
-	Expression   string          `json:"expression"`
-	Motion       string          `json:"motion"`
-	WorkHint     string          `json:"workHint"`
-	ToolName     string          `json:"toolName"`
-	ToolArgs     json.RawMessage `json:"toolArgs,omitempty"`
+	Source           string          `json:"source"`
+	Event            string          `json:"event"`
+	Status           string          `json:"status"`
+	Badge            string          `json:"badge"`
+	Text             string          `json:"text"`
+	ThinkingText     string          `json:"thinkingText"`
+	Expression       string          `json:"expression"`
+	Motion           string          `json:"motion"`
+	WorkHint         string          `json:"workHint"`
+	ToolName         string          `json:"toolName"`
+	ToolArgs         json.RawMessage `json:"toolArgs,omitempty"`
+	SessionID        string          `json:"sessionId,omitempty"`
+	HostPID          int             `json:"hostPid,omitempty"`
+	HostBundleID     string          `json:"hostBundleId,omitempty"`
+	TermProgram      string          `json:"termProgram,omitempty"`
+	NotificationType string          `json:"notificationType,omitempty"`
+	AlertLevel       string          `json:"alertLevel,omitempty"`
 }
 
 type ActiveWindowTopBar struct {
@@ -271,17 +277,19 @@ type HealthResponse struct {
 }
 
 type AppStateSnapshot struct {
-	OK           bool        `json:"ok"`
-	Version      string      `json:"version"`
-	Update       *UpdateInfo `json:"update,omitempty"`
-	Settings     PetSettings `json:"settings"`
-	Packs        []PetPack   `json:"packs"`
-	ActivePack   *PetPack    `json:"activePack,omitempty"`
-	Status       string      `json:"status"`
-	Badge        string      `json:"badge,omitempty"`
-	ThinkingText string      `json:"thinkingText,omitempty"`
-	SpeechText   string      `json:"speechText,omitempty"`
-	ClientSource string      `json:"clientSource"`
+	OK           bool               `json:"ok"`
+	Version      string             `json:"version"`
+	Update       *UpdateInfo        `json:"update,omitempty"`
+	Settings     PetSettings        `json:"settings"`
+	Packs        []PetPack          `json:"packs"`
+	ActivePack   *PetPack           `json:"activePack,omitempty"`
+	Status       string             `json:"status"`
+	Badge        string             `json:"badge,omitempty"`
+	ThinkingText string             `json:"thinkingText,omitempty"`
+	SpeechText   string             `json:"speechText,omitempty"`
+	ClientSource string             `json:"clientSource"`
+	EventSeq     uint64             `json:"eventSeq"`
+	Attention    AttentionCardState `json:"attention"`
 }
 
 type RenderSnapshot struct {
@@ -290,6 +298,9 @@ type RenderSnapshot struct {
 	Badge        string
 	ThinkingText string
 	SpeechText   string
+	EventSeq     uint64
+	Attention    AttentionCardState
+	ShouldChime  bool
 }
 
 type PackManageRequest struct {

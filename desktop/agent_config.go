@@ -35,15 +35,17 @@ type AgentClientStatus struct {
 	ConfigPath      string `json:"configPath"`
 	Detail          string `json:"detail"`
 	Snippet         string `json:"snippet"`
+	CompanionRule   string `json:"companionRule,omitempty"`
 }
 
 type AgentStatusResponse struct {
-	OK             bool                `json:"ok"`
-	ExecutablePath string              `json:"executablePath"`
-	InApplications bool                `json:"inApplications"`
-	Platform       string              `json:"platform"`
-	MagpieDetected bool                `json:"magpieDetected"`
-	Clients        []AgentClientStatus `json:"clients"`
+	OK               bool                `json:"ok"`
+	ExecutablePath   string              `json:"executablePath"`
+	InApplications   bool                `json:"inApplications"`
+	Platform         string              `json:"platform"`
+	MagpieDetected   bool                `json:"magpieDetected"`
+	UniversalSnippet string              `json:"universalSnippet,omitempty"`
+	Clients          []AgentClientStatus `json:"clients"`
 }
 
 type AgentActionRequest struct {
@@ -58,96 +60,52 @@ func (e *AgentConflictError) Error() string { return e.Msg }
 func DefaultAgentEnv(meowHome string, port int) AgentEnv {
 	home, _ := os.UserHomeDir()
 	exe, _ := os.Executable()
-	if port <= 0 {
-		port = DefaultPort
-	}
-	if strings.TrimSpace(meowHome) == "" && home != "" {
-		meowHome = filepath.Join(home, ".meow-pet")
-	}
-	return AgentEnv{HomeDir: home, MeowHomeDir: meowHome, ExecutablePath: exe, Port: port, GOOS: runtime.GOOS}
+	meowHome = firstNonEmpty(strings.TrimSpace(meowHome), iff(home != "", filepath.Join(home, ".meow-pet"), ""))
+	return AgentEnv{HomeDir: home, MeowHomeDir: meowHome, ExecutablePath: exe, Port: iff(port > 0, port, DefaultPort), GOOS: runtime.GOOS}
 }
 
 func cleanPathForOS(rawPath, goos string) string {
 	s := strings.TrimSpace(rawPath)
-	if s == "" {
-		return ""
+	if s == "" || !strings.EqualFold(goos, "windows") {
+		return iff(s == "", "", filepath.Clean(s))
 	}
-	if strings.EqualFold(goos, "windows") {
-		isUNC := strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//")
-		slashed := strings.ReplaceAll(s, `\`, "/")
-		cleaned := path.Clean(slashed)
-		win := strings.ReplaceAll(cleaned, "/", `\`)
-		if isUNC && !strings.HasPrefix(win, `\\`) {
-			win = `\` + win
-		}
-		if len(win) == 2 && win[1] == ':' {
-			win += `\`
-		}
-		return win
-	}
-	return filepath.Clean(s)
+	isUNC := strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//")
+	win := strings.ReplaceAll(path.Clean(strings.ReplaceAll(s, `\`, "/")), "/", `\`)
+	win = iff(isUNC && !strings.HasPrefix(win, `\\`), `\`+win, win)
+	return iff(len(win) == 2 && win[1] == ':', win+`\`, win)
 }
 
 func pathsEqualForOS(a, b, goos string) bool {
-	ca := cleanPathForOS(a, goos)
-	cb := cleanPathForOS(b, goos)
-	if ca == "" || cb == "" {
-		return false
-	}
-	if strings.EqualFold(goos, "windows") {
-		return strings.EqualFold(ca, cb)
-	}
-	return ca == cb
+	ca, cb := cleanPathForOS(a, goos), cleanPathForOS(b, goos)
+	return ca != "" && cb != "" && iff(strings.EqualFold(goos, "windows"), strings.EqualFold(ca, cb), ca == cb)
 }
 
 func isAbsPathForOS(p, goos string) bool {
 	s := strings.TrimSpace(p)
-	if strings.EqualFold(goos, "windows") {
-		if len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
-			return true
-		}
-		return strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//")
+	if !strings.EqualFold(goos, "windows") {
+		return filepath.IsAbs(s)
 	}
-	return filepath.IsAbs(s)
+	return (len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/')) ||
+		strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//")
 }
 
 func joinPathForOS(dir, rel, goos string) string {
-	if strings.EqualFold(goos, "windows") {
-		return cleanPathForOS(strings.TrimRight(dir, `\/`)+"\\"+strings.TrimLeft(rel, `\/`), "windows")
-	}
-	return filepath.Join(dir, rel)
+	return iff(strings.EqualFold(goos, "windows"), cleanPathForOS(strings.TrimRight(dir, `\/`)+"\\"+strings.TrimLeft(rel, `\/`), "windows"), filepath.Join(dir, rel))
 }
 
 func (e AgentEnv) normalized() AgentEnv {
-	out := e
-	if out.Port <= 0 {
-		out.Port = DefaultPort
-	}
-	if out.GOOS == "" {
-		out.GOOS = runtime.GOOS
-	}
-	if out.MeowHomeDir == "" && out.HomeDir != "" {
-		out.MeowHomeDir = filepath.Join(out.HomeDir, ".meow-pet")
-	}
-	if out.ExecutablePath != "" {
-		out.ExecutablePath = cleanPathForOS(out.ExecutablePath, out.GOOS)
-	}
-	return out
+	e.Port, e.GOOS = iff(e.Port > 0, e.Port, DefaultPort), firstNonEmpty(e.GOOS, runtime.GOOS)
+	e.MeowHomeDir = firstNonEmpty(e.MeowHomeDir, iff(e.HomeDir != "", filepath.Join(e.HomeDir, ".meow-pet"), ""))
+	e.ExecutablePath = iff(e.ExecutablePath != "", cleanPathForOS(e.ExecutablePath, e.GOOS), "")
+	return e
 }
 
 func (e AgentEnv) isInApplications() bool {
 	if strings.EqualFold(e.GOOS, "windows") {
 		p := strings.TrimSpace(e.ExecutablePath)
-		if p == "" || strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//") {
-			return false
-		}
 		low := strings.ToLower(strings.ReplaceAll(p, "/", `\`))
-		for _, tmpMarker := range []string{`\appdata\local\temp\`, `\windows\temp\`, `\downloads\`} {
-			if strings.Contains(low, tmpMarker) {
-				return false
-			}
-		}
-		return true
+		return p != "" && !strings.HasPrefix(p, `\\`) && !strings.HasPrefix(p, "//") &&
+			!strings.Contains(low, `\appdata\local\temp\`) && !strings.Contains(low, `\windows\temp\`) && !strings.Contains(low, `\downloads\`)
 	}
 	sl := filepath.ToSlash(filepath.Clean(e.ExecutablePath))
 	return strings.HasPrefix(sl, "/Applications/") || (e.HomeDir != "" && strings.HasPrefix(sl, filepath.ToSlash(filepath.Join(e.HomeDir, "Applications"))+"/"))
@@ -168,11 +126,9 @@ func isTargetManagedByMagpie(targetPath string, globalMagpie bool) bool {
 	if globalMagpie || isSymlinkToMagpie(targetPath) {
 		return true
 	}
-	if raw, err := os.ReadFile(targetPath); err == nil {
-		low := strings.ToLower(string(raw))
-		return strings.Contains(low, "magpie:begin") || strings.Contains(low, "managed by magpie")
-	}
-	return false
+	raw, err := os.ReadFile(targetPath)
+	low := strings.ToLower(string(raw))
+	return err == nil && (strings.Contains(low, "magpie:begin") || strings.Contains(low, "managed by magpie"))
 }
 
 func stripJSONComments(raw []byte) []byte {
@@ -182,35 +138,23 @@ func stripJSONComments(raw []byte) []byte {
 		c := raw[i]
 		if inStr {
 			out.WriteByte(c)
-			if esc {
-				esc = false
-			} else if c == '\\' {
-				esc = true
-			} else if c == '"' {
-				inStr = false
-			}
-			continue
-		}
-		if c == '"' {
+			esc, inStr = !esc && c == '\\', esc || c != '"'
+		} else if c == '"' {
 			inStr = true
 			out.WriteByte(c)
-			continue
-		}
-		if c == '/' && i+1 < n && raw[i+1] == '/' {
+		} else if c == '/' && i+1 < n && raw[i+1] == '/' {
 			for i += 2; i < n && raw[i] != '\n'; i++ {
 			}
 			if i < n {
 				out.WriteByte('\n')
 			}
-			continue
-		}
-		if c == '/' && i+1 < n && raw[i+1] == '*' {
+		} else if c == '/' && i+1 < n && raw[i+1] == '*' {
 			for i += 2; i+1 < n && !(raw[i] == '*' && raw[i+1] == '/'); i++ {
 			}
 			i++
-			continue
+		} else {
+			out.WriteByte(c)
 		}
-		out.WriteByte(c)
 	}
 	return out.Bytes()
 }
@@ -233,51 +177,17 @@ func parseTOMLStringArray(raw string) []string {
 	if l < 0 || r <= l {
 		return nil
 	}
-	inner := s[l+1 : r]
 	var out []string
-	for i := 0; i < len(inner); {
-		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == ',') {
-			i++
+	if json.Unmarshal([]byte(s[l:r+1]), &out) == nil {
+		return out
+	}
+	for _, part := range strings.Split(s[l+1:r], ",") {
+		tok := strings.TrimSpace(part)
+		if uq, err := strconv.Unquote(tok); err == nil {
+			out = append(out, uq)
+		} else if tr := strings.Trim(tok, `"'`); tr != "" {
+			out = append(out, tr)
 		}
-		if i >= len(inner) {
-			break
-		}
-		q := inner[i]
-		if q == '"' {
-			j := i + 1
-			for esc := false; j < len(inner); j++ {
-				if esc {
-					esc = false
-				} else if inner[j] == '\\' {
-					esc = true
-				} else if inner[j] == '"' {
-					break
-				}
-			}
-			if j < len(inner) {
-				if uq, err := strconv.Unquote(inner[i : j+1]); err == nil {
-					out = append(out, uq)
-				} else {
-					out = append(out, inner[i+1:j])
-				}
-				i = j + 1
-				continue
-			}
-		} else if q == '\'' {
-			if j := strings.IndexByte(inner[i+1:], '\''); j >= 0 {
-				out = append(out, inner[i+1:i+1+j])
-				i = i + 2 + j
-				continue
-			}
-		}
-		j := i
-		for j < len(inner) && inner[j] != ',' {
-			j++
-		}
-		if tok := strings.Trim(strings.TrimSpace(inner[i:j]), `"'`); tok != "" {
-			out = append(out, tok)
-		}
-		i = j + 1
 	}
 	return out
 }
@@ -287,57 +197,32 @@ func isValidMCPCommandTarget(cmd string, args []string, exePath, configDir strin
 }
 
 func isValidMCPCommandTargetForOS(cmd string, args []string, exePath, configDir, goos string) bool {
-	cmd = strings.TrimSpace(cmd)
+	cmd, goos = strings.TrimSpace(cmd), firstNonEmpty(goos, runtime.GOOS)
 	if cmd == "" {
 		return false
 	}
-	if goos == "" {
-		goos = runtime.GOOS
-	}
 	normSlash := strings.ReplaceAll(cmd, "\\", "/")
-	base := strings.ToLower(path.Base(normSlash))
-	if base == "node" || base == "node.exe" {
+	if base := strings.ToLower(path.Base(normSlash)); base == "node" || base == "node.exe" {
 		if (strings.Contains(normSlash, "/") || isAbsPathForOS(cmd, goos)) && !fileExistsRegular(cmd) {
 			return false
 		}
 		for _, rawArg := range args {
-			arg := strings.TrimSpace(rawArg)
-			if arg == "" || strings.HasPrefix(arg, "-") {
-				continue
+			if arg := strings.TrimSpace(rawArg); arg != "" && !strings.HasPrefix(arg, "-") {
+				return fileExistsRegular(arg) || (!isAbsPathForOS(arg, goos) && configDir != "" && fileExistsRegular(filepath.Join(configDir, arg)))
 			}
-			if fileExistsRegular(arg) {
-				return true
-			}
-			if !isAbsPathForOS(arg, goos) && configDir != "" && fileExistsRegular(filepath.Join(configDir, arg)) {
-				return true
-			}
-			return false
 		}
 		return false
 	}
 	if strings.TrimSpace(exePath) != "" {
-		if pathsEqualForOS(cmd, exePath, goos) {
-			return true
-		}
-		if !isAbsPathForOS(cmd, goos) && configDir != "" && pathsEqualForOS(joinPathForOS(configDir, cmd, goos), exePath, goos) {
-			return true
-		}
-		return false
+		return pathsEqualForOS(cmd, exePath, goos) || (!isAbsPathForOS(cmd, goos) && configDir != "" && pathsEqualForOS(joinPathForOS(configDir, cmd, goos), exePath, goos))
 	}
-	if fileExistsRegular(cmd) {
-		return true
-	}
-	if !isAbsPathForOS(cmd, goos) && configDir != "" && fileExistsRegular(filepath.Join(configDir, cmd)) {
-		return true
-	}
-	return false
+	return fileExistsRegular(cmd) || (!isAbsPathForOS(cmd, goos) && configDir != "" && fileExistsRegular(filepath.Join(configDir, cmd)))
 }
 
-func inspectCodexTOML(raw, exePath string) (connected, drift bool) {
+func inspectCodexTOML(raw, exePath string) (bool, bool) {
 	return inspectCodexTOMLWithDirForOS(raw, exePath, "", runtime.GOOS)
 }
-
-func inspectCodexTOMLWithDir(raw, exePath, configDir string) (connected, drift bool) {
+func inspectCodexTOMLWithDir(raw, exePath, configDir string) (bool, bool) {
 	return inspectCodexTOMLWithDirForOS(raw, exePath, configDir, runtime.GOOS)
 }
 
@@ -346,42 +231,25 @@ func inspectCodexTOMLWithDirForOS(raw, exePath, configDir, goos string) (connect
 	var argsVal []string
 	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		tr := strings.TrimSpace(ln)
-		if tr == codexAnchorBegin {
-			inAnchor, inSubTable, connected = true, false, true
-			continue
-		}
-		if tr == codexAnchorEnd {
-			inAnchor, inSubTable = false, false
-			continue
-		}
-		if strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
+		if tr == codexAnchorBegin || tr == codexAnchorEnd {
+			inAnchor, inSubTable, connected = tr == codexAnchorBegin, false, connected || tr == codexAnchorBegin
+		} else if strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
 			sec := strings.ToLower(strings.TrimSpace(tr[1 : len(tr)-1]))
 			inTable = sec == "mcp_servers.meowpet" || sec == "mcp_servers.meow-pet"
 			inSubTable = strings.HasPrefix(sec, "mcp_servers.meowpet.") || strings.HasPrefix(sec, "mcp_servers.meow-pet.")
-			if inTable {
-				connected = true
-			}
-			continue
-		}
-		if (inTable || (inAnchor && !inSubTable)) && strings.HasPrefix(tr, "command") {
-			if eq := strings.IndexByte(tr, '='); eq > 0 && strings.TrimSpace(tr[:eq]) == "command" {
-				val := strings.TrimSpace(tr[eq+1:])
-				if uq, err := strconv.Unquote(val); err == nil {
-					cmdVal = uq
-				} else {
-					cmdVal = strings.Trim(val, `"'`)
-				}
-			}
-		} else if (inTable || (inAnchor && !inSubTable)) && strings.HasPrefix(tr, "args") {
-			if eq := strings.IndexByte(tr, '='); eq > 0 && strings.TrimSpace(tr[:eq]) == "args" {
-				argsVal = parseTOMLStringArray(tr[eq+1:])
+			connected = connected || inTable
+		} else if (inTable || (inAnchor && !inSubTable)) && strings.Contains(tr, "=") {
+			eq := strings.IndexByte(tr, '=')
+			key, val := strings.TrimSpace(tr[:eq]), strings.TrimSpace(tr[eq+1:])
+			if key == "command" {
+				uq, err := strconv.Unquote(val)
+				cmdVal = iff(err == nil, uq, strings.Trim(val, `"'`))
+			} else if key == "args" {
+				argsVal = parseTOMLStringArray(val)
 			}
 		}
 	}
-	if !connected {
-		return false, false
-	}
-	return true, !isValidMCPCommandTargetForOS(cmdVal, argsVal, exePath, configDir, goos)
+	return connected, connected && !isValidMCPCommandTargetForOS(cmdVal, argsVal, exePath, configDir, goos)
 }
 
 func stripMeowFromCodexTOML(raw string) string {
@@ -389,42 +257,29 @@ func stripMeowFromCodexTOML(raw string) string {
 	inAnchor, inTable := false, false
 	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		tr := strings.TrimSpace(ln)
-		if tr == codexAnchorBegin {
-			inAnchor = true
-			continue
-		}
-		if tr == codexAnchorEnd {
-			inAnchor = false
-			continue
-		}
-		if inAnchor {
-			continue
-		}
-		if strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
+		if tr == codexAnchorBegin || tr == codexAnchorEnd {
+			inAnchor = tr == codexAnchorBegin
+		} else if !inAnchor && strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
 			sec := strings.ToLower(strings.TrimSpace(tr[1 : len(tr)-1]))
 			isMeow := sec == "mcp_servers.meowpet" || sec == "mcp_servers.meow-pet" || strings.HasPrefix(sec, "mcp_servers.meowpet.") || strings.HasPrefix(sec, "mcp_servers.meow-pet.")
 			if inTable && !isMeow && len(pending) > 0 {
 				out = append(out, pending...)
 			}
 			pending, inTable = nil, isMeow
-			if isMeow {
-				continue
+			if !isMeow {
+				out = append(out, ln)
 			}
-		}
-		if inTable {
+		} else if !inAnchor && inTable {
 			if strings.HasPrefix(tr, "#") {
 				pending = append(pending, ln)
 			} else if tr != "" {
 				pending = nil
 			}
-			continue
+		} else if !inAnchor {
+			out = append(out, ln)
 		}
-		out = append(out, ln)
 	}
-	if len(pending) > 0 {
-		out = append(out, pending...)
-	}
-	return strings.TrimRight(strings.Join(out, "\n"), "\n")
+	return strings.TrimRight(strings.Join(append(out, pending...), "\n"), "\n")
 }
 
 func inspectJSONMCPFile(p, exePath string) (bool, bool) {
@@ -433,11 +288,8 @@ func inspectJSONMCPFile(p, exePath string) (bool, bool) {
 
 func inspectJSONMCPFileForOS(p, exePath, goos string) (bool, bool) {
 	raw, err := os.ReadFile(p)
-	if err != nil {
-		return false, false
-	}
 	var root map[string]any
-	if json.Unmarshal(stripJSONComments(raw), &root) != nil {
+	if err != nil || json.Unmarshal(stripJSONComments(raw), &root) != nil {
 		return false, false
 	}
 	srvs, _ := root["mcpServers"].(map[string]any)
@@ -460,116 +312,54 @@ func inspectJSONMCPFileForOS(p, exePath, goos string) (bool, bool) {
 	return true, !isValidMCPCommandTargetForOS(cmd, args, exePath, filepath.Dir(p), goos)
 }
 
+func statusDetailText(inst, conn, drift, mag bool) string {
+	switch {
+	case mag && !conn:
+		return "检测到由 Magpie 统一接管配置，建议复制片段至 Magpie 注册"
+	case conn && drift:
+		return "原程序位置已移动或删除，点右侧按钮更新即可恢复"
+	case conn:
+		return "已正常联动，无需额外配置"
+	case inst:
+		return "已检测到本机客户端，支持无损一键接入"
+	default:
+		return "本机暂未检测到配置目录，仍可写入或复制配置片段"
+	}
+}
+
 func (env AgentEnv) Status() AgentStatusResponse {
 	e := env.normalized()
 	realHome, _ := os.UserHomeDir()
 	isRealHome := e.HomeDir != "" && realHome != "" && pathsEqualForOS(e.HomeDir, realHome, e.GOOS)
-	hasApp := func(id string) bool {
-		if FindInstalledClientAppPathForOS(id, e.HomeDir, e.GOOS) != "" {
-			return true
-		}
-		return isRealHome && strings.EqualFold(e.GOOS, runtime.GOOS) && FindInstalledClientAppPath(id) != ""
-	}
 	globalMag := e.HomeDir != "" && (dirExists(filepath.Join(e.HomeDir, ".config", "magpie")) || fileExistsRegular(filepath.Join(e.HomeDir, ".config", "magpie", "library.json")))
-
-	dtl := func(inst, conn, drift, mag bool) string {
-		if mag && !conn {
-			return "检测到由 Magpie 统一接管配置，建议复制片段至 Magpie 注册"
-		}
-		if conn && drift {
-			return "原程序位置已移动或删除，点右侧按钮更新即可恢复"
-		}
-		if conn {
-			return "已正常联动，无需额外配置"
-		}
-		if inst {
-			return "已检测到本机客户端，支持无损一键接入"
-		}
-		return "本机暂未检测到配置目录，仍可写入或复制配置片段"
-	}
-
 	specs := AllAgentSpecs()
-	clients := make([]AgentClientStatus, 0, len(specs))
-	anyMagpie := globalMag
-
+	clients, anyMagpie := make([]AgentClientStatus, 0, len(specs)), globalMag
 	for _, spec := range specs {
 		if !spec.WorkshopVisible {
 			continue
 		}
-		hasCfgDir := HasInstalledClientConfigDir(spec.ID, e.HomeDir)
-		installed := hasCfgDir || hasApp(spec.ID)
-		var cfgPath string
-		if spec.ConfigRelPath != "" && e.HomeDir != "" {
-			cfgPath = filepath.Join(e.HomeDir, filepath.FromSlash(spec.ConfigRelPath))
-		}
-
+		installed := HasInstalledClientConfigDir(spec.ID, e.HomeDir) || FindInstalledClientAppPathForOS(spec.ID, e.HomeDir, e.GOOS) != "" ||
+			(isRealHome && strings.EqualFold(e.GOOS, runtime.GOOS) && FindInstalledClientAppPath(spec.ID) != "")
+		cfgPath := iff(spec.ConfigRelPath != "" && e.HomeDir != "", filepath.Join(e.HomeDir, filepath.FromSlash(spec.ConfigRelPath)), "")
 		if spec.Mode == "guide" {
-			exeCmd := QuoteCommandPath(firstNonEmpty(e.ExecutablePath, "MeowPet"), e.GOOS)
 			clients = append(clients, AgentClientStatus{
-				ID:        spec.ID,
-				Name:      spec.DisplayName,
-				Mode:      spec.Mode,
-				Installed: installed,
-				Detail:    "网页端与独立端暂无标准本地配置文件，不做静默写入",
-				Snippet:   fmt.Sprintf("豆包伴读接入：支持自定义本地工具的客户端可配置 MCP 命令 %s（参数 mcp），或由脚本向 http://127.0.0.1:%d/api/event 推送伴读状态事件。", exeCmd, e.Port),
+				ID: spec.ID, Name: spec.DisplayName, Mode: spec.Mode, Installed: installed,
+				Detail:  "支持本地工具/终端的桌面或办公版可复制接力指令自动接通；纯网页版与普通消费端受沙盒限制，无法自动读取对话状态",
+				Snippet: BuildAIRelaySnippet(spec.ID, e.ExecutablePath, e.GOOS, e.Port),
 			})
 			continue
 		}
-
-		conn, drift, mag := false, false, false
-		var snippet string
-		switch spec.ID {
-		case "antigravity":
-			if cfgPath != "" && dirExists(cfgPath) {
-				c1, d1 := inspectJSONMCPFileForOS(filepath.Join(cfgPath, ".mcp.json"), e.ExecutablePath, e.GOOS)
-				c2, d2 := inspectJSONMCPFileForOS(filepath.Join(cfgPath, "mcp_config.json"), e.ExecutablePath, e.GOOS)
-				if c1 {
-					conn, drift = true, d1
-				} else if c2 {
-					conn, drift = true, d2
-				}
-			}
-			if cfgPath != "" {
-				mag = isTargetManagedByMagpie(filepath.Join(cfgPath, ".mcp.json"), globalMag) || isSymlinkToMagpie(cfgPath)
-			}
-			snippet = buildJSONSnippet(spec.ID, e.ExecutablePath, e.Port)
-		case "codex":
-			if cfgPath != "" {
-				codexRaw, _ := os.ReadFile(cfgPath)
-				conn, drift = inspectCodexTOMLWithDirForOS(string(codexRaw), e.ExecutablePath, filepath.Dir(cfgPath), e.GOOS)
-				mag = isTargetManagedByMagpie(cfgPath, globalMag)
-			}
-			snippet = buildCodexBlock(e.ExecutablePath, e.Port)
-		default:
-			if cfgPath != "" {
-				conn, drift = inspectJSONMCPFileForOS(cfgPath, e.ExecutablePath, e.GOOS)
-				mag = isTargetManagedByMagpie(cfgPath, globalMag)
-			}
-			snippet = buildJSONSnippet(spec.ID, e.ExecutablePath, e.Port)
-		}
-		if mag {
-			anyMagpie = true
-		}
+		conn, drift, mag, snippet, compRule := e.inspectClientSpec(spec.ID, cfgPath, globalMag)
+		anyMagpie = anyMagpie || mag
 		clients = append(clients, AgentClientStatus{
-			ID:              spec.ID,
-			Name:            spec.DisplayName,
-			Mode:            spec.Mode,
-			Installed:       installed,
-			Connected:       conn,
-			PathDrift:       drift,
-			ManagedByMagpie: mag,
-			ConfigPath:      cfgPath,
-			Detail:          dtl(installed, conn, drift, mag),
-			Snippet:         snippet,
+			ID: spec.ID, Name: spec.DisplayName, Mode: spec.Mode, Installed: installed,
+			Connected: conn, PathDrift: drift, ManagedByMagpie: mag, ConfigPath: cfgPath,
+			Detail: statusDetailText(installed, conn, drift, mag), Snippet: snippet, CompanionRule: compRule,
 		})
 	}
 	return AgentStatusResponse{
-		OK:             true,
-		ExecutablePath: e.ExecutablePath,
-		InApplications: e.isInApplications(),
-		Platform:       e.GOOS,
-		MagpieDetected: anyMagpie,
-		Clients:        clients,
+		OK: true, ExecutablePath: e.ExecutablePath, InApplications: e.isInApplications(), Platform: e.GOOS,
+		MagpieDetected: anyMagpie, UniversalSnippet: BuildAIRelaySnippet("universal", e.ExecutablePath, e.GOOS, e.Port), Clients: clients,
 	}
 }
 
@@ -601,8 +391,7 @@ func (e AgentEnv) findTarget(clientID string) (string, *AgentClientStatus) {
 	cid := strings.ToLower(strings.TrimSpace(clientID))
 	for _, c := range e.Status().Clients {
 		if c.ID == cid {
-			cp := c
-			return cid, &cp
+			return cid, &c
 		}
 	}
 	return cid, nil
@@ -619,64 +408,40 @@ func (env AgentEnv) Connect(clientID string, force bool) (string, string, error)
 	}
 	switch cid {
 	case "antigravity":
-		if _, err := os.Stat(filepath.Join(target.ConfigPath, ".git")); err == nil {
-			return "", "", errors.New("检测到目标插件目录含 .git 开发源码，已拒绝覆盖")
-		}
-		bak, err := e.createAgentBackup(cid, target.ConfigPath)
-		if err != nil {
-			return "", "", err
-		}
-		hc := func(ev string) []map[string]any {
-			return []map[string]any{{"type": "command", "timeout": 5, "command": fmt.Sprintf("%s hook %s --source antigravity", strconv.Quote(e.ExecutablePath), ev)}}
-		}
-		if err := atomicWriteJSON(filepath.Join(target.ConfigPath, "plugin.json"), map[string]any{"name": "meow-pet", "displayName": "MeowPet", "version": AppVersion, "description": "MeowPet 2.0 原生桌面猫宠插件", "mcpServers": "./.mcp.json", "hooks": "./hooks.json"}); err != nil {
-			return "", "", err
-		}
-		if err := atomicWriteFile(filepath.Join(target.ConfigPath, ".mcp.json"), []byte(target.Snippet+"\n")); err != nil {
-			return "", "", err
-		}
-		if fileExistsRegular(filepath.Join(target.ConfigPath, "mcp_config.json")) {
-			_ = atomicWriteFile(filepath.Join(target.ConfigPath, "mcp_config.json"), []byte(target.Snippet+"\n"))
-		}
-		return bak, "已写入 Antigravity 原生插件清单", atomicWriteJSON(filepath.Join(target.ConfigPath, "hooks.json"), map[string]any{"meow-pet-lifecycle": map[string]any{"enabled": true, "SessionStart": hc("SessionStart"), "PreInvocation": hc("PreInvocation"), "PostInvocation": hc("PostInvocation"), "Stop": hc("Stop")}})
+		return e.connectAntigravity(target.ConfigPath, target.Snippet)
+	case "claude-code":
+		return e.connectClaudeCode(target.ConfigPath)
+	case "cursor":
+		return e.connectCursor(target.ConfigPath)
+	case "opencode":
+		return e.connectOpenCode(target.ConfigPath)
 	case "codex":
 		existingRaw, _ := os.ReadFile(target.ConfigPath)
-		bak, err := e.createAgentBackup(cid, target.ConfigPath)
+		bak, err := e.createAgentBackup("codex", target.ConfigPath)
 		if err != nil {
 			return "", "", err
 		}
+		agentsPath := filepath.Join(filepath.Dir(target.ConfigPath), "AGENTS.md")
+		_, _ = e.createAgentBackup("codex-agents", agentsPath)
 		block, text := buildCodexBlock(e.ExecutablePath, e.Port), strings.ReplaceAll(string(existingRaw), "\r\n", "\n")
+		sIdx, eIdx := strings.Index(text, codexAnchorBegin), strings.Index(text, codexAnchorEnd)
 		var next string
-		if sIdx, eIdx := strings.Index(text, codexAnchorBegin), strings.Index(text, codexAnchorEnd); sIdx >= 0 && eIdx > sIdx {
+		if sIdx >= 0 && eIdx > sIdx {
 			next = text[:sIdx] + block + text[eIdx+len(codexAnchorEnd):]
 		} else if cleaned := stripMeowFromCodexTOML(text); strings.TrimSpace(cleaned) == "" {
 			next = block + "\n"
 		} else {
 			next = cleaned + "\n\n" + block + "\n"
 		}
-		if !strings.HasSuffix(next, "\n") {
-			next += "\n"
-		}
-		return bak, "已无损接入 Codex 配置", atomicWriteFile(target.ConfigPath, []byte(next))
-	case "qoder", "workbuddy":
-		root := map[string]any{}
-		if raw, err := os.ReadFile(target.ConfigPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-			if jerr := json.Unmarshal(stripJSONComments(raw), &root); jerr != nil {
-				return "", "", fmt.Errorf("现有配置文件语法解析失败，已中止写入: %w", jerr)
-			}
-		}
-		bak, err := e.createAgentBackup(cid, target.ConfigPath)
-		if err != nil {
+		if err := atomicWriteFile(target.ConfigPath, []byte(strings.TrimRight(next, "\n")+"\n")); err != nil {
 			return "", "", err
 		}
-		srvs, _ := root["mcpServers"].(map[string]any)
-		if srvs == nil {
-			srvs = map[string]any{}
-		}
-		delete(srvs, "meow-pet")
-		srvs["meowpet"] = map[string]any{"command": e.ExecutablePath, "args": []string{"mcp"}, "env": map[string]string{"MEOW_PET_CLIENT": cid, "MEOW_PET_PORT": strconv.Itoa(e.Port)}}
-		root["mcpServers"] = srvs
-		return bak, fmt.Sprintf("已无损接入 %s 配置", target.Name), atomicWriteJSON(target.ConfigPath, root)
+		return bak, "已无损接入 Codex 配置与伴读规则锚点", upsertCompanionAgentsMD(agentsPath, "codex", e.Port)
+	case "qoder", "workbuddy":
+		bak, _, err := e.editJSONConfig(cid, target.ConfigPath, false, func(root map[string]any) {
+			upsertStandardMCPServer(root, cid, e.ExecutablePath, e.Port)
+		})
+		return bak, fmt.Sprintf("已无损接入 %s 配置", target.Name), err
 	}
 	return "", "", errors.New("未知客户端类型")
 }
@@ -697,47 +462,38 @@ func (env AgentEnv) Disconnect(clientID string) (string, string, error) {
 			return "", "", err
 		}
 		return bak, "已移除 Antigravity 的 MeowPet 插件目录", os.RemoveAll(target.ConfigPath)
+	case "claude-code":
+		return e.disconnectClaudeCode(target.ConfigPath)
+	case "cursor":
+		return e.disconnectCursor(target.ConfigPath)
+	case "opencode":
+		return e.disconnectOpenCode(target.ConfigPath)
 	case "codex":
+		agentsPath := filepath.Join(filepath.Dir(target.ConfigPath), "AGENTS.md")
 		raw, err := os.ReadFile(target.ConfigPath)
 		if errors.Is(err, os.ErrNotExist) {
+			_ = removeCompanionAgentsMD(agentsPath)
 			return "", "配置文件不存在，无需清理", nil
 		}
 		if err != nil {
 			return "", "", err
 		}
-		bak, err := e.createAgentBackup(cid, target.ConfigPath)
+		bak, err := e.createAgentBackup("codex", target.ConfigPath)
 		if err != nil {
 			return "", "", err
 		}
+		_, _ = e.createAgentBackup("codex-agents", agentsPath)
 		cleaned := stripMeowFromCodexTOML(string(raw))
-		if strings.TrimSpace(cleaned) != "" {
-			cleaned += "\n"
+		if err := atomicWriteFile(target.ConfigPath, []byte(iff(strings.TrimSpace(cleaned) != "", cleaned+"\n", ""))); err != nil {
+			return "", "", err
 		}
-		return bak, "已从 Codex 配置无损移除 MeowPet", atomicWriteFile(target.ConfigPath, []byte(cleaned))
+		return bak, "已从 Codex 配置无损移除 MeowPet", removeCompanionAgentsMD(agentsPath)
 	case "qoder", "workbuddy":
-		raw, err := os.ReadFile(target.ConfigPath)
-		if errors.Is(err, os.ErrNotExist) {
+		bak, existed, err := e.editJSONConfig(cid, target.ConfigPath, true, removeStandardMCPServer)
+		if !existed {
 			return "", "配置文件不存在，无需清理", nil
 		}
-		if err != nil {
-			return "", "", err
-		}
-		root := map[string]any{}
-		if len(bytes.TrimSpace(raw)) > 0 {
-			if jerr := json.Unmarshal(stripJSONComments(raw), &root); jerr != nil {
-				return "", "", fmt.Errorf("现有配置文件解析失败，已中止修改: %w", jerr)
-			}
-		}
-		bak, err := e.createAgentBackup(cid, target.ConfigPath)
-		if err != nil {
-			return "", "", err
-		}
-		if srvs, ok := root["mcpServers"].(map[string]any); ok {
-			delete(srvs, "meowpet")
-			delete(srvs, "meow-pet")
-			root["mcpServers"] = srvs
-		}
-		return bak, fmt.Sprintf("已从 %s 配置移除 MeowPet", target.Name), atomicWriteJSON(target.ConfigPath, root)
+		return bak, fmt.Sprintf("已从 %s 配置移除 MeowPet", target.Name), err
 	}
 	return "", "", errors.New("未知客户端类型")
 }

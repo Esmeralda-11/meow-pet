@@ -36,6 +36,7 @@ fi
 # 1. 新增文件 <= 450 行硬上限
 KNOWN_NEW_FILES=(
   "desktop/agent_registry.go" "desktop/agent_registry_test.go"
+  "desktop/agent_writers.go" "desktop/agent_writers_test.go"
   "desktop/companion.go" "desktop/companion_test.go" "desktop/sound_asset.go"
   "desktop/fleet.go" "desktop/fleet_test.go" "desktop/atlas_cache.go"
   "desktop/darwin_internal.h" "desktop/atlas_darwin.m" "desktop/window_pool_darwin.m"
