@@ -4,7 +4,7 @@ import {
   MAX_REF_PHOTOS, PHOTO_TAG_OPTIONS,
   DEFAULT_PROPORTION_ID, PROPORTION_PRESETS, getProportionPreset,
   STYLE_PRESETS, getStylePreset, BATCH_META, POSE_SLOTS, POSE_INDEX_BY_KEY,
-  PREVIEW_MODES, AGENT_DEFAULTS, normalizeAgentItem, selectLockedFramesForBatch,
+  PREVIEW_MODES, normalizeAgentItem, selectLockedFramesForBatch,
   buildBatchPrompt, buildSingleCellPrompt, buildSinglePosePrompt, composeReferencePngDataUrl,
   h, toDataUrl, extractPoseUrl, isSupportedImageFile, loadImage, readFileAsDataURL, detectAlphaBounds,
   copyTextSafe, sampleDominantCatColor, translateFriendlyError,
@@ -2598,7 +2598,11 @@ async function mutateAgentConnection(action, id, name, force = false) {
 function renderAgentsList(rawItems) {
   const listEl = $('agents-list');
   listEl.innerHTML = '';
-  const items = rawItems.length > 0 ? rawItems : Object.keys(AGENT_DEFAULTS).map((id) => ({ id, ...AGENT_DEFAULTS[id] }));
+  const items = Array.isArray(rawItems) ? rawItems : [];
+  if (items.length === 0) {
+    listEl.appendChild(h('div', { className: 'agent-row' }, h('span', { className: 'quiet-note' }, '暂未检测到可联动客户端，请点右上角刷新重试')));
+    return;
+  }
   for (const raw of items) {
     const { id, name, isGuide, connected, pathDrift, managedByMagpie, snippet, subNote, badge } = normalizeAgentItem(raw);
     const makeCopyBtn = (cls, label, msg) => {

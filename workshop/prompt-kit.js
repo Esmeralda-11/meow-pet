@@ -574,31 +574,18 @@ export const PREVIEW_MODES = [
   { id: 'sleep', label: '熟睡' },
 ];
 
-export const AGENT_DEFAULTS = {
-  antigravity: { name: 'Antigravity', mode: 'plugin', snippet: '{\n  "mcpServers": {\n    "meowpet": { "command": "MeowPet", "args": ["mcp"] }\n  }\n}' },
-  codex: { name: 'Codex', mode: 'direct', snippet: '[mcp_servers.meowpet]\ncommand = "MeowPet"\nargs = ["mcp"]' },
-  qoder: { name: 'Qoder', mode: 'direct', snippet: '{\n  "mcpServers": {\n    "meowpet": { "command": "MeowPet", "args": ["mcp"] }\n  }\n}' },
-  workbuddy: { name: 'WorkBuddy', mode: 'direct', snippet: '{\n  "mcpServers": {\n    "meowpet": { "command": "MeowPet", "args": ["mcp"] }\n  }\n}' },
-  doubao: {
-    name: '豆包', mode: 'guide',
-    note: '网页端与独立端暂无标准本地配置文件，不做静默写入',
-    snippet: '豆包联动说明：\n1. 工坊生图联动：在工坊「制作猫咪」下载参考图并复制指令发给豆包，出图后粘贴回工坊自动去底上桌。\n2. 本地工具联动（支持自定义本地工具的桌面版）：命令填本机 MeowPet 可执行文件路径，参数填 mcp。',
-  },
-};
-
 export function normalizeAgentItem(it = {}) {
-  const id = String(it.id || it.client || it.agentId || '').toLowerCase();
-  const def = AGENT_DEFAULTS[id] || {};
-  const name = it.name || it.label || def.name || id;
-  const rawMode = String(it.mode || def.mode || 'direct').toLowerCase();
+  const id = String(it.id || it.client || it.agentId || '').trim().toLowerCase();
+  const name = String(it.name || it.displayName || it.label || id).trim() || id;
+  const rawMode = String(it.mode || 'mcp').trim().toLowerCase();
   const isGuide = rawMode === 'guide' || rawMode === 'guided';
   const connected = Boolean(it.connected ?? (it.status === 'connected' || it.status === 'path_drift'));
   const pathDrift = Boolean(it.pathDrift ?? it.drift ?? it.status === 'path_drift');
   const managedByMagpie = Boolean(it.managedByMagpie ?? it.magpieManaged ?? it.status === 'magpie');
   const installed = Boolean(it.installed ?? it.detected ?? connected);
   const rawSnip = it.snippet ?? it.configSnippet ?? it.mcpSnippet ?? it.guideText ?? it.guide ?? it.copyText ?? '';
-  const snippet = (typeof rawSnip === 'object' && rawSnip !== null ? JSON.stringify(rawSnip, null, 2) : String(rawSnip || '')).trim() || def.snippet || '';
-  const rawNote = it.note || it.message || it.detail || it.description || it.hint || def.note || '';
+  const snippet = (typeof rawSnip === 'object' && rawSnip !== null ? JSON.stringify(rawSnip, null, 2) : String(rawSnip || '')).trim();
+  const rawNote = it.note || it.message || it.detail || it.description || it.hint || '';
   const subNote = rawNote || (!isGuide && pathDrift ? '原程序位置已移动或删除，点右侧按钮更新即可恢复' : (!isGuide && connected ? '已正常联动，无需额外配置' : (it.configPath || '')));
   let badge = { text: '未检测到', cls: 'is-missing', dot: false };
   if (!isGuide && pathDrift) badge = { text: '位置已变动', cls: 'is-drift', dot: false };

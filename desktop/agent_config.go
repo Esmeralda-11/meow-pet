@@ -464,35 +464,13 @@ func (env AgentEnv) Status() AgentStatusResponse {
 	e := env.normalized()
 	realHome, _ := os.UserHomeDir()
 	isRealHome := e.HomeDir != "" && realHome != "" && pathsEqualForOS(e.HomeDir, realHome, e.GOOS)
-	bundles := map[string]string{"antigravity": "Antigravity.app", "codex": "Codex.app", "qoder": "Qoder.app", "workbuddy": "WorkBuddy.app", "doubao": "Doubao.app"}
 	hasApp := func(id string) bool {
-		return (e.HomeDir != "" && dirExists(filepath.Join(e.HomeDir, "Applications", bundles[id]))) || (isRealHome && findInstalledClientAppPath(id) != "")
+		if FindInstalledClientAppPathForOS(id, e.HomeDir, e.GOOS) != "" {
+			return true
+		}
+		return isRealHome && strings.EqualFold(e.GOOS, runtime.GOOS) && FindInstalledClientAppPath(id) != ""
 	}
 	globalMag := e.HomeDir != "" && (dirExists(filepath.Join(e.HomeDir, ".config", "magpie")) || fileExistsRegular(filepath.Join(e.HomeDir, ".config", "magpie", "library.json")))
-
-	agyDir := filepath.Join(e.HomeDir, ".gemini", "config", "plugins", "meow-pet")
-	agyInst := dirExists(filepath.Join(e.HomeDir, ".gemini", "config", "plugins")) || dirExists(filepath.Join(e.HomeDir, ".gemini", "antigravity")) || hasApp("antigravity")
-	agyConn, agyDrift := false, false
-	if dirExists(agyDir) {
-		c1, d1 := inspectJSONMCPFileForOS(filepath.Join(agyDir, ".mcp.json"), e.ExecutablePath, e.GOOS)
-		c2, d2 := inspectJSONMCPFileForOS(filepath.Join(agyDir, "mcp_config.json"), e.ExecutablePath, e.GOOS)
-		if c1 {
-			agyConn, agyDrift = true, d1
-		} else if c2 {
-			agyConn, agyDrift = true, d2
-		}
-	}
-	agyMag := isTargetManagedByMagpie(filepath.Join(agyDir, ".mcp.json"), globalMag) || isSymlinkToMagpie(agyDir)
-	codexCfg := filepath.Join(e.HomeDir, ".codex", "config.toml")
-	codexRaw, _ := os.ReadFile(codexCfg)
-	codexConn, codexDrift := inspectCodexTOMLWithDirForOS(string(codexRaw), e.ExecutablePath, filepath.Dir(codexCfg), e.GOOS)
-	codexMag := isTargetManagedByMagpie(codexCfg, globalMag)
-	qoderCfg := filepath.Join(e.HomeDir, ".qoder", "mcp.json")
-	qoderConn, qoderDrift := inspectJSONMCPFileForOS(qoderCfg, e.ExecutablePath, e.GOOS)
-	qoderMag := isTargetManagedByMagpie(qoderCfg, globalMag)
-	wbCfg := filepath.Join(e.HomeDir, ".workbuddy", "mcp.json")
-	wbConn, wbDrift := inspectJSONMCPFileForOS(wbCfg, e.ExecutablePath, e.GOOS)
-	wbMag := isTargetManagedByMagpie(wbCfg, globalMag)
 
 	dtl := func(inst, conn, drift, mag bool) string {
 		if mag && !conn {
@@ -509,14 +487,90 @@ func (env AgentEnv) Status() AgentStatusResponse {
 		}
 		return "本机暂未检测到配置目录，仍可写入或复制配置片段"
 	}
-	clients := []AgentClientStatus{
-		{ID: "antigravity", Name: "Antigravity", Mode: "plugin", Installed: agyInst, Connected: agyConn, PathDrift: agyDrift, ManagedByMagpie: agyMag, ConfigPath: agyDir, Detail: dtl(agyInst, agyConn, agyDrift, agyMag), Snippet: buildJSONSnippet("antigravity", e.ExecutablePath, e.Port)},
-		{ID: "codex", Name: "Codex", Mode: "direct", Installed: dirExists(filepath.Join(e.HomeDir, ".codex")) || hasApp("codex"), Connected: codexConn, PathDrift: codexDrift, ManagedByMagpie: codexMag, ConfigPath: codexCfg, Detail: dtl(dirExists(filepath.Join(e.HomeDir, ".codex")), codexConn, codexDrift, codexMag), Snippet: buildCodexBlock(e.ExecutablePath, e.Port)},
-		{ID: "qoder", Name: "Qoder", Mode: "direct", Installed: dirExists(filepath.Join(e.HomeDir, ".qoder")) || hasApp("qoder"), Connected: qoderConn, PathDrift: qoderDrift, ManagedByMagpie: qoderMag, ConfigPath: qoderCfg, Detail: dtl(dirExists(filepath.Join(e.HomeDir, ".qoder")), qoderConn, qoderDrift, qoderMag), Snippet: buildJSONSnippet("qoder", e.ExecutablePath, e.Port)},
-		{ID: "workbuddy", Name: "WorkBuddy", Mode: "direct", Installed: dirExists(filepath.Join(e.HomeDir, ".workbuddy")) || hasApp("workbuddy"), Connected: wbConn, PathDrift: wbDrift, ManagedByMagpie: wbMag, ConfigPath: wbCfg, Detail: dtl(dirExists(filepath.Join(e.HomeDir, ".workbuddy")), wbConn, wbDrift, wbMag), Snippet: buildJSONSnippet("workbuddy", e.ExecutablePath, e.Port)},
-		{ID: "doubao", Name: "豆包", Mode: "guide", Installed: dirExists(filepath.Join(e.HomeDir, ".doubao")) || hasApp("doubao"), Detail: "网页端与独立端暂无标准本地配置文件，不做静默写入", Snippet: fmt.Sprintf("豆包引导：打开喵宠工坊 http://127.0.0.1:%d/workshop 复制立绘提示词发给豆包生图，再粘贴回工坊上桌。", e.Port)},
+
+	specs := AllAgentSpecs()
+	clients := make([]AgentClientStatus, 0, len(specs))
+	anyMagpie := globalMag
+
+	for _, spec := range specs {
+		if !spec.WorkshopVisible {
+			continue
+		}
+		hasCfgDir := HasInstalledClientConfigDir(spec.ID, e.HomeDir)
+		installed := hasCfgDir || hasApp(spec.ID)
+		var cfgPath string
+		if spec.ConfigRelPath != "" && e.HomeDir != "" {
+			cfgPath = filepath.Join(e.HomeDir, filepath.FromSlash(spec.ConfigRelPath))
+		}
+
+		if spec.Mode == "guide" {
+			exeCmd := QuoteCommandPath(firstNonEmpty(e.ExecutablePath, "MeowPet"), e.GOOS)
+			clients = append(clients, AgentClientStatus{
+				ID:        spec.ID,
+				Name:      spec.DisplayName,
+				Mode:      spec.Mode,
+				Installed: installed,
+				Detail:    "网页端与独立端暂无标准本地配置文件，不做静默写入",
+				Snippet:   fmt.Sprintf("豆包伴读接入：支持自定义本地工具的客户端可配置 MCP 命令 %s（参数 mcp），或由脚本向 http://127.0.0.1:%d/api/event 推送伴读状态事件。", exeCmd, e.Port),
+			})
+			continue
+		}
+
+		conn, drift, mag := false, false, false
+		var snippet string
+		switch spec.ID {
+		case "antigravity":
+			if cfgPath != "" && dirExists(cfgPath) {
+				c1, d1 := inspectJSONMCPFileForOS(filepath.Join(cfgPath, ".mcp.json"), e.ExecutablePath, e.GOOS)
+				c2, d2 := inspectJSONMCPFileForOS(filepath.Join(cfgPath, "mcp_config.json"), e.ExecutablePath, e.GOOS)
+				if c1 {
+					conn, drift = true, d1
+				} else if c2 {
+					conn, drift = true, d2
+				}
+			}
+			if cfgPath != "" {
+				mag = isTargetManagedByMagpie(filepath.Join(cfgPath, ".mcp.json"), globalMag) || isSymlinkToMagpie(cfgPath)
+			}
+			snippet = buildJSONSnippet(spec.ID, e.ExecutablePath, e.Port)
+		case "codex":
+			if cfgPath != "" {
+				codexRaw, _ := os.ReadFile(cfgPath)
+				conn, drift = inspectCodexTOMLWithDirForOS(string(codexRaw), e.ExecutablePath, filepath.Dir(cfgPath), e.GOOS)
+				mag = isTargetManagedByMagpie(cfgPath, globalMag)
+			}
+			snippet = buildCodexBlock(e.ExecutablePath, e.Port)
+		default:
+			if cfgPath != "" {
+				conn, drift = inspectJSONMCPFileForOS(cfgPath, e.ExecutablePath, e.GOOS)
+				mag = isTargetManagedByMagpie(cfgPath, globalMag)
+			}
+			snippet = buildJSONSnippet(spec.ID, e.ExecutablePath, e.Port)
+		}
+		if mag {
+			anyMagpie = true
+		}
+		clients = append(clients, AgentClientStatus{
+			ID:              spec.ID,
+			Name:            spec.DisplayName,
+			Mode:            spec.Mode,
+			Installed:       installed,
+			Connected:       conn,
+			PathDrift:       drift,
+			ManagedByMagpie: mag,
+			ConfigPath:      cfgPath,
+			Detail:          dtl(installed, conn, drift, mag),
+			Snippet:         snippet,
+		})
 	}
-	return AgentStatusResponse{OK: true, ExecutablePath: e.ExecutablePath, InApplications: e.isInApplications(), Platform: e.GOOS, MagpieDetected: globalMag || agyMag || codexMag || qoderMag || wbMag, Clients: clients}
+	return AgentStatusResponse{
+		OK:             true,
+		ExecutablePath: e.ExecutablePath,
+		InApplications: e.isInApplications(),
+		Platform:       e.GOOS,
+		MagpieDetected: anyMagpie,
+		Clients:        clients,
+	}
 }
 
 func (e AgentEnv) createAgentBackup(clientID, targetPath string) (string, error) {

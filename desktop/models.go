@@ -30,7 +30,6 @@ type PetSettings struct {
 	ShowStatusPill     bool    `json:"showStatusPill"`
 	SoundOn            bool    `json:"soundOn"`
 	ClickThroughLocked bool    `json:"clickThroughLocked"`
-	ClientFilter       string  `json:"clientFilter"`
 
 	SettingsVersion      int  `json:"settingsVersion,omitempty"`
 	PerchOnWindows       bool `json:"perchOnWindows"`
@@ -45,7 +44,7 @@ func DefaultPetSettings() PetSettings {
 		PackID: "dahei", VariantID: "dahei", PetHidden: false, TrayHidden: false,
 		Roam: "free", Temperament: "daily", MainScale: 1.0,
 		ShowSpeechBubble: true, ShowStatusPill: true,
-		SoundOn: false, ClickThroughLocked: false, ClientFilter: "auto",
+		SoundOn: false, ClickThroughLocked: false,
 		SettingsVersion: 2, PerchOnWindows: true, PowerSaverFps: 60, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: false,
 	}
 }
@@ -64,11 +63,6 @@ func (s *PetSettings) Sanitize() {
 	case "quiet", "daily", "lively":
 	default:
 		s.Temperament = "daily"
-	}
-	switch s.ClientFilter {
-	case "auto", "antigravity", "codex", "qoder", "workbuddy", "doubao", "standalone":
-	default:
-		s.ClientFilter = "auto"
 	}
 	if s.PowerSaverFps != 24 && s.PowerSaverFps != 60 {
 		s.PowerSaverFps = 60
@@ -103,7 +97,6 @@ type PetSettingsPatch struct {
 	ShowStatusPill     *bool    `json:"showStatusPill"`
 	SoundOn            *bool    `json:"soundOn"`
 	ClickThroughLocked *bool    `json:"clickThroughLocked"`
-	ClientFilter       *string  `json:"clientFilter"`
 
 	PerchOnWindows       *bool `json:"perchOnWindows"`
 	PowerSaverFps        *int  `json:"powerSaverFps"`
@@ -145,9 +138,6 @@ func (p PetSettingsPatch) Apply(t *PetSettings) {
 	}
 	if p.ClickThroughLocked != nil {
 		t.ClickThroughLocked = *p.ClickThroughLocked
-	}
-	if p.ClientFilter != nil {
-		t.ClientFilter = *p.ClientFilter
 	}
 	if p.PerchOnWindows != nil {
 		t.PerchOnWindows = *p.PerchOnWindows

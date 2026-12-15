@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -543,22 +542,32 @@ func (b *BridgeServer) finishPackMutation(w http.ResponseWriter, pack PetPack, v
 
 func detectWorkshopCapabilities() map[string]any {
 	home, _ := os.UserHomeDir()
-	hasDir := func(name string) bool {
-		if home == "" {
-			return false
-		}
-		st, err := os.Stat(filepath.Join(home, name))
-		return err == nil && st.IsDir()
-	}
 	agyBin, _ := exec.LookPath("agy")
-	clients := []map[string]any{
-		{"id": "antigravity", "name": "Antigravity", "mode": "guided", "installed": findInstalledClientAppPath("antigravity") != "" || agyBin != "" || hasDir(".gemini"), "ready": true, "canOpenApp": findInstalledClientAppPath("antigravity") != ""},
-		{"id": "workbuddy", "name": "WorkBuddy", "mode": "guided", "installed": findInstalledClientAppPath("workbuddy") != "" || hasDir(".workbuddy"), "ready": true, "canOpenApp": findInstalledClientAppPath("workbuddy") != ""},
-		{"id": "qoder", "name": "Qoder", "mode": "guided", "installed": findInstalledClientAppPath("qoder") != "" || hasDir(".qoder"), "ready": true, "canOpenApp": findInstalledClientAppPath("qoder") != ""},
-		{"id": "codex", "name": "Codex", "mode": "guided", "installed": findInstalledClientAppPath("codex") != "" || hasDir(".codex"), "ready": true, "canOpenApp": findInstalledClientAppPath("codex") != ""},
-		{"id": "doubao", "name": "豆包", "mode": "guided", "installed": findInstalledClientAppPath("doubao") != "", "ready": true, "canOpenApp": true},
-		{"id": "web", "name": "其他画图", "mode": "guided", "installed": true, "ready": true, "canOpenApp": false},
+	specs := AllAgentSpecs()
+	clients := make([]map[string]any, 0, len(specs)+1)
+	for _, spec := range specs {
+		appPath := FindInstalledClientAppPath(spec.ID)
+		installed := appPath != "" || HasInstalledClientConfigDir(spec.ID, home)
+		if spec.ID == "antigravity" && agyBin != "" {
+			installed = true
+		}
+		canOpen := appPath != ""
+		if spec.ID == "doubao" {
+			canOpen = true
+		}
+		clients = append(clients, map[string]any{
+			"id":         spec.ID,
+			"name":       spec.DisplayName,
+			"mode":       "guided",
+			"installed":  installed,
+			"ready":      true,
+			"canOpenApp": canOpen,
+		})
 	}
+	clients = append(clients, map[string]any{
+		"id": "web", "name": "其他画图", "mode": "guided",
+		"installed": true, "ready": true, "canOpenApp": false,
+	})
 	return map[string]any{
 		"ok": true, "platform": runtime.GOOS, "engine": EngineName, "version": AppVersion,
 		"singleImage2": true, "batchSlice2x2": true, "pythonReady": true, "agyAvailable": agyBin != "", "agyPath": agyBin, "clients": clients,

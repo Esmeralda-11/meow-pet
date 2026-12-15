@@ -510,79 +510,12 @@ func dirExists(p string) bool {
 	return err == nil && st.IsDir()
 }
 
-func findInstalledClientAppPath(clientID string) string {
-	norm := strings.ToLower(strings.TrimSpace(clientID))
-	home, _ := os.UserHomeDir()
-	if runtime.GOOS == "darwin" {
-		var appNames []string
-		switch norm {
-		case "antigravity":
-			appNames = []string{"Antigravity.app"}
-		case "workbuddy":
-			appNames = []string{"WorkBuddy.app", "WorkBuddy AI.app"}
-		case "qoder":
-			appNames = []string{"Qoder.app"}
-		case "codex":
-			appNames = []string{"Codex.app"}
-		case "doubao":
-			appNames = []string{"Doubao.app", "豆包.app"}
-		}
-		roots := []string{"/Applications"}
-		if home != "" {
-			roots = append(roots, filepath.Join(home, "Applications"))
-		}
-		for _, r := range roots {
-			for _, n := range appNames {
-				if cand := filepath.Join(r, n); dirExists(cand) {
-					return cand
-				}
-			}
-		}
-		return ""
-	}
-	localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
-	if localAppData == "" && home != "" {
-		localAppData = filepath.Join(home, "AppData", "Local")
-	}
-	var relCands []string
-	switch norm {
-	case "antigravity":
-		relCands = []string{filepath.Join("Programs", "Antigravity", "Antigravity.exe"), filepath.Join("Antigravity", "Antigravity.exe")}
-	case "workbuddy":
-		relCands = []string{filepath.Join("Programs", "WorkBuddy", "WorkBuddy.exe"), filepath.Join("WorkBuddy", "WorkBuddy.exe")}
-	case "qoder":
-		relCands = []string{filepath.Join("Programs", "Qoder", "Qoder.exe"), filepath.Join("Qoder", "Qoder.exe")}
-	case "codex":
-		relCands = []string{filepath.Join("Programs", "Codex", "Codex.exe"), filepath.Join("Codex", "Codex.exe")}
-	case "doubao":
-		relCands = []string{filepath.Join("Doubao", "Doubao.exe"), filepath.Join("Doubao", "Application", "Doubao.exe")}
-	default:
-		return ""
-	}
-	for _, root := range []string{localAppData, os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("APPDATA")} {
-		if strings.TrimSpace(root) == "" {
-			continue
-		}
-		for _, rel := range relCands {
-			if cand := filepath.Join(root, rel); fileExistsRegular(cand) {
-				return cand
-			}
-		}
-	}
-	return ""
-}
-
-func isAllowedWorkshopAppID(id string) bool {
-	switch strings.ToLower(strings.TrimSpace(id)) {
-	case "", "antigravity", "workbuddy", "qoder", "codex", "doubao", "web":
-		return true
-	default:
-		return false
-	}
-}
-
 func validateOpenAppRequest(appID, clientID, rawURL string) (string, string, error) {
-	if !isAllowedWorkshopAppID(appID) || !isAllowedWorkshopAppID(clientID) {
+	isAllowedTarget := func(id string) bool {
+		norm := strings.ToLower(strings.TrimSpace(id))
+		return norm == "" || norm == "web" || IsRegisteredClientID(norm)
+	}
+	if !isAllowedTarget(appID) || !isAllowedTarget(clientID) {
 		return "", "", fmt.Errorf("不支持的客户端标识")
 	}
 	normApp := strings.ToLower(firstNonEmpty(appID, clientID))
@@ -625,7 +558,7 @@ func openExternalClientApp(clientID, targetURL string) (bool, error) {
 	if validURL != "" {
 		return openURLInBrowser(validURL), nil
 	}
-	if appPath := findInstalledClientAppPath(norm); appPath != "" {
+	if appPath := FindInstalledClientAppPath(norm); appPath != "" {
 		var cmd *exec.Cmd
 		if runtime.GOOS == "darwin" {
 			cmd = exec.Command("open", appPath)

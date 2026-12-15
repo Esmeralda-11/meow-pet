@@ -105,8 +105,6 @@ type SpriteAtlas struct {
 	rowValidCols                      [][]int
 	fallbackRow, fallbackCol          int
 	frameCache                        map[uint64]*image.NRGBA
-	gpuPremul                         []byte
-	gpuW, gpuH, gpuCols, gpuRows      int
 }
 
 func buildSpriteAtlasInstance(atlasID uint64, v PetVariant, src *image.NRGBA) *SpriteAtlas {
@@ -216,20 +214,8 @@ func (a *SpriteAtlas) GPUPremulSheet() (rgba []byte, imgW, imgH, cols, rows, cel
 	if a == nil || a.sheet == nil {
 		return nil, 0, 0, 0, 0, 0, 0
 	}
-	a.mu.Lock()
-	if len(a.gpuPremul) > 0 {
-		rgba, imgW, imgH, cols, rows, cellW, cellH = a.gpuPremul, a.gpuW, a.gpuH, a.gpuCols, a.gpuRows, a.CellW, a.CellH
-		a.mu.Unlock()
-		return
-	}
-	a.mu.Unlock()
-
 	gCols, gRows := maxInt(1, a.Cols), maxInt(1, a.Rows)
 	buf, w, h := premultiplyNRGBAToRGBA(a.sheet)
-
-	a.mu.Lock()
-	a.gpuPremul, a.gpuW, a.gpuH, a.gpuCols, a.gpuRows = buf, w, h, gCols, gRows
-	a.mu.Unlock()
 	return buf, w, h, gCols, gRows, a.CellW, a.CellH
 }
 
