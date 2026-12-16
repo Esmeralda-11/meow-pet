@@ -6,65 +6,7 @@ package main
 #cgo CFLAGS: -x objective-c -fobjc-arc
 #cgo LDFLAGS: -framework Cocoa -framework QuartzCore -framework CoreGraphics
 
-#include <stdlib.h>
-#include <stdint.h>
-
-typedef struct {
-    uint64_t atlasID;
-    int gpuRow;
-    int gpuCol;
-    int mirrored;
-    float tiltRad;
-    float drawX;
-    float drawY;
-    float drawW;
-    float drawH;
-    float shadowCX;
-    float shadowCY;
-    float shadowRX;
-    float shadowRY;
-    float shadowAlpha;
-} MeowActorLayerDesc;
-
-typedef struct {
-    int kind;
-    float cx;
-    float cy;
-    float size;
-    float alpha;
-} MeowParticleDesc;
-
-typedef struct {
-    int winX, winY, winW, winH;
-    int moveWindow;
-    int hidden;
-    int locked;
-    MeowActorLayerDesc mainActor;
-    float mainHeadX;
-    float mainHeadY;
-    int mainDotR, mainDotG, mainDotB;
-    const char *speech;
-    const char *badge;
-    int particleCount;
-    const MeowParticleDesc *particles;
-} MeowSceneFrame;
-
-void meowDarwinInitAndRun(const void *iconBytes, int iconLen);
-void meowDarwinStop(void);
-void meowDarwinRequestSync(void);
-void meowDarwinRequestResetPos(void);
-void meowDarwinUploadAtlas(uint64_t atlasID, const void *premulRGBA, int imgW, int imgH, int cols, int rows, int cellW, int cellH);
-void meowDarwinReleaseAtlas(uint64_t atlasID);
-void meowDarwinPresentScene(const MeowSceneFrame *scene, const MeowParticleDesc *particles);
-void meowDarwinSetTrayIcon(const void *rgbaPixels, int width, int height, const char *tooltip, int trayHidden);
-void meowDarwinSetTimerMs(int intervalMs);
-void meowDarwinGetPrimaryWorkArea(double *l, double *t, double *r, double *b);
-void meowDarwinGetVirtualBounds(double *l, double *t, double *r, double *b);
-void meowDarwinGetMonitorWorkArea(double px, double py, double *l, double *t, double *r, double *b);
-int  meowDarwinGetCursorPos(double *px, double *py);
-int  meowDarwinGetActiveWindowTopBar(double *l, double *r, double *topY);
-void meowDarwinShowContextMenu(const char *menuJSON, int fromStatusItem);
-void meowDarwinOpenURL(const char *urlStr);
+#include "darwin_internal.h"
 */
 import "C"
 
@@ -111,13 +53,12 @@ type OverlayHost struct {
 	trayHidden  bool
 	traySynced  bool
 
-	draggingBody  *CatActor
-	lastTick      time.Time
-	timerMs       int
-	isHidden      bool
-	isLocked      bool
-	speechText    string
-	speechClearAt float64
+	draggingBody *CatActor
+	lastTick     time.Time
+	timerMs      int
+	isHidden     bool
+	isLocked     bool
+	hudTracker   HUDTracker
 
 	hitMu       sync.RWMutex
 	lastMainHit actorHitEntry
@@ -323,6 +264,75 @@ func goDarwinOnResetPos() {
 	o.renderFrame()
 }
 
+//export goDarwinPlaceHUD
+func goDarwinPlaceHUD(
+	headX, headTopY C.double,
+	catL, catT, catR, catB C.double,
+	workL, workT, workR, workB C.double,
+	w, h C.double, isAttention C.int,
+	outX, outY, outTailX *C.double, outShowTail *C.int,
+) {
+	p := ComputeHUDPlacement(HUDPlacementInput{
+		HeadX: float64(headX), HeadTopY: float64(headTopY),
+		CatLeft: float64(catL), CatTop: float64(catT), CatRight: float64(catR), CatBottom: float64(catB),
+		WorkLeft: float64(workL), WorkTop: float64(workT), WorkRight: float64(workR), WorkBottom: float64(workB),
+		Width: float64(w), Height: float64(h), IsAttention: isAttention != 0,
+	})
+	if outX != nil {
+		*outX = C.double(p.X)
+	}
+	if outY != nil {
+		*outY = C.double(p.Y)
+	}
+	if outTailX != nil {
+		*outTailX = C.double(p.TailX)
+	}
+	if outShowTail != nil {
+		*outShowTail = C.int(iff(p.ShowTail, 1, 0))
+	}
+}
+
+//export goDarwinHUDAction
+func goDarwinHUDAction(action C.int, revision C.uint64_t) {
+	o := currentDarwinHost()
+	if o == nil {
+		return
+	}
+	act, rev := int(action), uint64(revision)
+	if act == int(C.MEOW_HUD_ACTION_DISMISS) {
+		go o.ctrl.DismissCompanionAttention(rev)
+		return
+	}
+	if act == int(C.MEOW_HUD_ACTION_ACTIVATE) {
+		go o.activateHostOrFallback(rev)
+	}
+}
+
+func (o *OverlayHost) activateHostOrFallback(rev uint64) {
+	rs := o.ctrl.RenderState()
+	if !rs.Attention.Visible && normalizeStatus(rs.Status) != "ATTENTION" {
+		return
+	}
+	if rev != 0 && rs.Attention.Revision != 0 && rs.Attention.Revision != rev {
+		return
+	}
+	targets := ResolveHostActivationTargets(rs.Attention)
+	cCSV := C.CString(strings.Join(targets.DarwinBundleIDs, ","))
+	ok := C.meowDarwinActivateHostWindow(C.int(targets.TargetPID), cCSV)
+	C.free(unsafe.Pointer(cCSV))
+	if ok == 0 {
+		targetRev := rs.Attention.Revision
+		if targetRev == 0 {
+			targetRev = rev
+		}
+		o.hudTracker.NotifyActivateFailed(targetRev, time.Now())
+		o.RequestSync()
+		time.AfterFunc(HUDFallbackTipDuration+40*time.Millisecond, func() {
+			o.RequestSync()
+		})
+	}
+}
+
 func hitTestEntryFallbackBounds(entry actorHitEntry, x, y float64) bool {
 	if !isFiniteFloat(x) || !isFiniteFloat(y) {
 		return false
@@ -361,7 +371,6 @@ func goDarwinHitOpaque(px, py C.double) C.int {
 		}
 		return 0
 	}
-	// 全图异常无有效帧时允许命中包围盒自救，避免锁死右键菜单或拖拽自救
 	if hitTestEntryFallbackBounds(mainHit, x, y) {
 		return 1
 	}
@@ -453,10 +462,7 @@ func goDarwinMenuAction(action *C.char) {
 		v := !st.PerchOnWindows
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PerchOnWindows: &v})
 	case act == "toggle_roam":
-		next := "free"
-		if st.Roam == "free" {
-			next = "off"
-		}
+		next := iff(st.Roam == "free", "off", "free")
 		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{Roam: &next})
 	case act == "open_workshop":
 		u := C.CString(fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort()))
@@ -536,17 +542,13 @@ func (o *OverlayHost) syncFromController() {
 	o.mainBody.Scale = st.MainScale
 	o.mainBody.SetExternalStatus(snap.Status)
 
-	now := float64(time.Now().UnixNano()) / 1e9
-	if snap.SpeechText != "" && snap.SpeechText != o.speechText {
-		o.speechText = snap.SpeechText
-		o.speechClearAt = now + math.Max(4.8, float64(len([]rune(o.speechText)))*0.08+3.0)
-		o.mainBody.MarkDirty()
-	}
-
 	o.pruneStaleAtlases()
-	interactive := o.draggingBody != nil || o.mainBody.IsInteractiveMotion()
-	o.ensureTimer(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, true))
 	o.renderFrame()
+	nowT := time.Now()
+	nowSec := float64(nowT.UnixNano()) / 1e9
+	interactive := o.draggingBody != nil || o.mainBody.IsInteractiveMotion()
+	highFreq := o.mainBody.IsHighFreqActive(nowSec) || o.hudTracker.IsAnimating(nowT)
+	o.ensureTimer(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, highFreq))
 }
 
 func (o *OverlayHost) onTick() {
@@ -556,10 +558,6 @@ func (o *OverlayHost) onTick() {
 	nowT := time.Now()
 	dt, nowSec := nowT.Sub(o.lastTick).Seconds(), float64(nowT.UnixNano())/1e9
 	o.lastTick = nowT
-	if o.speechText != "" && o.speechClearAt > 0 && nowSec >= o.speechClearAt {
-		o.speechText, o.speechClearAt = "", 0
-		o.mainBody.MarkDirty()
-	}
 
 	rs := o.ctrl.RenderState()
 	st := rs.Settings
@@ -580,12 +578,14 @@ func (o *OverlayHost) onTick() {
 	}
 
 	o.mainBody.Step(dt, nowSec, st.Roam, st.Temperament)
+	hudAnim := o.hudTracker.IsAnimating(nowT)
+	hudDue := o.hudTracker.PollDue(rs, nowT)
 	interactive := o.draggingBody != nil || o.mainBody.IsInteractiveMotion()
-	highFreq := o.mainBody.IsHighFreqActive(nowSec) || o.speechText != ""
+	highFreq := o.mainBody.IsHighFreqActive(nowSec) || hudAnim
 	dirty := o.mainBody.IsVisuallyDirty()
 
 	o.ensureTimer(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, highFreq))
-	if dirty || interactive || o.speechText != "" {
+	if dirty || interactive || hudAnim || hudDue {
 		o.renderFrame()
 	}
 }
@@ -617,7 +617,8 @@ func (o *OverlayHost) renderFrame() {
 	if o.isHidden || o.mainBody == nil {
 		return
 	}
-	nowSec := float64(time.Now().UnixNano()) / 1e9
+	nowT := time.Now()
+	nowSec := float64(nowT.UnixNano()) / 1e9
 	rs := o.ctrl.RenderState()
 	st := rs.Settings
 
@@ -625,7 +626,6 @@ func (o *OverlayHost) renderFrame() {
 	mp := o.mainBody.CurrentPoseMode(nowSec, st.Temperament, false)
 	bl, bt, br, bb := o.mainBody.BoundsRect()
 
-	// 更新 O(1) 像素透明命中测试快照（含异常包围盒自救坐标）
 	o.hitMu.Lock()
 	o.lastMainHit = actorHitEntry{
 		atlas:      o.mainBody.Atlas,
@@ -635,37 +635,20 @@ func (o *OverlayHost) renderFrame() {
 	}
 	o.hitMu.Unlock()
 
-	speech, badge := "", ""
-	if st.ShowSpeechBubble {
-		speech = strings.TrimSpace(o.speechText)
-		if speech == "" && rs.ThinkingText != "" && isActiveWork(rs.Status) {
-			speech = "思考：" + strings.TrimSpace(rs.ThinkingText)
-		}
-	}
-	if st.ShowStatusPill {
-		badge = firstNonEmpty(rs.Badge, defaultBadgeForStatus(rs.Status))
-	}
-
-	// 计算紧凑内容包围盒（用于 NSPanel 窗口滞回稳定）
 	cMinX := math.Min(mp.DrawLeft-18, mp.ShadowX-mp.ShadowRX-10)
 	cMaxX := math.Max(mp.DrawLeft+float64(mp.DrawW)+18, mp.ShadowX+mp.ShadowRX+10)
 	cMinY := math.Min(mp.DrawTop-16, mp.ShadowY-mp.ShadowRY-10)
 	cMaxY := math.Max(mp.DrawTop+float64(mp.DrawH)+16, mp.ShadowY+mp.ShadowRY+12)
-	if speech != "" || badge != "" {
-		cMinX = math.Min(cMinX, mp.HeadX-156)
-		cMaxX = math.Max(cMaxX, mp.HeadX+156)
-		cMinY = math.Min(cMinY, mp.HeadTopY-116)
-	}
 	for _, p := range o.mainBody.Particles {
 		cMinX, cMaxX = math.Min(cMinX, p.X-p.Size-4), math.Max(cMaxX, p.X+p.Size+4)
 		cMinY, cMaxY = math.Min(cMinY, p.Y-p.Size-4), math.Max(cMaxY, p.Y+p.Size+4)
 	}
 
 	const (
-		bufferPad  = 192.0
-		safeMargin = 48.0
-		minWinW    = 520
-		minWinH    = 420
+		bufferPad  = 160.0
+		safeMargin = 40.0
+		minWinW    = 440
+		minWinH    = 360
 	)
 	idealW := maxInt(minWinW, ((int(math.Ceil(cMaxX-cMinX+bufferPad*2.0))+31)/32)*32)
 	idealH := maxInt(minWinH, ((int(math.Ceil(cMaxY-cMinY+bufferPad*2.0))+31)/32)*32)
@@ -692,7 +675,6 @@ func (o *OverlayHost) renderFrame() {
 	}
 
 	wx, wy := float64(o.winX), float64(o.winY)
-
 	pCount := 0
 	for _, p := range o.mainBody.Particles {
 		if pCount >= len(o.cPartBuf) {
@@ -709,35 +691,71 @@ func (o *OverlayHost) renderFrame() {
 		pCount++
 	}
 
-	dr, dg, db := statusDotRGB(rs.Status)
-	cs, cb := C.CString(speech), C.CString(badge)
-	defer func() {
-		C.free(unsafe.Pointer(cs))
-		C.free(unsafe.Pointer(cb))
-	}()
-
 	var scene C.MeowSceneFrame
-	scene.winX = C.int(o.winX)
-	scene.winY = C.int(o.winY)
-	scene.winW = C.int(o.canvasW)
-	scene.winH = C.int(o.canvasH)
+	scene.winX, scene.winY = C.int(o.winX), C.int(o.winY)
+	scene.winW, scene.winH = C.int(o.canvasW), C.int(o.canvasH)
 	scene.moveWindow = C.int(moveWindow)
 	scene.hidden = 0
 	if o.isLocked {
 		scene.locked = 1
 	}
 	scene.mainActor = buildCActorLayerDesc(o.mainBody.Atlas, mp, wx, wy)
-	scene.mainHeadX = C.float(mp.HeadX - wx)
-	scene.mainHeadY = C.float(mp.HeadTopY - wy)
-	scene.mainDotR, scene.mainDotG, scene.mainDotB = C.int(dr), C.int(dg), C.int(db)
-	scene.speech = cs
-	scene.badge = cb
 	scene.particleCount = C.int(pCount)
 	var partsPtr *C.MeowParticleDesc
 	if pCount > 0 {
 		partsPtr = &o.cPartBuf[0]
 	}
 	C.meowDarwinPresentScene(&scene, partsPtr)
+	o.presentHUD(rs, mp, bl, bt, br, bb, nowT)
+}
+
+func (o *OverlayHost) presentHUD(rs RenderSnapshot, mp PetPose, bl, bt, br, bb float64, nowT time.Time) {
+	isDark := C.meowDarwinIsDarkMode() != 0
+	vm, shouldChime, triggerEntrance := o.hudTracker.Eval(rs, nowT, "darwin", isDark)
+	if shouldChime {
+		if wav := AttentionChimeWAV(); len(wav) > 44 {
+			C.meowDarwinPlayChime(unsafe.Pointer(&wav[0]), C.int(len(wav)))
+		}
+	}
+	if !vm.Visible || vm.Mode == HUDModeNone {
+		var hid C.MeowHUDState
+		hid.hidden = 1
+		C.meowDarwinPresentHUD(&hid)
+		return
+	}
+
+	mon := getDarwinMonitorWork(mp.HeadX, mp.HeadTopY)
+	cTitle := C.CString(vm.Title)
+	cBody := C.CString(vm.Body)
+	cHint := C.CString(vm.UnlockHint)
+	cPill := C.CString(vm.PillText)
+	cBub := C.CString(vm.BubbleText)
+	defer func() {
+		C.free(unsafe.Pointer(cTitle))
+		C.free(unsafe.Pointer(cBody))
+		C.free(unsafe.Pointer(cHint))
+		C.free(unsafe.Pointer(cPill))
+		C.free(unsafe.Pointer(cBub))
+	}()
+
+	var hud C.MeowHUDState
+	hud.locked = C.int(iff(o.isLocked, 1, 0))
+	hud.mode = C.int(vm.Mode)
+	hud.isAttention = C.int(iff(vm.ShowAttention, 1, 0))
+	hud.collapsedToPill = C.int(iff(vm.CollapsedToPill, 1, 0))
+	hud.showCloseBtn = C.int(iff(vm.ShowCloseButton, 1, 0))
+	hud.triggerEntrance = C.int(iff(triggerEntrance, 1, 0))
+	hud.revision = C.uint64_t(vm.Revision)
+	hud.headX, hud.headTopY = C.double(mp.HeadX), C.double(mp.HeadTopY)
+	hud.catL, hud.catT, hud.catR, hud.catB = C.double(bl), C.double(bt), C.double(br), C.double(bb)
+	hud.workL, hud.workT, hud.workR, hud.workB = C.double(mon.Left), C.double(mon.Top), C.double(mon.Right), C.double(mon.Bottom)
+	hud.bgR, hud.bgG, hud.bgB = C.int(vm.Palette.Bg.R), C.int(vm.Palette.Bg.G), C.int(vm.Palette.Bg.B)
+	hud.borderR, hud.borderG, hud.borderB = C.int(vm.Palette.Border.R), C.int(vm.Palette.Border.G), C.int(vm.Palette.Border.B)
+	hud.dotR, hud.dotG, hud.dotB = C.int(vm.PillDot.R), C.int(vm.PillDot.G), C.int(vm.PillDot.B)
+	hud.textR, hud.textG, hud.textB = C.int(vm.Palette.Text.R), C.int(vm.Palette.Text.G), C.int(vm.Palette.Text.B)
+	hud.title, hud.body, hud.unlockHint = cTitle, cBody, cHint
+	hud.pillText, hud.bubbleText = cPill, cBub
+	C.meowDarwinPresentHUD(&hud)
 }
 
 func (o *OverlayHost) popupMenu(fromStatusItem bool) {
@@ -745,10 +763,7 @@ func (o *OverlayHost) popupMenu(fromStatusItem bool) {
 	items := BuildTrayMenuItems(snap)
 	jb, _ := json.Marshal(items)
 	cs := C.CString(string(jb))
-	fromInt := 0
-	if fromStatusItem {
-		fromInt = 1
-	}
+	fromInt := iff(fromStatusItem, 1, 0)
 	C.meowDarwinShowContextMenu(cs, C.int(fromInt))
 	C.free(unsafe.Pointer(cs))
 }

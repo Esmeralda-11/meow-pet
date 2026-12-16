@@ -9,72 +9,10 @@
 #include <math.h>
 #include <string.h>
 #include <unistd.h>
-
-typedef struct {
-    uint64_t atlasID;
-    int gpuRow;
-    int gpuCol;
-    int mirrored;
-    float tiltRad;
-    float drawX;
-    float drawY;
-    float drawW;
-    float drawH;
-    float shadowCX;
-    float shadowCY;
-    float shadowRX;
-    float shadowRY;
-    float shadowAlpha;
-} MeowActorLayerDesc;
-
-typedef struct {
-    int kind;
-    float cx;
-    float cy;
-    float size;
-    float alpha;
-} MeowParticleDesc;
-
-typedef struct {
-    int winX, winY, winW, winH;
-    int moveWindow;
-    int hidden;
-    int locked;
-    MeowActorLayerDesc mainActor;
-    float mainHeadX;
-    float mainHeadY;
-    int mainDotR, mainDotG, mainDotB;
-    const char *speech;
-    const char *badge;
-    int particleCount;
-    const MeowParticleDesc *particles;
-} MeowSceneFrame;
-
-extern void goDarwinOnReady(void);
-extern void goDarwinOnSync(void);
-extern void goDarwinOnResetPos(void);
-extern void goDarwinOnTick(void);
-extern int  goDarwinHitOpaque(double px, double py);
-extern void goDarwinPointerEvent(int kind, double px, double py);
-extern void goDarwinMenuAction(char *action);
+#include "darwin_internal.h"
 
 #define MEOW_MAX_SCREENS   16
 #define MEOW_MAX_PARTICLES 32
-
-typedef struct {
-    double frameL, frameT, frameR, frameB;
-    double workL, workT, workR, workB;
-} MeowScreenCacheEntry;
-
-typedef struct {
-    BOOL isDark;
-    NSColor *glassColor;
-    NSColor *borderColor;
-    NSColor *primaryText;
-    float shadowOpacity;
-    CGFloat shadowRadius;
-    CGSize shadowOffset;
-} MeowGlassPalette;
 
 static os_unfair_lock gScreenCacheLock = OS_UNFAIR_LOCK_INIT;
 static MeowScreenCacheEntry gCachedScreens[MEOW_MAX_SCREENS];
@@ -106,31 +44,18 @@ static BOOL meowDetectSystemDarkAppearance(void) {
     return (style && [style caseInsensitiveCompare:@"Dark"] == NSOrderedSame);
 }
 
-static MeowGlassPalette meowBuildGlassPalette(BOOL dark) {
-    MeowGlassPalette p;
-    p.isDark = dark;
-    if (dark) {
-        p.glassColor    = [NSColor colorWithSRGBRed:(28.0 / 255.0)  green:(29.0 / 255.0)  blue:(27.0 / 255.0)  alpha:0.88];
-        p.borderColor   = [NSColor colorWithSRGBRed:1.0             green:1.0             blue:1.0             alpha:0.14];
-        p.primaryText   = [NSColor colorWithSRGBRed:(245.0 / 255.0) green:(246.0 / 255.0) blue:(243.0 / 255.0) alpha:1.0];
-        p.shadowOpacity = 0.38f;
-        p.shadowRadius  = 10.0;
-        p.shadowOffset  = CGSizeMake(0.0, -3.0);
-    } else {
-        p.glassColor    = [NSColor colorWithSRGBRed:(252.0 / 255.0) green:(251.0 / 255.0) blue:(248.0 / 255.0) alpha:0.90];
-        p.borderColor   = [NSColor colorWithSRGBRed:(28.0 / 255.0)  green:(28.0 / 255.0)  blue:(30.0 / 255.0)  alpha:0.12];
-        p.primaryText   = [NSColor colorWithSRGBRed:(28.0 / 255.0)  green:(28.0 / 255.0)  blue:(30.0 / 255.0)  alpha:1.0];
-        p.shadowOpacity = 0.12f;
-        p.shadowRadius  = 7.0;
-        p.shadowOffset  = CGSizeMake(0.0, -2.0);
-    }
-    return p;
+int meowDarwinIsDarkMode(void) {
+    return meowDetectSystemDarkAppearance() ? 1 : 0;
 }
 
 static CGFloat meowPrimaryScreenHeightMain(void) {
     NSArray<NSScreen *> *screens = [NSScreen screens];
     if (screens.count == 0) return 900.0;
     return screens[0].frame.size.height;
+}
+
+double meowDarwinPrimaryScreenHeight(void) {
+    return (double)meowPrimaryScreenHeightMain();
 }
 
 static void meowRefreshFrontmostPIDOnMain(void) {
@@ -195,7 +120,6 @@ static CGImageRef meowCreatePremulCGImage(const uint8_t *rgba, int w, int h) {
 
 static void meowEnsureSharedTextures(void) {
     if (gShadowCGImage != NULL) return;
-    // 双层内浓外柔贴地接触阴影纹理：中心 62% 浓接触本影 + 外缘 38% 平滑余弦/Hermite 羽化半影
     enum { sw = 128, sh = 128 };
     uint8_t sbuf[sw * sh * 4];
     memset(sbuf, 0, sizeof(sbuf));
@@ -228,7 +152,6 @@ static void meowEnsureSharedTextures(void) {
     enum { pw = 48, ph = 48 };
     uint8_t pbuf[pw * ph * 4];
 
-    // 0: Heart (244, 102, 134)
     memset(pbuf, 0, sizeof(pbuf));
     for (int y = 0; y < ph; y++) {
         double ny = -(((double)y + 0.5 - 25.0) / 17.5);
@@ -249,7 +172,6 @@ static void meowEnsureSharedTextures(void) {
     }
     gParticleCGImages[0] = meowCreatePremulCGImage(pbuf, pw, ph);
 
-    // 1: Dust puff (215, 212, 204)
     memset(pbuf, 0, sizeof(pbuf));
     for (int y = 0; y < ph; y++) {
         double dy = ((double)y + 0.5 - 24.0) / 22.0;
@@ -269,7 +191,6 @@ static void meowEnsureSharedTextures(void) {
     }
     gParticleCGImages[1] = meowCreatePremulCGImage(pbuf, pw, ph);
 
-    // 2: Sleep "Z" glyph (186, 216, 255)
     memset(pbuf, 0, sizeof(pbuf));
     for (int y = 0; y < ph; y++) {
         double py = (double)y + 0.5;
@@ -294,7 +215,6 @@ static void meowEnsureSharedTextures(void) {
     }
     gParticleCGImages[2] = meowCreatePremulCGImage(pbuf, pw, ph);
 
-    // 3: Sparkle Star (250, 204, 21)
     memset(pbuf, 0, sizeof(pbuf));
     for (int y = 0; y < ph; y++) {
         double dy = fabs(((double)y + 0.5 - 24.0) / 21.0);
@@ -329,24 +249,6 @@ static NSDictionary<NSString *, id> *meowNoAnimActions(void) {
         };
     });
     return acts;
-}
-
-static void meowApplyRoundedLayerStyle(CALayer *layer, CGFloat radius, NSSize sz, const MeowGlassPalette *pal) {
-    layer.cornerRadius = radius;
-    layer.masksToBounds = NO;
-    layer.backgroundColor = [pal->glassColor CGColor];
-    layer.borderWidth = 1.0;
-    layer.borderColor = [pal->borderColor CGColor];
-    layer.shadowColor = [[NSColor blackColor] CGColor];
-    layer.shadowOpacity = pal->shadowOpacity;
-    layer.shadowRadius = pal->shadowRadius;
-    layer.shadowOffset = pal->shadowOffset;
-    if (sz.width > 1.0 && sz.height > 1.0) {
-        CGFloat cr = fmin(radius, fmin(sz.width * 0.5, sz.height * 0.5));
-        CGPathRef sp = CGPathCreateWithRoundedRect(CGRectMake(0.0, 0.0, sz.width, sz.height), cr, cr, NULL);
-        layer.shadowPath = sp;
-        CGPathRelease(sp);
-    }
 }
 
 @interface MeowGPUAtlas : NSObject {
@@ -414,255 +316,6 @@ static CGImageRef meowLookupCellImage(uint64_t atlasID, int row, int col) {
     return atlas ? [atlas cellImageAtRow:row col:col] : NULL;
 }
 
-// 主猫极简状态轻玻璃胶囊（24pt 高、12pt 圆角、10pt 左右内边距、6.5pt 矢量圆点、数学绝对垂直居中）
-@interface MeowGlassPillView : NSView
-@property (nonatomic, strong) CALayer *dotLayer;
-@property (nonatomic, strong) NSTextField *statusField;
-@property (nonatomic, copy) NSString *lastStatus;
-@property (nonatomic, assign) CGFloat cachedStatusW;
-@property (nonatomic, assign) CGFloat cachedStatusH;
-@property (nonatomic, assign) NSSize lastShadowSize;
-- (void)applyPalette:(const MeowGlassPalette *)pal;
-- (CGFloat)updateStatus:(NSString *)badge
-                   dotR:(int)dr dotG:(int)dg dotB:(int)db
-                  headX:(CGFloat)hx
-              curBottom:(CGFloat)curBottom
-             canvasSize:(NSSize)csz
-                palette:(const MeowGlassPalette *)pal;
-@end
-
-@implementation MeowGlassPillView
-- (instancetype)initWithFrame:(NSRect)frameRect {
-    self = [super initWithFrame:frameRect];
-    if (self) {
-        self.wantsLayer = YES;
-        self.layer.actions = meowNoAnimActions();
-
-        _dotLayer = [CALayer layer];
-        _dotLayer.cornerRadius = 3.25;
-        _dotLayer.actions = meowNoAnimActions();
-        [self.layer addSublayer:_dotLayer];
-
-        _statusField = [NSTextField labelWithString:@""];
-        _statusField.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
-        _statusField.lineBreakMode = NSLineBreakByTruncatingTail;
-        [self addSubview:_statusField];
-
-        MeowGlassPalette initPal = meowBuildGlassPalette(meowDetectSystemDarkAppearance());
-        [self applyPalette:&initPal];
-        self.hidden = YES;
-    }
-    return self;
-}
-
-- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
-
-- (void)applyPalette:(const MeowGlassPalette *)pal {
-    if (!pal) return;
-    meowApplyRoundedLayerStyle(self.layer, 12.0, self.bounds.size, pal);
-    _statusField.textColor = pal->primaryText;
-    _lastShadowSize = self.bounds.size;
-}
-
-- (CGFloat)updateStatus:(NSString *)badge
-                   dotR:(int)dr dotG:(int)dg dotB:(int)db
-                  headX:(CGFloat)hx
-              curBottom:(CGFloat)curBottom
-             canvasSize:(NSSize)csz
-                palette:(const MeowGlassPalette *)pal {
-    BOOL hasBadge = (badge && badge.length > 0);
-    if (!hasBadge) {
-        if (!self.hidden) self.hidden = YES;
-        return curBottom;
-    }
-
-    if (![_lastStatus isEqualToString:badge]) {
-        _lastStatus = [badge copy];
-        _statusField.stringValue = _lastStatus;
-        [_statusField sizeToFit];
-        _cachedStatusW = ceil(_statusField.frame.size.width);
-        _cachedStatusH = _statusField.frame.size.height;
-    }
-
-    const CGFloat pillH = 24.0;
-    const CGFloat padX = 10.0;
-    CGFloat curX = padX;
-
-    _dotLayer.hidden = NO;
-    _dotLayer.backgroundColor = [[NSColor colorWithSRGBRed:(dr / 255.0) green:(dg / 255.0) blue:(db / 255.0) alpha:1.0] CGColor];
-    _dotLayer.frame = CGRectMake(curX, round((pillH - 6.5) * 0.5), 6.5, 6.5);
-    curX += 6.5 + 4.5;
-
-    CGFloat sw = fmin(_cachedStatusW, 136.0);
-    CGFloat sh = ceil(_cachedStatusH);
-    _statusField.hidden = NO;
-    _statusField.frame = NSMakeRect(curX, round((pillH - _cachedStatusH) * 0.5), sw, sh);
-    curX += sw;
-
-    CGFloat pw = fmin(220.0, fmax(54.0, ceil(curX + padX - 2.0)));
-    CGFloat px = fmin(fmax(8.0, round(hx - pw * 0.5)), fmax(8.0, csz.width - pw - 8.0));
-    CGFloat py = fmax(6.0, round(curBottom - pillH));
-    self.frame = NSMakeRect(px, py, pw, pillH);
-
-    if (!NSEqualSizes(_lastShadowSize, self.bounds.size)) {
-        meowApplyRoundedLayerStyle(self.layer, 12.0, self.bounds.size, pal);
-        _lastShadowSize = self.bounds.size;
-    }
-    if (self.hidden) self.hidden = NO;
-    return py - 6.0;
-}
-@end
-
-// 头顶对话气泡（与状态胶囊同款暖玻璃、1px 细描边、柔和投影、11pt 圆角、左右 11pt/上下 6pt 内边距、最大宽 210pt、最多 2 行折行、底部 5pt 圆润指向尾尖）
-@interface MeowSpeechBubbleView : NSView
-@property (nonatomic, strong) CAShapeLayer *shapeLayer;
-@property (nonatomic, strong) NSTextField *textField;
-@property (nonatomic, copy) NSString *lastSpeech;
-@property (nonatomic, assign) CGFloat cachedTextW;
-@property (nonatomic, assign) CGFloat cachedTextH;
-@property (nonatomic, assign) NSSize lastShapeSize;
-@property (nonatomic, assign) CGFloat lastTailCX;
-- (void)applyPalette:(const MeowGlassPalette *)pal;
-- (void)updateSpeech:(NSString *)speech
-               headX:(CGFloat)hx
-           curBottom:(CGFloat)curBottom
-          canvasSize:(NSSize)csz
-             palette:(const MeowGlassPalette *)pal;
-@end
-
-@implementation MeowSpeechBubbleView
-- (instancetype)initWithFrame:(NSRect)frameRect {
-    self = [super initWithFrame:frameRect];
-    if (self) {
-        self.wantsLayer = YES;
-        self.layer.masksToBounds = NO;
-        self.layer.actions = meowNoAnimActions();
-
-        _shapeLayer = [CAShapeLayer layer];
-        _shapeLayer.lineWidth = 1.0;
-        _shapeLayer.lineJoin = kCALineJoinRound;
-        _shapeLayer.actions = meowNoAnimActions();
-        [self.layer addSublayer:_shapeLayer];
-
-        _textField = [NSTextField wrappingLabelWithString:@""];
-        _textField.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
-        _textField.alignment = NSTextAlignmentCenter;
-        _textField.maximumNumberOfLines = 2;
-        _textField.lineBreakMode = NSLineBreakByWordWrapping;
-        if (_textField.cell) {
-            _textField.cell.truncatesLastVisibleLine = YES;
-        }
-        [self addSubview:_textField];
-
-        MeowGlassPalette initPal = meowBuildGlassPalette(meowDetectSystemDarkAppearance());
-        [self applyPalette:&initPal];
-        self.hidden = YES;
-    }
-    return self;
-}
-
-- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
-
-- (void)rebuildBubblePathWithSize:(NSSize)sz tailCenterX:(CGFloat)tailCX {
-    const CGFloat tailH = 5.0;
-    CGFloat bw = sz.width;
-    CGFloat bh = sz.height - tailH;
-    if (bw < 24.0 || bh < 16.0) return;
-
-    CGFloat x0 = 0.5;
-    CGFloat y0 = tailH;
-    CGFloat x1 = bw - 0.5;
-    CGFloat y1 = tailH + bh - 0.5;
-    CGFloat r = fmin(11.0, fmin((x1 - x0) * 0.5, (y1 - y0) * 0.5));
-    CGFloat tcx = fmin(x1 - r - 6.0, fmax(x0 + r + 6.0, tailCX));
-    CGFloat halfBase = 5.2;
-
-    CGMutablePathRef path = CGPathCreateMutable();
-    CGPathMoveToPoint(path, NULL, x0 + r, y1);
-    CGPathAddLineToPoint(path, NULL, x1 - r, y1);
-    CGPathAddArcToPoint(path, NULL, x1, y1, x1, y1 - r, r);
-    CGPathAddLineToPoint(path, NULL, x1, y0 + r);
-    CGPathAddArcToPoint(path, NULL, x1, y0, x1 - r, y0, r);
-    CGPathAddLineToPoint(path, NULL, tcx + halfBase, y0);
-    CGPathAddArcToPoint(path, NULL, tcx, 0.4, tcx - halfBase, y0, 1.5);
-    CGPathAddLineToPoint(path, NULL, tcx - halfBase, y0);
-    CGPathAddLineToPoint(path, NULL, x0 + r, y0);
-    CGPathAddArcToPoint(path, NULL, x0, y0, x0, y0 + r, r);
-    CGPathAddLineToPoint(path, NULL, x0, y1 - r);
-    CGPathAddArcToPoint(path, NULL, x0, y1, x0 + r, y1, r);
-    CGPathCloseSubpath(path);
-
-    _shapeLayer.frame = CGRectMake(0.0, 0.0, sz.width, sz.height);
-    _shapeLayer.path = path;
-    self.layer.shadowPath = path;
-    CGPathRelease(path);
-    _lastShapeSize = sz;
-    _lastTailCX = tcx;
-}
-
-- (void)applyPalette:(const MeowGlassPalette *)pal {
-    if (!pal) return;
-    _shapeLayer.fillColor = [pal->glassColor CGColor];
-    _shapeLayer.strokeColor = [pal->borderColor CGColor];
-    _textField.textColor = pal->primaryText;
-    self.layer.shadowColor = [[NSColor blackColor] CGColor];
-    self.layer.shadowOpacity = pal->shadowOpacity;
-    self.layer.shadowRadius = pal->shadowRadius;
-    self.layer.shadowOffset = pal->shadowOffset;
-    if (self.bounds.size.width > 24.0 && self.bounds.size.height > 20.0) {
-        [self rebuildBubblePathWithSize:self.bounds.size tailCenterX:(_lastTailCX > 0.0 ? _lastTailCX : self.bounds.size.width * 0.5)];
-    }
-}
-
-- (void)updateSpeech:(NSString *)speech
-               headX:(CGFloat)hx
-           curBottom:(CGFloat)curBottom
-          canvasSize:(NSSize)csz
-             palette:(const MeowGlassPalette *)pal {
-    if (!speech || speech.length == 0) {
-        if (!self.hidden) self.hidden = YES;
-        return;
-    }
-    NSString *clipped = speech.length > 68 ? [[speech substringToIndex:67] stringByAppendingString:@"…"] : speech;
-    const CGFloat maxW = 210.0;
-    const CGFloat padX = 11.0;
-    const CGFloat padY = 6.0;
-    const CGFloat tailH = 5.0;
-    const CGFloat maxTextW = maxW - padX * 2.0;
-
-    if (![_lastSpeech isEqualToString:clipped]) {
-        _lastSpeech = [clipped copy];
-        _textField.stringValue = clipped;
-        NSSize fit = [_textField.cell cellSizeForBounds:NSMakeRect(0.0, 0.0, maxTextW, 72.0)];
-        _cachedTextW = fmin(maxTextW, ceil(fit.width) + 2.0);
-        _cachedTextH = ceil(fit.height);
-    }
-
-    CGFloat bw = fmin(maxW, fmax(54.0, _cachedTextW + padX * 2.0));
-    CGFloat bh = fmax(26.0, _cachedTextH + padY * 2.0);
-    CGFloat vh = bh + tailH;
-
-    CGFloat px = fmin(fmax(8.0, round(hx - bw * 0.5)), fmax(8.0, csz.width - bw - 8.0));
-    CGFloat py = fmax(6.0, round(curBottom - vh));
-    self.frame = NSMakeRect(px, py, bw, vh);
-
-    _textField.frame = NSMakeRect(round((bw - _cachedTextW) * 0.5),
-                                  tailH + round((bh - _cachedTextH) * 0.5),
-                                  _cachedTextW,
-                                  _cachedTextH);
-
-    CGFloat wantTailCX = round(hx - px);
-    if (!NSEqualSizes(_lastShapeSize, self.bounds.size) || fabs(wantTailCX - _lastTailCX) > 0.5) {
-        [self rebuildBubblePathWithSize:self.bounds.size tailCenterX:wantTailCX];
-        self.layer.shadowColor = [[NSColor blackColor] CGColor];
-        self.layer.shadowOpacity = pal->shadowOpacity;
-        self.layer.shadowRadius = pal->shadowRadius;
-        self.layer.shadowOffset = pal->shadowOffset;
-    }
-    if (self.hidden) self.hidden = NO;
-}
-@end
-
 @interface MeowSceneHostView : NSView
 @end
 @implementation MeowSceneHostView
@@ -690,12 +343,6 @@ static MeowAppControllerObjC *gMeowHost = nil;
 @property (nonatomic, strong) CALayer *mainSpriteLayer;
 @property (nonatomic, strong) CALayer *particleLayerGroup;
 @property (nonatomic, strong) NSMutableArray<CALayer *> *particleLayers;
-
-@property (nonatomic, strong) MeowGlassPillView *mainPillView;
-@property (nonatomic, strong) MeowSpeechBubbleView *speechBubbleView;
-@property (nonatomic, assign) BOOL paletteInitialized;
-@property (nonatomic, assign) MeowGlassPalette activePalette;
-- (void)refreshAppearanceForce:(BOOL)force;
 @end
 
 @interface MeowAppControllerObjC : NSObject <NSApplicationDelegate>
@@ -781,35 +428,12 @@ static MeowAppControllerObjC *gMeowHost = nil;
             [_particleLayerGroup addSublayer:pl];
             [_particleLayers addObject:pl];
         }
-
-        _mainPillView = [[MeowGlassPillView alloc] initWithFrame:NSMakeRect(0, 0, 96, 24)];
-        _speechBubbleView = [[MeowSpeechBubbleView alloc] initWithFrame:NSMakeRect(0, 0, 120, 32)];
-        [self addSubview:_mainPillView];
-        [self addSubview:_speechBubbleView];
-        [self refreshAppearanceForce:YES];
     }
     return self;
 }
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
-
-- (void)viewDidChangeEffectiveAppearance {
-    [super viewDidChangeEffectiveAppearance];
-    [self refreshAppearanceForce:NO];
-}
-
-- (void)refreshAppearanceForce:(BOOL)force {
-    BOOL dark = meowDetectSystemDarkAppearance();
-    if (!force && _paletteInitialized && _activePalette.isDark == dark) {
-        return;
-    }
-    _activePalette = meowBuildGlassPalette(dark);
-    _paletteInitialized = YES;
-    MeowGlassPalette pal = _activePalette;
-    [_mainPillView applyPalette:&pal];
-    [_speechBubbleView applyPalette:&pal];
-}
 
 - (void)layout {
     [super layout];
@@ -956,13 +580,9 @@ static MeowAppControllerObjC *gMeowHost = nil;
 - (void)onSystemThemeChanged:(NSNotification *)note {
     (void)note;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.canvasView) {
-            [self.canvasView refreshAppearanceForce:YES];
-        }
+        meowDarwinRefreshHUDTheme(1);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-            if (self.canvasView) {
-                [self.canvasView refreshAppearanceForce:NO];
-            }
+            meowDarwinRefreshHUDTheme(0);
         });
     });
 }
@@ -1199,43 +819,17 @@ static MeowAppControllerObjC *gMeowHost = nil;
     }
 }
 
-- (void)updateMainHUD:(const MeowSceneFrame *)sc {
-    if (!_canvasView) return;
-    NSString *badge = sc->badge ? [NSString stringWithUTF8String:sc->badge] : @"";
-    NSString *speech = sc->speech ? [NSString stringWithUTF8String:sc->speech] : @"";
-    if (!badge) badge = @"";
-    if (!speech) speech = @"";
-
-    NSSize csz = _canvasView.bounds.size;
-    MeowGlassPalette pal = _canvasView.activePalette;
-    CGFloat cur = (CGFloat)sc->mainHeadY - 6.0;
-    CGFloat hx = (CGFloat)sc->mainHeadX;
-
-    cur = [_canvasView.mainPillView updateStatus:badge
-                                            dotR:sc->mainDotR
-                                            dotG:sc->mainDotG
-                                            dotB:sc->mainDotB
-                                           headX:hx
-                                       curBottom:cur
-                                      canvasSize:csz
-                                         palette:&pal];
-    [_canvasView.speechBubbleView updateSpeech:speech
-                                         headX:hx
-                                     curBottom:cur
-                                    canvasSize:csz
-                                       palette:&pal];
-}
-
 - (void)presentScene:(const MeowSceneFrame *)sc {
     if (!sc) return;
     _clickLocked = (sc->locked != 0);
     if (sc->hidden != 0) {
         [self cancelDragLockIfNeeded];
         if (_panel.isVisible) [_panel orderOut:nil];
+        MeowHUDState hid = {0};
+        hid.hidden = 1;
+        meowDarwinPresentHUD(&hid);
         return;
     }
-
-    [_canvasView refreshAppearanceForce:NO];
 
     if (sc->moveWindow != 0 || !_hasPresentedOnce) {
         NSRect targetFrame = meowTopDownToCocoaRect(sc->winX, sc->winY, sc->winW, sc->winH);
@@ -1259,8 +853,6 @@ static MeowAppControllerObjC *gMeowHost = nil;
                    backingScale:scale];
     [_canvasView applyParticles:sc->particles count:sc->particleCount backingScale:scale];
     [CATransaction commit];
-
-    [self updateMainHUD:sc];
 
     if (!_panel.isVisible) [_panel orderFrontRegardless];
     [self updateDynamicClickThrough];
@@ -1315,6 +907,7 @@ void meowDarwinInitAndRun(const void *iconBytes, int iconLen) {
 
 void meowDarwinStop(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        meowDarwinDestroyHUD();
         if (gMeowHost) {
             [gMeowHost cancelDragLockIfNeeded];
             [gMeowHost setTimerIntervalMs:0];
@@ -1419,7 +1012,6 @@ int meowDarwinGetCursorPos(double *px, double *py) {
     return 1;
 }
 
-// 100% 线程安全的后台窗口顶边探测：严禁访问 NSScreen / NSWorkspace，仅使用原子缓存的 frontmostPID、预缓存屏幕工作区与 CoreGraphics C API。
 int meowDarwinGetActiveWindowTopBar(double *l, double *r, double *topY) {
     @autoreleasepool {
         pid_t selfPID = gSelfPID ? gSelfPID : getpid();

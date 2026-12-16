@@ -147,6 +147,7 @@ var excludedPerchWindowClasses = map[string]bool{
 	"sysshadow":                           true,
 	"tooltips_class32":                    true,
 	"meowpetlayeredoverlayclass":          true,
+	"meowpethudoverlayclass":              true,
 }
 
 func isExcludedPerchWindowClass(className string) bool {

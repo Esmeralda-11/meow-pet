@@ -1,0 +1,449 @@
+//go:build windows
+
+package main
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+var (
+	winmm                          = windows.NewLazySystemDLL("winmm.dll")
+	procPlaySoundW                 = winmm.NewProc("PlaySoundW")
+	procEnumWindows                = user32.NewProc("EnumWindows")
+	procGetWindowThreadProcessId   = user32.NewProc("GetWindowThreadProcessId")
+	procOpenProcess                = kernel32.NewProc("OpenProcess")
+	procCloseHandle                = kernel32.NewProc("CloseHandle")
+	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
+
+	hudWndClassOnce     sync.Once
+	hudWndProcCallback  uintptr
+	hostEnumOnce        sync.Once
+	enumHostWndCallback uintptr
+	hostEnumMu          sync.Mutex
+	activeHostEnum      *hostEnumQuery
+)
+
+const (
+	sndAsync, sndNodefault, sndMemory = 0x0001, 0x0002, 0x0004
+	swRestore, processQueryLimInfo    = 9, 0x1000
+)
+
+type hostEnumQuery struct {
+	selfPID, targetPID, bestRank int
+	lowerExes                    []string
+	bestHwnd                     uintptr
+}
+
+func playWindowsAttentionChime() {
+	if wav := AttentionChimeWAV(); len(wav) > 44 && procPlaySoundW.Find() == nil {
+		procPlaySoundW.Call(uintptr(unsafe.Pointer(&wav[0])), 0, sndMemory|sndAsync|sndNodefault)
+	}
+}
+
+func queryProcessExeBase(pid uint32) string {
+	if pid == 0 || procOpenProcess.Find() != nil || procQueryFullProcessImageNameW.Find() != nil {
+		return ""
+	}
+	hProc, _, _ := procOpenProcess.Call(processQueryLimInfo, 0, uintptr(pid))
+	if hProc == 0 {
+		return ""
+	}
+	defer procCloseHandle.Call(hProc)
+	var buf [520]uint16
+	sz := uint32(len(buf))
+	r, _, _ := procQueryFullProcessImageNameW.Call(hProc, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&sz)))
+	if r == 0 || sz == 0 {
+		return ""
+	}
+	return strings.ToLower(filepath.Base(syscall.UTF16ToString(buf[:sz])))
+}
+
+func enumHostWindowProc(hwnd, _ uintptr) uintptr {
+	q := activeHostEnum
+	if q == nil || hwnd == 0 {
+		return 1
+	}
+	if vis, _, _ := procIsWindowVisible.Call(hwnd); vis == 0 || isWindowCloaked(hwnd) {
+		return 1
+	}
+	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+	if (exStyle&wsExToolWindow) != 0 || isExcludedPerchWindowClass(getWindowClassName(hwnd)) {
+		return 1
+	}
+	if _, ok := getVisibleWindowFrameRect(hwnd); !ok {
+		return 1
+	}
+	var wndPID uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&wndPID)))
+	if int(wndPID) <= 0 || int(wndPID) == q.selfPID {
+		return 1
+	}
+	if q.targetPID > 0 && int(wndPID) == q.targetPID {
+		q.bestHwnd, q.bestRank = hwnd, -1
+		return 0
+	}
+	if len(q.lowerExes) > 0 && q.bestRank > 0 {
+		if exe := queryProcessExeBase(wndPID); exe != "" {
+			for i, cand := range q.lowerExes {
+				if i < q.bestRank && exe == cand {
+					q.bestHwnd, q.bestRank = hwnd, i
+					break
+				}
+			}
+		}
+	}
+	return 1
+}
+
+func activateWindowsHostWindow(targetPID int, processNames []string) bool {
+	if procEnumWindows.Find() != nil {
+		return false
+	}
+	hostEnumOnce.Do(func() { enumHostWndCallback = syscall.NewCallback(enumHostWindowProc) })
+	lowers := make([]string, 0, len(processNames))
+	for _, n := range processNames {
+		if s := strings.ToLower(strings.TrimSpace(n)); s != "" {
+			lowers = append(lowers, s)
+		}
+	}
+	if targetPID <= 1 && len(lowers) == 0 {
+		return false
+	}
+	hostEnumMu.Lock()
+	q := &hostEnumQuery{selfPID: os.Getpid(), targetPID: targetPID, bestRank: len(lowers) + 1, lowerExes: lowers}
+	activeHostEnum = q
+	procEnumWindows.Call(enumHostWndCallback, 0)
+	activeHostEnum = nil
+	best := q.bestHwnd
+	hostEnumMu.Unlock()
+	if best == 0 {
+		return false
+	}
+	if procIsIconic.Find() == nil {
+		if ic, _, _ := procIsIconic.Call(best); ic != 0 {
+			procShowWindow.Call(best, swRestore)
+		}
+	}
+	procSetForegroundWindow.Call(best)
+	return true
+}
+
+type winHUDWindow struct {
+	host                                    *OverlayHost
+	hwnd                                    uintptr
+	canvas                                  *dibSurface
+	winX, winY, winW, winH, pressZone       int
+	visible, locked, isAttention, showClose bool
+	clickThrough, pressingBubble            bool
+	revision                                uint64
+	cardRect, closeRect                     winRect
+	lastHash                                string
+}
+
+func newWinHUDWindow(host *OverlayHost) *winHUDWindow {
+	if host == nil || host.hInst == 0 {
+		return nil
+	}
+	cls, _ := syscall.UTF16PtrFromString("MeowPetHUDOverlayClass")
+	hudWndClassOnce.Do(func() {
+		hudWndProcCallback = syscall.NewCallback(hudWndProc)
+		cur, _, _ := procLoadCursorW.Call(0, 32512)
+		wc := wndClassExW{cbSize: uint32(unsafe.Sizeof(wndClassExW{})), lpfnWndProc: hudWndProcCallback, hInstance: host.hInst, hCursor: cur, lpszClassName: cls}
+		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+	})
+	title, _ := syscall.UTF16PtrFromString("MeowPetHUD")
+	ex := uintptr(wsExLayered | wsExTopmost | wsExToolWindow | wsExNoActivate | wsExTransparent)
+	hwnd, _, _ := procCreateWindowExW.Call(ex, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(title)), uintptr(wsPopup), 0, 0, 64, 64, 0, 0, host.hInst, 0)
+	return iff(hwnd != 0, &winHUDWindow{host: host, hwnd: hwnd, clickThrough: true}, nil)
+}
+
+func (h *winHUDWindow) destroy() {
+	if h == nil {
+		return
+	}
+	if h.hwnd != 0 {
+		procDestroyWindow.Call(h.hwnd)
+		h.hwnd = 0
+	}
+	if h.canvas != nil {
+		h.canvas.destroy()
+		h.canvas = nil
+	}
+}
+func (h *winHUDWindow) hide() {
+	if h == nil || h.hwnd == 0 {
+		return
+	}
+	h.pressingBubble, h.pressZone, h.lastHash = false, 0, ""
+	if h.visible {
+		h.visible = false
+		procShowWindow.Call(h.hwnd, swHide)
+	}
+	h.setClickThrough(true)
+}
+func (h *winHUDWindow) setClickThrough(ct bool) {
+	if h == nil || h.hwnd == 0 || h.clickThrough == ct {
+		return
+	}
+	h.clickThrough = ct
+	ex, _, _ := procGetWindowLongPtrW.Call(h.hwnd, gwlExStyle)
+	procSetWindowLongPtrW.Call(h.hwnd, gwlExStyle, iff(ct, ex|wsExTransparent, ex&^wsExTransparent))
+}
+func ptInWinRect(x, y int, rc winRect) bool {
+	return int32(x) >= rc.Left && int32(x) < rc.Right && int32(y) >= rc.Top && int32(y) < rc.Bottom
+}
+func (h *winHUDWindow) hitZone(cx, cy int) int {
+	if !h.visible || h.locked || !h.isAttention || !ptInWinRect(cx, cy, h.cardRect) {
+		return 0
+	}
+	return iff(h.showClose && ptInWinRect(cx, cy, h.closeRect), 1, 2)
+}
+func (h *winHUDWindow) cursorClientPos() (int, int, bool) {
+	pt, ok := getCursorScreenPos()
+	return int(pt.X) - h.winX, int(pt.Y) - h.winY, ok
+}
+
+func hudWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	activeOverlayMu.Lock()
+	o := activeOverlay
+	activeOverlayMu.Unlock()
+	if o == nil || o.hudWin == nil || o.hudWin.hwnd != hwnd {
+		ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+		return ret
+	}
+	h := o.hudWin
+	switch msg {
+	case wmNcHitTest:
+		sx, sy := unpackSignedLParamPoint(lParam)
+		return iff(h.hitZone(int(sx)-h.winX, int(sy)-h.winY) != 0, htClient, htTransparent)
+	case wmLButtonDown:
+		if cx, cy, ok := h.cursorClientPos(); ok {
+			if z := h.hitZone(cx, cy); z != 0 {
+				h.pressingBubble, h.pressZone = true, z
+				procSetCapture.Call(h.hwnd)
+			}
+		}
+		return 0
+	case wmLButtonUp:
+		wasPress, dz := h.pressingBubble, h.pressZone
+		h.pressingBubble, h.pressZone = false, 0
+		procReleaseCapture.Call()
+		if wasPress && dz != 0 {
+			if cx, cy, ok := h.cursorClientPos(); ok && h.hitZone(cx, cy) == dz {
+				o.onHUDAction(iff(dz == 1, 2, 1), h.revision)
+			}
+		}
+		return 0
+	case wmCaptureChanged:
+		h.pressingBubble, h.pressZone = false, 0
+		return 0
+	case wmRButtonUp:
+		if cx, cy, ok := h.cursorClientPos(); ok && h.hitZone(cx, cy) != 0 {
+			o.onHUDAction(2, h.revision)
+		}
+		return 0
+	case wmDestroy:
+		return 0
+	}
+	ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return ret
+}
+
+func (h *winHUDWindow) present(vm HUDViewModel, pose PetPose, bounds logicalBounds, dpi float64, glass winGlassPalette) {
+	if h == nil || h.hwnd == 0 || h.host == nil {
+		return
+	}
+	if !vm.Visible || vm.Mode == HUDModeNone {
+		h.hide()
+		return
+	}
+	o, sc := h.host, func(pt float64) int { return maxInt(1, int(math.Round(pt*dpi))) }
+	pad, bouncePx := sc(14), 0
+	if vm.Animating {
+		u := clampFloat(vm.EntranceProgress, 0, 1) - 1.0
+		bouncePx = int(math.Round((1.0 - (1.0 + 2.1*u*u*u + 1.1*u*u)) * 6.0 * dpi))
+	}
+	catL, catT, catR, catB := bounds.left, bounds.top, bounds.right, bounds.bottom
+	if !bounds.valid {
+		catL, catT, catR, catB = pose.DrawLeft, pose.DrawTop, pose.DrawLeft+float64(pose.DrawW), pose.DrawTop+float64(pose.DrawH)
+	}
+	mon := getMonitorWorkAreaForPoint(int32(logicalToPhysInt(pose.HeadX, dpi)), int32(logicalToPhysInt(pose.HeadTopY, dpi)))
+	wl, wt, wr, wb := physRectToLogical(mon.Left, mon.Top, mon.Right, mon.Bottom, dpi)
+
+	var contentW, contentH, titleW, bodyW, bodyH, hintW, pillW, pillH, bubW, bubH int
+	if vm.Mode == HUDModeAttention {
+		if vm.CollapsedToPill {
+			txt := iff(vm.UnlockHint != "", vm.Title+" · "+vm.UnlockHint, vm.Title)
+			titleW = minInt(sc(206), o.measureText(o.fontSm, txt))
+			contentW, contentH = maxInt(sc(96), sc(10)*2+sc(11)+titleW), maxInt(24, sc(26))
+		} else {
+			maxBody, reserveR := sc(210), iff(vm.ShowCloseButton, sc(28), 0)
+			titleW = minInt(maxBody-sc(11)-reserveR, o.measureText(o.fontSm, vm.Title))
+			if vm.Body != "" {
+				bodyW, bodyH = o.measureMultilineText(o.fontMain, vm.Body, maxBody)
+			}
+			if vm.UnlockHint != "" {
+				hintW = minInt(maxBody, o.measureText(o.fontSm, vm.UnlockHint))
+			}
+			innerW := clampInt(maxInt(sc(132), maxInt(sc(11)+titleW+reserveR, maxInt(bodyW, hintW))), sc(132), maxBody)
+			contentW, contentH = innerW+sc(11)*2, sc(7)+sc(22)+sc(3)+bodyH+iff(hintW > 0, sc(22), 0)+sc(8)
+		}
+	} else {
+		if vm.ShowPill {
+			pillH = maxInt(22, sc(24))
+			pillW = clampInt(sc(20)+sc(12)+minInt(sc(136), o.measureText(o.fontSm, vm.PillText)), sc(54), sc(220))
+		}
+		if vm.ShowBubble {
+			tw, th := o.measureMultilineText(o.fontMain, vm.BubbleText, sc(210)-sc(22))
+			bubW, bubH = clampInt(tw+sc(22), sc(54), sc(210)), maxInt(sc(26), th+sc(12))
+		}
+		contentW = maxInt(pillW, bubW)
+		contentH = bubH + iff(vm.ShowBubble, sc(5), 0) + iff(vm.ShowPill && vm.ShowBubble, sc(6), 0) + pillH
+	}
+
+	pl := ComputeHUDPlacement(HUDPlacementInput{
+		HeadX: pose.HeadX, HeadTopY: pose.HeadTopY, CatLeft: catL, CatTop: catT, CatRight: catR, CatBottom: catB,
+		WorkLeft: wl, WorkTop: wt, WorkRight: wr, WorkBottom: wb,
+		Width: physToLogical(float64(contentW), dpi), Height: physToLogical(float64(contentH), dpi), IsAttention: vm.Mode == HUDModeAttention,
+	})
+	tailH := iff(vm.Mode == HUDModeNormal && vm.ShowBubble && pl.ShowTail, sc(5), 0)
+	if vm.Mode == HUDModeNormal && vm.ShowBubble && !pl.ShowTail {
+		contentH -= sc(5)
+	}
+	wx, wy, ww, wh := logicalToPhysInt(pl.X, dpi)-pad, logicalToPhysInt(pl.Y, dpi)-pad, contentW+pad*2, contentH+pad*2+sc(8)
+	hash := fmt.Sprintf("%d:%d:%d:%d|%d:%v:%v:%v:%d|%s|%s|%s|%s|%s|%v|%d|%.2f",
+		wx, wy, ww, wh, vm.Mode, vm.CollapsedToPill, vm.ShowCloseButton, vm.ClickThrough, bouncePx,
+		vm.AlertLevel, vm.Title, vm.Body, vm.UnlockHint, vm.PillText+vm.BubbleText, glass.isDark, vm.Revision, dpi)
+	h.locked, h.isAttention, h.showClose, h.revision = vm.ClickThrough && vm.Mode == HUDModeAttention, vm.Mode == HUDModeAttention, vm.ShowCloseButton, vm.Revision
+	h.setClickThrough(vm.ClickThrough)
+	if h.visible && hash == h.lastHash {
+		return
+	}
+	if h.canvas == nil || h.canvas.w != ww || h.canvas.h != wh {
+		if h.canvas != nil {
+			h.canvas.destroy()
+		}
+		h.canvas = newDIBSurface(ww, wh)
+	}
+	if !h.canvas.valid() {
+		return
+	}
+	h.lastHash, h.winX, h.winY, h.winW, h.winH = hash, wx, wy, ww, wh
+	clear(h.canvas.pixels[:ww*wh*4])
+
+	ox, oy, dotD := pad, clampInt(pad+bouncePx, 2, maxInt(2, pad+sc(8))), maxInt(6, sc(6.5))
+	if vm.Mode == HUDModeAttention {
+		p := vm.Palette
+		cPal := winGlassPalette{p.IsDark, p.Bg.R, p.Bg.G, p.Bg.B, 246, p.Border.R, p.Border.G, p.Border.B, 255, p.Text.R, p.Text.G, p.Text.B, glass.shadowOffY, glass.shadowSpread, glass.shadowAlpha}
+		drawHUDCapsule(h.canvas, ox, oy, contentW, contentH, sc(iff(vm.CollapsedToPill, 13.0, 12.0)), cPal, 0, 0, sc(5))
+		h.cardRect, h.closeRect = winRect{int32(ox), int32(oy), int32(ox + contentW), int32(oy + contentH)}, winRect{}
+		if vm.CollapsedToPill {
+			txt := iff(vm.UnlockHint != "", vm.Title+" · "+vm.UnlockHint, vm.Title)
+			drawSurfaceCircle(h.canvas, ox+sc(10)+dotD/2, oy+contentH/2, float64(dotD)*0.5, p.Dot.R, p.Dot.G, p.Dot.B, 255)
+			o.renderTextToSurface(h.canvas, o.fontSm, txt, ox+sc(21), oy, contentW-sc(31), contentH, p.Text.R, p.Text.G, p.Text.B, 255, false, false)
+		} else {
+			topH, padX, padTop := sc(22), sc(11), sc(7)
+			drawSurfaceCircle(h.canvas, ox+padX+dotD/2, oy+padTop+topH/2, float64(dotD)*0.5, p.Dot.R, p.Dot.G, p.Dot.B, 255)
+			o.renderTextToSurface(h.canvas, o.fontSm, vm.Title, ox+padX+sc(11), oy+padTop, titleW+sc(6), topH, p.Text.R, p.Text.G, p.Text.B, 255, false, false)
+			if vm.ShowCloseButton {
+				btnSz, bx, by := sc(22), ox+contentW-padX-sc(20), oy+padTop
+				h.closeRect = winRect{int32(bx), int32(by), int32(bx + btnSz), int32(by + btnSz)}
+				drawHUDCloseX(h.canvas, bx+btnSz/2, by+btnSz/2, maxInt(3, sc(4)), p.Text.R, p.Text.G, p.Text.B, 200)
+			}
+			curY, innerW := oy+padTop+topH+sc(3), contentW-padX*2
+			if vm.Body != "" && bodyH > 0 {
+				o.renderTextToSurface(h.canvas, o.fontMain, vm.Body, ox+padX, curY, innerW, bodyH+sc(4), p.Text.R, p.Text.G, p.Text.B, 255, false, true)
+				curY += bodyH
+			}
+			if vm.UnlockHint != "" {
+				o.renderTextToSurface(h.canvas, o.fontSm, vm.UnlockHint, ox+padX, curY+sc(2), innerW, sc(20), p.Text.R, p.Text.G, p.Text.B, 196, false, false)
+			}
+		}
+	} else {
+		h.cardRect, h.closeRect = winRect{}, winRect{}
+		curY := oy
+		if vm.ShowBubble {
+			bx := ox + (contentW-bubW)/2
+			tcx := clampInt(ox+logicalToPhysInt(pl.TailX, dpi), bx+sc(16), bx+bubW-sc(16))
+			drawHUDCapsule(h.canvas, bx, curY, bubW, bubH, sc(11), glass, tailH, tcx, sc(5))
+			o.renderTextToSurface(h.canvas, o.fontMain, vm.BubbleText, bx+sc(11), curY+sc(6), bubW-sc(22), bubH-sc(10), glass.textR, glass.textG, glass.textB, 255, true, true)
+			curY += bubH + tailH + iff(vm.ShowPill, sc(6), 0)
+		}
+		if vm.ShowPill {
+			px := ox + (contentW-pillW)/2
+			drawHUDCapsule(h.canvas, px, curY, pillW, pillH, sc(12), glass, 0, 0, sc(5))
+			drawSurfaceCircle(h.canvas, px+sc(10)+dotD/2, curY+pillH/2, float64(dotD)*0.5, vm.PillDot.R, vm.PillDot.G, vm.PillDot.B, 255)
+			o.renderTextToSurface(h.canvas, o.fontSm, vm.PillText, px+sc(22), curY, pillW-sc(30), pillH, glass.textR, glass.textG, glass.textB, 255, false, false)
+		}
+	}
+	screenDC, _, _ := procGetDC.Call(0)
+	ptDst, sz, ptSrc := winPoint{int32(wx), int32(wy)}, winSize{int32(ww), int32(wh)}, winPoint{0, 0}
+	blend := blendFunction{BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1}
+	procUpdateLayeredWindow.Call(h.hwnd, screenDC, uintptr(unsafe.Pointer(&ptDst)), uintptr(unsafe.Pointer(&sz)), h.canvas.dc, uintptr(unsafe.Pointer(&ptSrc)), 0, uintptr(unsafe.Pointer(&blend)), ulwAlpha)
+	if screenDC != 0 {
+		procReleaseDC.Call(0, screenDC)
+	}
+	if !h.visible {
+		h.visible = true
+		procShowWindow.Call(h.hwnd, swShowNoActivate)
+	}
+}
+func drawHUDCloseX(s *dibSurface, cx, cy, half int, r, g, b, a uint8) {
+	rad := float64(half)
+	for dy := -half - 2; dy <= half+2; dy++ {
+		for dx := -half - 2; dx <= half+2; dx++ {
+			fx, fy := float64(dx), float64(dy)
+			if math.Abs(fx) <= rad+1.0 && math.Abs(fy) <= rad+1.0 {
+				if cov := clampFloat(1.15-math.Min(math.Abs(fx-fy), math.Abs(fx+fy))*0.7071, 0, 1); cov > 0 {
+					blendSurfacePixel(s, cx+dx, cy+dy, r, g, b, uint8(math.Round(cov*float64(a))))
+				}
+			}
+		}
+	}
+}
+func drawHUDCapsule(s *dibSurface, x, y, w, h, radius int, pal winGlassPalette, tailH, tailCX, halfBasePx int) {
+	if w <= 0 || h <= 0 || !s.valid() {
+		return
+	}
+	rad, sp := float64(minInt(radius, minInt(w/2, h/2))), pal.shadowSpread
+	sdfRect := func(lx, ly float64) float64 {
+		return math.Hypot(math.Max(0, math.Max(rad-lx, lx-(float64(w)-rad))), math.Max(0, math.Max(rad-ly, ly-(float64(h)-rad)))) - rad
+	}
+	if sp > 0 && pal.shadowAlpha > 0 {
+		for py := maxInt(0, y+pal.shadowOffY-sp); py < minInt(s.h, y+pal.shadowOffY+h+tailH+sp); py++ {
+			ly := float64(py-(y+pal.shadowOffY)) + 0.5
+			for px := maxInt(0, x-sp); px < minInt(s.w, x+w+sp); px++ {
+				if dist := sdfRect(float64(px-x)+0.5, ly); dist > 0 && dist < float64(sp) {
+					t := 1.0 - dist/float64(sp)
+					blendSurfacePixel(s, px, py, 10, 12, 16, uint8(math.Round(t*t*float64(pal.shadowAlpha))))
+				}
+			}
+		}
+	}
+	halfBase := float64(maxInt(4, halfBasePx))
+	for py := maxInt(0, y); py < minInt(s.h, y+h+tailH); py++ {
+		ly := float64(py-y) + 0.5
+		for px := maxInt(0, x); px < minInt(s.w, x+w); px++ {
+			sdf := sdfRect(float64(px-x)+0.5, ly)
+			if tailH > 0 && ly >= float64(h)-1.0 {
+				tProg := clampFloat((ly-float64(h))/float64(maxInt(1, tailH)), 0, 1)
+				sdf = math.Min(sdf, math.Max(math.Abs(float64(px)-float64(tailCX))-halfBase*(1.0-tProg), ly-float64(h+tailH)))
+			}
+			if fillCov := clampFloat(0.5-sdf, 0, 1); fillCov > 0 {
+				blendSurfacePixel(s, px, py, pal.fillR, pal.fillG, pal.fillB, uint8(math.Round(fillCov*float64(pal.fillA))))
+				if bCov := clampFloat(1.0-math.Abs(sdf+0.5), 0, 1); bCov > 0 {
+					blendSurfacePixel(s, px, py, pal.borderR, pal.borderG, pal.borderB, uint8(math.Round(bCov*float64(pal.borderA))))
+				}
+			}
+		}
+	}
+}

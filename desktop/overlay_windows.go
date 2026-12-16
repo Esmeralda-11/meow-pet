@@ -300,30 +300,62 @@ func (s *dibSurface) destroy() {
 	s.dc, s.bmp, s.oldBmp, s.w, s.h, s.pixels = 0, 0, 0, 0, 0, nil
 }
 
+func blendSurfacePixel(s *dibSurface, x, y int, r, g, b, a uint8) {
+	if a == 0 || !s.valid() || x < 0 || y < 0 || x >= s.w || y >= s.h {
+		return
+	}
+	idx := (y*s.w + x) * 4
+	pix := s.pixels
+	sa := uint32(a)
+	inv := 255 - sa
+	sb, sg, sr := (uint32(b)*sa+127)/255, (uint32(g)*sa+127)/255, (uint32(r)*sa+127)/255
+	pix[idx+0] = uint8(minUint32(255, sb+(uint32(pix[idx+0])*inv+127)/255))
+	pix[idx+1] = uint8(minUint32(255, sg+(uint32(pix[idx+1])*inv+127)/255))
+	pix[idx+2] = uint8(minUint32(255, sr+(uint32(pix[idx+2])*inv+127)/255))
+	pix[idx+3] = uint8(minUint32(255, sa+(uint32(pix[idx+3])*inv+127)/255))
+}
+
+func drawSurfaceCircle(s *dibSurface, cx, cy int, radius float64, r, g, b, a uint8) {
+	if !s.valid() {
+		return
+	}
+	x0, x1 := maxInt(0, int(math.Floor(float64(cx)-radius-1))), minInt(s.w-1, int(math.Ceil(float64(cx)+radius+1)))
+	y0, y1 := maxInt(0, int(math.Floor(float64(cy)-radius-1))), minInt(s.h-1, int(math.Ceil(float64(cy)+radius+1)))
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			if cov := clampFloat(radius+0.5-math.Hypot(float64(x-cx), float64(y-cy)), 0, 1); cov > 0 {
+				blendSurfacePixel(s, x, y, r, g, b, uint8(math.Round(cov*float64(a))))
+			}
+		}
+	}
+}
+
 var (
 	activeOverlayMu sync.Mutex
 	activeOverlay   *OverlayHost
 )
 
 type OverlayHost struct {
-	ctrl                 *AppController
-	hwnd                 uintptr
-	hwndAtomic           atomic.Uintptr
-	hInst                uintptr
-	wmTaskbarCreated     uint32
-	classIcon            uintptr
-	classIconOwned       bool
-	trayIcon             uintptr
-	trayIconOwned        bool
-	trayAtlas            *SpriteAtlas
-	trayIconSize         int
-	trayAdded            bool
+	ctrl                    *AppController
+	hwnd                    uintptr
+	hwndAtomic              atomic.Uintptr
+	hInst                   uintptr
+	hudWin                  *winHUDWindow
+	hudTracker              HUDTracker
+	wmTaskbarCreated        uint32
+	classIcon               uintptr
+	classIconOwned          bool
+	trayIcon                uintptr
+	trayIconOwned           bool
+	trayAtlas               *SpriteAtlas
+	trayIconSize            int
+	trayAdded               bool
 	trayClickTimerActive    bool
 	pendingTrayClickPt      winPoint
 	trayDblClickIgnoreUntil float64
-	hotKeyRegistered     bool
-	hotKeyErr            string
-	dpiScaleBits         atomic.Uint64
+	hotKeyRegistered        bool
+	hotKeyErr               string
+	dpiScaleBits            atomic.Uint64
 
 	primaryWork winRect
 	virtualRect winRect
@@ -345,8 +377,6 @@ type OverlayHost struct {
 	isHidden       bool
 	isLocked       bool
 	stopped        atomic.Bool
-	speechText     string
-	speechClearAt  float64
 	lastStateHash  string
 	themeCheckedAt float64
 	isDarkTheme    bool
@@ -450,7 +480,7 @@ func (o *OverlayHost) rebuildDpiFontsWithScale(dpi float64) {
 		o.textBuf = nil
 	}
 	tbW := clampInt(maxInt(460, int(math.Round(460.0*dpi))), 64, maxOverlayCanvasSide)
-	tbH := clampInt(maxInt(96, int(math.Round(96.0*dpi))), 32, maxOverlayCanvasSide)
+	tbH := clampInt(maxInt(136, int(math.Round(136.0*dpi))), 48, maxOverlayCanvasSide)
 	o.textBuf = newDIBSurface(tbW, tbH)
 	o.fontMain = createUIFont(maxInt(12, int(math.Round(12.5*dpi))), 500)
 	o.fontSm = createUIFont(maxInt(11, int(math.Round(11.5*dpi))), 600)
@@ -564,6 +594,39 @@ func shellOpenURLWin32(target string) bool {
 	return r > 32
 }
 
+func (o *OverlayHost) onHUDAction(action int, rev uint64) {
+	if o == nil || o.ctrl == nil {
+		return
+	}
+	if action == 2 {
+		go o.ctrl.DismissCompanionAttention(rev)
+		return
+	}
+	if action == 1 {
+		go func(expectRev uint64) {
+			rs := o.ctrl.RenderState()
+			if !rs.Attention.Visible && normalizeStatus(rs.Status) != "ATTENTION" {
+				return
+			}
+			if expectRev != 0 && rs.Attention.Revision != 0 && rs.Attention.Revision != expectRev {
+				return
+			}
+			targets := ResolveHostActivationTargets(rs.Attention)
+			if !activateWindowsHostWindow(targets.TargetPID, targets.WindowsExes) {
+				targetRev := rs.Attention.Revision
+				if targetRev == 0 {
+					targetRev = expectRev
+				}
+				o.hudTracker.NotifyActivateFailed(targetRev, time.Now())
+				o.RequestSync()
+				time.AfterFunc(HUDFallbackTipDuration+40*time.Millisecond, func() {
+					o.RequestSync()
+				})
+			}
+		}(rev)
+	}
+}
+
 func (o *OverlayHost) Run() error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -619,6 +682,7 @@ func (o *OverlayHost) Run() error {
 	}
 	o.hwnd = hwnd
 	o.hwndAtomic.Store(hwnd)
+	o.hudWin = newWinHUDWindow(o)
 
 	initDPI := queryWindowDpiScale(o.hwnd)
 	if _, monDPI, ok := queryMonitorWorkAreaAndDpiForPoint((o.primaryWork.Left+o.primaryWork.Right)/2, (o.primaryWork.Top+o.primaryWork.Bottom)/2); ok {
@@ -660,6 +724,10 @@ func (o *OverlayHost) closeStopCh() {
 func (o *OverlayHost) cleanup() {
 	o.stopped.Store(true)
 	o.closeStopCh()
+	if o.hudWin != nil {
+		o.hudWin.destroy()
+		o.hudWin = nil
+	}
 	if o.hwnd != 0 {
 		procKillTimer.Call(o.hwnd, timerTickID)
 		o.killTrayClickTimer()
@@ -966,7 +1034,7 @@ func (o *OverlayHost) queryActiveWindowTopBar() ActiveWindowTopBar {
 	dpi := o.getDPIScale()
 	fg, _, _ := procGetForegroundWindow.Call()
 
-	isTransient := fg == 0 || fg == selfHwnd
+	isTransient := fg == 0 || fg == selfHwnd || (o.hudWin != nil && fg == o.hudWin.hwnd)
 	if !isTransient {
 		fgClass := getWindowClassName(fg)
 		exStyle, _, _ := procGetWindowLongPtrW.Call(fg, gwlExStyle)
@@ -1012,9 +1080,11 @@ func (o *OverlayHost) syncFromController() {
 			procKillTimer.Call(o.hwnd, timerTickID)
 			o.timerMs = 0
 			procShowWindow.Call(o.hwnd, swHide)
+			if o.hudWin != nil {
+				o.hudWin.hide()
+			}
 		} else {
 			procShowWindow.Call(o.hwnd, swShowNoActivate)
-			o.ensureTimer(uint32(FrameIntervalMsForMotion(st.PowerSaverFps, true, true)))
 		}
 	}
 
@@ -1047,15 +1117,13 @@ func (o *OverlayHost) syncFromController() {
 	o.mainBody.Scale = st.MainScale
 	o.mainBody.SetExternalStatus(snap.Status)
 
-	if snap.SpeechText != "" && snap.SpeechText != o.speechText {
-		o.speechText = snap.SpeechText
-		dur := math.Max(4.8, float64(len([]rune(o.speechText)))*0.08+3.0)
-		o.speechClearAt = nowSeconds() + dur
-		o.mainBody.MarkDirty()
-	}
-
 	if !o.isHidden {
 		o.renderFrame(true)
+		nowT := time.Now()
+		nowSec := nowSeconds()
+		interactive := o.draggingBody != nil || o.mainBody.IsInteractiveMotion()
+		highFreq := o.mainBody.IsHighFreqActive(nowSec) || o.hudTracker.IsAnimating(nowT)
+		o.ensureTimer(uint32(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, highFreq)))
 	}
 }
 
@@ -1076,11 +1144,6 @@ func (o *OverlayHost) onTick() {
 	dt := nowTime.Sub(o.lastTick).Seconds()
 	o.lastTick = nowTime
 	nowSec := nowSeconds()
-
-	if o.speechText != "" && o.speechClearAt > 0 && nowSec >= o.speechClearAt {
-		o.speechText, o.speechClearAt = "", 0
-		o.mainBody.MarkDirty()
-	}
 
 	rs := o.ctrl.RenderState()
 	st := rs.Settings
@@ -1104,13 +1167,15 @@ func (o *OverlayHost) onTick() {
 	}
 
 	o.mainBody.Step(dt, nowSec, st.Roam, st.Temperament)
+	hudAnim := o.hudTracker.IsAnimating(nowTime)
+	hudDue := o.hudTracker.PollDue(rs, nowTime)
 	interactive := o.draggingBody != nil || o.mainBody.IsInteractiveMotion()
-	highFreq := o.mainBody.IsHighFreqActive(nowSec) || o.speechText != ""
+	highFreq := o.mainBody.IsHighFreqActive(nowSec) || hudAnim
 	anyDirty := o.mainBody.IsVisuallyDirty()
 
 	o.ensureTimer(uint32(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, highFreq)))
-	if anyDirty || interactive || o.speechText != "" {
-		o.renderFrame(false)
+	if anyDirty || interactive || hudAnim || hudDue {
+		o.renderFrame(hudDue)
 	}
 }
 
@@ -1248,7 +1313,8 @@ func (o *OverlayHost) renderFrame(force bool) {
 	if o.isHidden || o.mainBody == nil || o.hwnd == 0 {
 		return
 	}
-	nowSec := nowSeconds()
+	nowT := time.Now()
+	nowSec := float64(nowT.UnixNano()) / 1e9
 	snap := o.ctrl.RenderState()
 	st := snap.Settings
 	dpi := o.getDPIScale()
@@ -1258,12 +1324,21 @@ func (o *OverlayHost) renderFrame(force bool) {
 	o.lastLogicalPose = logicalPose
 	o.lastLogicalBounds = logicalBounds{left: bl, top: bt, right: br, bottom: bb, valid: true}
 
+	pal := o.currentGlassPalette(nowSec)
+	vm, shouldChime, _ := o.hudTracker.Eval(snap, nowT, "windows", pal.isDark)
+	if shouldChime {
+		playWindowsAttentionChime()
+	}
+	if o.hudWin != nil {
+		o.hudWin.present(vm, logicalPose, o.lastLogicalBounds, dpi, pal)
+	}
+
 	mainPose := scalePoseToPhysical(logicalPose, dpi, o.mainBody.Atlas)
 
-	padX := 148.0 * dpi
-	padY := 116.0 * dpi
+	padX := 48.0 * dpi
+	padY := 48.0 * dpi
 	minX, maxX := mainPose.DrawLeft-padX, mainPose.DrawLeft+float64(mainPose.DrawW)+padX
-	minY := math.Min(mainPose.HeadTopY-padY, mainPose.ShadowY-mainPose.ShadowRY-8.0*dpi)
+	minY := math.Min(mainPose.DrawTop-padY, mainPose.ShadowY-mainPose.ShadowRY-8.0*dpi)
 	maxY := math.Max(mainPose.DrawTop+float64(mainPose.DrawH), mainPose.ShadowY+mainPose.ShadowRY) + 18.0*dpi
 	for _, p := range o.mainBody.Particles {
 		ppx, ppy := logicalToPhys(p.X, dpi), logicalToPhys(p.Y, dpi)
@@ -1303,12 +1378,11 @@ func (o *OverlayHost) renderFrame(force bool) {
 		winY = maxInt(int(vt), int(vb)-needH)
 	}
 
-	pal := o.currentGlassPalette(nowSec)
-	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%s|%s|%s|%v|%d|%.2f",
+	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%d|%.2f",
 		winX, winY, needW, needH,
 		mainPose.Row, mainPose.Col, mainPose.Mirrored, mainPose.TiltDeg,
 		mainPose.DrawW, mainPose.DrawH, int(math.Round(mainPose.DrawLeft)), int(math.Round(mainPose.DrawTop)),
-		snap.Status, snap.Badge, o.speechText, pal.isDark, len(o.mainBody.Particles), dpi,
+		len(o.mainBody.Particles), dpi,
 	)
 	if !force && len(o.mainBody.Particles) == 0 && stateHash == o.lastStateHash {
 		return
@@ -1320,7 +1394,7 @@ func (o *OverlayHost) renderFrame(force bool) {
 		}
 		o.canvas = newDIBSurface(needW, needH)
 	}
-	if o.canvas == nil || o.canvas.w <= 0 || o.canvas.h <= 0 || len(o.canvas.pixels) < o.canvas.w*o.canvas.h*4 {
+	if !o.canvas.valid() {
 		return
 	}
 	o.lastStateHash = stateHash
@@ -1329,7 +1403,6 @@ func (o *OverlayHost) renderFrame(force bool) {
 	o.drawShadow(winX, winY, mainPose)
 	o.blitNRGBA(mainPose.Frame, int(math.Round(mainPose.DrawLeft))-winX, int(math.Round(mainPose.DrawTop))-winY)
 	o.drawParticles(winX, winY, o.mainBody.Particles, dpi)
-	o.drawMainHUD(winX, winY, mainPose, snap, pal)
 
 	screenDC, _, _ := procGetDC.Call(0)
 	ptDst := winPoint{X: int32(winX), Y: int32(winY)}
@@ -1349,139 +1422,12 @@ func (o *OverlayHost) scPx(pt float64) int {
 	return maxInt(1, int(math.Round(pt*o.getDPIScale())))
 }
 
-func (o *OverlayHost) drawGlassCapsule(x, y, w, h, radius int, pal winGlassPalette, tailH, tailCX int) {
-	if w <= 0 || h <= 0 || !o.canvas.valid() {
-		return
-	}
-	rad := float64(minInt(radius, minInt(w/2, h/2)))
-	sp := pal.shadowSpread
-	if sp > 0 && pal.shadowAlpha > 0 {
-		sx0, sy0 := maxInt(0, x-sp), maxInt(0, y+pal.shadowOffY-sp)
-		sx1, sy1 := minInt(o.canvas.w, x+w+sp), minInt(o.canvas.h, y+pal.shadowOffY+h+tailH+sp)
-		for py := sy0; py < sy1; py++ {
-			ly := float64(py-(y+pal.shadowOffY)) + 0.5
-			for px := sx0; px < sx1; px++ {
-				lx := float64(px-x) + 0.5
-				dx := math.Max(0, math.Max(rad-lx, lx-(float64(w)-rad)))
-				dy := math.Max(0, math.Max(rad-ly, ly-(float64(h)-rad)))
-				dist := math.Hypot(dx, dy) - rad
-				if dist > 0 && dist < float64(sp) {
-					t := 1.0 - dist/float64(sp)
-					o.blendPixel(px, py, 10, 12, 16, uint8(math.Round(t*t*float64(pal.shadowAlpha))))
-				}
-			}
-		}
-	}
-
-	halfBase := float64(maxInt(4, o.scPx(5.0)))
-	x0, y0 := maxInt(0, x), maxInt(0, y)
-	x1, y1 := minInt(o.canvas.w, x+w), minInt(o.canvas.h, y+h+tailH)
-	for py := y0; py < y1; py++ {
-		ly := float64(py-y) + 0.5
-		for px := x0; px < x1; px++ {
-			lx := float64(px-x) + 0.5
-			dx := math.Max(0, math.Max(rad-lx, lx-(float64(w)-rad)))
-			dy := math.Max(0, math.Max(rad-ly, ly-(float64(h)-rad)))
-			sdf := math.Hypot(dx, dy) - rad
-			if tailH > 0 && ly >= float64(h)-1.0 {
-				tProg := clampFloat((ly-float64(h))/float64(maxInt(1, tailH)), 0, 1)
-				halfW := halfBase * (1.0 - tProg)
-				tailSDF := math.Max(math.Abs(float64(px)-float64(tailCX))-halfW, ly-float64(h+tailH))
-				sdf = math.Min(sdf, tailSDF)
-			}
-			if fillCov := clampFloat(0.5-sdf, 0, 1); fillCov > 0 {
-				o.blendPixel(px, py, pal.fillR, pal.fillG, pal.fillB, uint8(math.Round(fillCov*float64(pal.fillA))))
-				bCov := clampFloat(1.0-math.Abs(sdf+0.5), 0, 1)
-				if bCov > 0 {
-					o.blendPixel(px, py, pal.borderR, pal.borderG, pal.borderB, uint8(math.Round(bCov*float64(pal.borderA))))
-				}
-			}
-		}
-	}
-}
-
-func (o *OverlayHost) drawMainHUD(winX, winY int, pose PetPose, snap RenderSnapshot, pal winGlassPalette) {
-	if !o.canvas.valid() {
-		return
-	}
-	st := snap.Settings
-	cx := int(math.Round(pose.HeadX)) - winX
-	curBottom := int(math.Round(pose.HeadTopY)) - winY - o.scPx(6)
-
-	badge := ""
-	if st.ShowStatusPill {
-		badge = strings.TrimSpace(snap.Badge)
-		if badge == "" {
-			badge = defaultBadgeForStatus(snap.Status)
-		}
-		badge = truncateRunes(badge, 18)
-	}
-
-	// 主猫极简状态轻玻璃胶囊（24pt 高、12pt 圆角、左右 10pt 内边距；近屏顶夹紧至 4px 不丢字）
-	if badge != "" {
-		pillH := maxInt(22, o.scPx(24))
-		padX := o.scPx(10)
-		dotD := maxInt(6, o.scPx(6.5))
-		gapDot := o.scPx(5.5)
-		badgeW := minInt(o.scPx(136), o.measureText(o.fontSm, badge))
-		totalW := padX*2 + dotD + gapDot + badgeW
-		pw := clampInt(totalW, o.scPx(54), o.scPx(220))
-		px := clampInt(cx-pw/2, 6, o.canvas.w-pw-6)
-		py := curBottom - pillH
-		if py < 4 {
-			py = 4
-		}
-		o.drawGlassCapsule(px, py, pw, pillH, o.scPx(12), pal, 0, 0)
-		curX := px + padX
-		dr, dg, db := statusDotRGB(snap.Status)
-		o.fillCircle(curX+dotD/2, py+pillH/2, float64(dotD)*0.5, dr, dg, db, 255)
-		curX += dotD + gapDot
-		o.drawTextLeftAlpha(o.fontSm, badge, curX, py, badgeW+4, pillH, pal.textR, pal.textG, pal.textB, 255)
-		curBottom = py - o.scPx(6)
-	}
-
-	// 头顶对话气泡（同款暖玻璃、11pt 圆角、11pt/6pt 内边距、最大宽 210pt、最多 2 行折行、底部 5pt 小指向尾尖；近屏顶夹紧至 4px）
-	if st.ShowSpeechBubble {
-		msg := strings.TrimSpace(o.speechText)
-		if msg == "" && snap.ThinkingText != "" && isActiveWork(snap.Status) {
-			msg = "思考：" + strings.TrimSpace(snap.ThinkingText)
-		}
-		if msg != "" {
-			msg = truncateRunes(msg, 64)
-			maxW := o.scPx(210)
-			padX, padY, tailH := o.scPx(11), o.scPx(6), o.scPx(5)
-			tw, th := o.measureMultilineText(o.fontMain, msg, maxW-padX*2)
-			bw := clampInt(tw+padX*2, o.scPx(54), maxW)
-			bh := maxInt(o.scPx(26), th+padY*2)
-			px := clampInt(cx-bw/2, 6, o.canvas.w-bw-6)
-			py := curBottom - (bh + tailH)
-			if py < 4 {
-				py = 4
-			}
-			tailCX := clampInt(cx, px+o.scPx(16), px+bw-o.scPx(16))
-			o.drawGlassCapsule(px, py, bw, bh, o.scPx(11), pal, tailH, tailCX)
-			o.renderMultilineCenteredText(o.fontMain, msg, px+(bw-tw)/2, py+(bh-th)/2, tw+2, th+2, pal.textR, pal.textG, pal.textB, 255)
-		}
-	}
-}
-
 func (o *OverlayHost) blendPixel(x, y int, r, g, b, a uint8) {
-	if a == 0 || o.canvas == nil || o.canvas.w <= 0 || o.canvas.h <= 0 || len(o.canvas.pixels) < o.canvas.w*o.canvas.h*4 || x < 0 || y < 0 || x >= o.canvas.w || y >= o.canvas.h {
-		return
-	}
-	idx := (y*o.canvas.w + x) * 4
-	pix := o.canvas.pixels
-	sa := uint32(a)
-	inv := 255 - sa
-	sb, sg, sr := (uint32(b)*sa+127)/255, (uint32(g)*sa+127)/255, (uint32(r)*sa+127)/255
-	pix[idx+0] = uint8(minUint32(255, sb+(uint32(pix[idx+0])*inv+127)/255))
-	pix[idx+1] = uint8(minUint32(255, sg+(uint32(pix[idx+1])*inv+127)/255))
-	pix[idx+2] = uint8(minUint32(255, sr+(uint32(pix[idx+2])*inv+127)/255))
-	pix[idx+3] = uint8(minUint32(255, sa+(uint32(pix[idx+3])*inv+127)/255))
+	blendSurfacePixel(o.canvas, x, y, r, g, b, a)
 }
 
 func (o *OverlayHost) blitNRGBA(src *image.NRGBA, dstX, dstY int) {
-	if src == nil || o.canvas == nil || o.canvas.w <= 0 || o.canvas.h <= 0 || len(o.canvas.pixels) < o.canvas.w*o.canvas.h*4 {
+	if src == nil || !o.canvas.valid() {
 		return
 	}
 	sbRect := src.Bounds()
@@ -1554,18 +1500,7 @@ func (o *OverlayHost) drawShadow(winX, winY int, pose PetPose) {
 }
 
 func (o *OverlayHost) fillCircle(cx, cy int, radius float64, r, g, b, a uint8) {
-	if !o.canvas.valid() {
-		return
-	}
-	x0, x1 := maxInt(0, int(math.Floor(float64(cx)-radius-1))), minInt(o.canvas.w-1, int(math.Ceil(float64(cx)+radius+1)))
-	y0, y1 := maxInt(0, int(math.Floor(float64(cy)-radius-1))), minInt(o.canvas.h-1, int(math.Ceil(float64(cy)+radius+1)))
-	for y := y0; y <= y1; y++ {
-		for x := x0; x <= x1; x++ {
-			if cov := clampFloat(radius+0.5-math.Hypot(float64(x-cx), float64(y-cy)), 0, 1); cov > 0 {
-				o.blendPixel(x, y, r, g, b, uint8(math.Round(cov*float64(a))))
-			}
-		}
-	}
+	drawSurfaceCircle(o.canvas, cx, cy, radius, r, g, b, a)
 }
 
 func (o *OverlayHost) drawParticles(winX, winY int, particles []PetParticle, dpi float64) {
@@ -1619,26 +1554,16 @@ func (o *OverlayHost) measureMultilineText(font uintptr, text string, maxTextW i
 	}
 	rc := winRect{Right: int32(minInt(maxTextW, o.textBuf.w)), Bottom: int32(o.textBuf.h)}
 	procDrawTextW.Call(o.textBuf.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtCalcRect|dtWordBreak|dtEditControl|dtNoPrefix)
-	maxH := o.scPx(44)
+	maxH := o.scPx(64)
 	return clampInt(int(rc.Right-rc.Left), 8, maxTextW), clampInt(int(rc.Bottom-rc.Top), o.scPx(16), maxH)
 }
 
-func (o *OverlayHost) drawTextLeftAlpha(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b, a uint8) {
-	o.renderTextBlitAlpha(font, text, dstX, dstY, maxW, maxH, r, g, b, a, false, false)
-}
-
 func (o *OverlayHost) drawTextCentered(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b uint8) {
-	o.renderTextBlitAlpha(font, text, dstX, dstY, maxW, maxH, r, g, b, 255, true, false)
+	o.renderTextToSurface(o.canvas, font, text, dstX, dstY, maxW, maxH, r, g, b, 255, true, false)
 }
 
-func (o *OverlayHost) renderMultilineCenteredText(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b, a uint8) {
-	o.renderTextBlitAlpha(font, text, dstX, dstY, maxW, maxH, r, g, b, a, true, true)
-}
-
-func (o *OverlayHost) renderTextBlitAlpha(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b, a uint8, centered, multiline bool) {
-	if o.textBuf == nil || o.textBuf.w <= 0 || o.textBuf.h <= 0 || len(o.textBuf.pixels) < o.textBuf.w*o.textBuf.h*4 ||
-		o.canvas == nil || o.canvas.w <= 0 || o.canvas.h <= 0 || len(o.canvas.pixels) < o.canvas.w*o.canvas.h*4 ||
-		font == 0 || text == "" || maxW <= 2 || maxH <= 2 || a == 0 {
+func (o *OverlayHost) renderTextToSurface(dst *dibSurface, font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b, a uint8, centered, multiline bool) {
+	if !o.textBuf.valid() || !dst.valid() || font == 0 || text == "" || maxW <= 2 || maxH <= 2 || a == 0 {
 		return
 	}
 	bw, bh := minInt(maxW, o.textBuf.w), minInt(maxH, o.textBuf.h)
@@ -1665,23 +1590,20 @@ func (o *OverlayHost) renderTextBlitAlpha(font uintptr, text string, dstX, dstY,
 
 	for sy := 0; sy < bh; sy++ {
 		ty := dstY + sy
-		if ty < 0 || ty >= o.canvas.h {
+		if ty < 0 || ty >= dst.h {
 			continue
 		}
 		sRow := sy * o.textBuf.w * 4
 		for sx := 0; sx < bw; sx++ {
 			tx := dstX + sx
-			if tx < 0 || tx >= o.canvas.w {
+			if tx < 0 || tx >= dst.w {
 				continue
 			}
 			si := sRow + sx*4
-			cov := o.textBuf.pixels[si+1]
-			if o.textBuf.pixels[si+2] > cov {
-				cov = o.textBuf.pixels[si+2]
-			}
+			cov := max(o.textBuf.pixels[si+1], o.textBuf.pixels[si+2])
 			if cov > 0 {
 				effA := uint8((uint32(cov)*uint32(a) + 127) / 255)
-				o.blendPixel(tx, ty, r, g, b, effA)
+				blendSurfacePixel(dst, tx, ty, r, g, b, effA)
 			}
 		}
 	}
@@ -1836,14 +1758,6 @@ func getCursorScreenPos() (winPoint, bool) {
 
 func nowSeconds() float64 {
 	return float64(time.Now().UnixNano()) / 1e9
-}
-
-func truncateRunes(s string, maxLen int) string {
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return s
-	}
-	return string(r[:maxLen-1]) + "…"
 }
 
 func minUint32(a, b uint32) uint32 {
