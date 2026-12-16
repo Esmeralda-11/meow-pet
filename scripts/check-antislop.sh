@@ -38,12 +38,13 @@ KNOWN_NEW_FILES=(
   "desktop/agent_registry.go" "desktop/agent_registry_test.go"
   "desktop/agent_writers.go" "desktop/agent_writers_test.go"
   "desktop/companion.go" "desktop/companion_test.go" "desktop/sound_asset.go"
-  "desktop/fleet.go" "desktop/fleet_test.go" "desktop/atlas_cache.go"
+  "desktop/fleet.go" "desktop/fleet_test.go" "desktop/atlas_cache.go" "desktop/atlas_bounds.go"
   "desktop/darwin_internal.h" "desktop/atlas_darwin.m" "desktop/window_pool_darwin.m"
   "desktop/hud_darwin.m" "desktop/sound_darwin.m"
   "desktop/window_pool_windows.go" "desktop/hud_windows.go" "desktop/hud_test.go"
   "workshop/gallery-panel.js" "workshop/agents-panel.js"
   "workshop/stage-panel.js" "workshop/settings-panel.js"
+  "workshop/stage-probe.js" "workshop/ref-photo-panel.js" "workshop/studio-panel.js"
 )
 NEW_CANDIDATES=()
 for f in "${KNOWN_NEW_FILES[@]}"; do [[ -f "$f" ]] && NEW_CANDIDATES+=("$f"); done
@@ -143,7 +144,7 @@ for mf in desktop/*.m desktop/*.go; do
 done
 shopt -u nullglob
 if grep -rniE '#ff00ff|#8b5cf6|#a855f7|#7c3aed|#6366f1|#9333ea|#c026d3|#d946ef' \
-  workshop/index.html workshop/styles.css workshop/app.js >/dev/null 2>&1; then
+  workshop/index.html workshop/styles.css workshop/app.js workshop/*-panel.js workshop/stage-probe.js >/dev/null 2>&1; then
   fail "工坊界面源码违反零紫色视觉红线"; GATE6_BAD=1
 fi
 (( GATE6_BAD == 0 )) && pass "6/8 零循环呼吸动画与零紫色视觉红线通过"

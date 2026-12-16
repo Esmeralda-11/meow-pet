@@ -455,7 +455,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 
 	case r.Method == http.MethodPost && p == "/api/workshop/pack/restore-dahei":
 		packs := b.controller.Store().RestoreDahei()
-		b.controller.NotifyPackMutated("", "")
+		b.controller.NotifyPackMutated("dahei", "dahei")
 		b.BroadcastSSE("state", b.controller.StateSnapshot())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": packs})
 		return true
@@ -469,7 +469,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			writeWorkshopError(w, err)
 			return true
 		}
-		b.controller.NotifyPackMutated("", "")
+		b.controller.NotifyPackMutated(req.PackID, req.VariantID)
 		b.BroadcastSSE("state", b.controller.StateSnapshot())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot()})
 		return true
@@ -528,10 +528,12 @@ func (b *BridgeServer) decodeReq(w http.ResponseWriter, r *http.Request, dst any
 }
 
 func (b *BridgeServer) finishPackMutation(w http.ResponseWriter, pack PetPack, variant PetVariant, activate bool) {
-	b.controller.NotifyPackMutated("", "")
+	b.controller.NotifyPackMutated(pack.ID, variant.ID)
 	if activate {
-		pid, vid, hidden := pack.ID, variant.ID, false
-		_, _ = b.controller.ApplySettingsPatch(PetSettingsPatch{PackID: &pid, VariantID: &vid, PetHidden: &hidden})
+		cur := b.controller.StateSnapshot().Settings
+		nextCats := upsertPrimaryCatPlacement(cur.ActiveCats, pack.ID, variant.ID)
+		hidden := false
+		_, _ = b.controller.ApplySettingsPatch(PetSettingsPatch{ActiveCats: &nextCats, PetHidden: &hidden})
 	}
 	b.BroadcastSSE("state", b.controller.StateSnapshot())
 	writeJSON(w, http.StatusOK, map[string]any{

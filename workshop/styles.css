@@ -226,6 +226,7 @@ textarea:-webkit-autofill:focus {
 .status-msg.is-error { color: var(--danger); font-weight: 540; }
 
 /* 1. 我的猫咪陈列馆 */
+.gallery-head-left { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .gallery-shelves { display: flex; flex-direction: column; gap: 22px; }
 .shelf-block { display: flex; flex-direction: column; gap: 10px; }
 .shelf-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 2px; }
@@ -240,8 +241,9 @@ textarea:-webkit-autofill:focus {
 .cat-art-frame { width: 100%; height: 104px; border-radius: 10px; border: 1px solid var(--line-strong); background: repeating-conic-gradient(var(--check-a) 0% 25%, var(--check-b) 0% 50%) 50% / 14px 14px; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.10); display: grid; place-items: center; overflow: hidden; }
 .cat-thumb { width: 82px; height: 82px; object-fit: contain; pointer-events: none; }
 .cat-meta { width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; }
-.cat-active-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--online); flex-shrink: 0; }
+.cat-desk-dot, .cat-active-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--online); flex-shrink: 0; }
 .cat-name { font-size: 14px; font-weight: 620; color: var(--ink); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-primary-tag { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent-text); font-size: 10.5px; font-weight: 560; line-height: 1; flex-shrink: 0; }
 .cat-card.is-active .cat-name { color: var(--accent-text); }
 .cat-card-foot { padding: 0 12px 12px; display: flex; justify-content: center; }
 .refine-jump-btn { width: 100%; height: 28px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--well); color: var(--ink-2); font-size: 12px; font-weight: 560; cursor: pointer; transition: all 0.14s; }
@@ -291,7 +293,7 @@ textarea:-webkit-autofill:focus {
 .proportion-icon { width: 14px; height: 14px; flex-shrink: 0; display: block; color: currentColor; opacity: 0.9; }
 .proportion-lock-note { font-size: 11.5px; font-weight: 560; color: var(--accent-text); white-space: nowrap; flex-shrink: 0; }
 
-/* 5×2 风格与沿用已有猫对称胶囊矩阵（8 内置 + 自定义词 + 沿用已有猫） */
+/* 5×2 风格与沿用当前对称胶囊矩阵（8 内置 + 自定义词 + 沿用当前） */
 .chip-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; align-items: center; }
 .style-chip { appearance: none; cursor: pointer; height: 27px; min-width: 0; padding: 0 5px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--well); color: var(--ink-2); font-size: 11.5px; font-weight: 540; display: inline-flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap; overflow: hidden; transition: background 0.14s, border-color 0.14s, color 0.14s; }
 .style-chip:hover, .style-chip.is-open { color: var(--ink); background: var(--hover); border-color: var(--line-strong); }
@@ -503,7 +505,14 @@ textarea:-webkit-autofill:focus {
 .agent-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .agent-name { font-size: 13.5px; font-weight: 620; color: var(--ink); }
 .agent-sub { font-size: 12px; color: var(--ink-2); line-height: 1.45; }
+.agent-boundary { font-size: 11.5px; color: var(--ink-3); line-height: 1.45; }
 .agent-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.agent-row-universal { background: color-mix(in srgb, var(--surface) 48%, var(--well)); }
+.btn-test-attention { border-color: var(--warm-line); background: var(--warm-bg); color: var(--warm-ink); }
+.btn-test-attention:hover:not(:disabled) { background: var(--warm-bg); border-color: var(--warm-ink); filter: brightness(0.98); }
+.agent-foot-guide { padding: 8px 14px; border-top: 1px solid var(--line); background: var(--surface); display: flex; align-items: center; justify-content: flex-start; }
+.agents-create-link { font-size: 12px; color: var(--ink-2); text-decoration: none; padding: 1px 0; }
+.agents-create-link:hover { color: var(--accent-text); text-decoration: underline; }
 
 .agent-badge { display: inline-flex; align-items: center; gap: 5px; height: 21px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-2); white-space: nowrap; }
 .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }

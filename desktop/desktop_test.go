@@ -1378,7 +1378,7 @@ func TestV3RetinaGPUMotionDragAndRenderState(t *testing.T) {
 
 	fullSnap := ctrl.StateSnapshot()
 	liteSnap := ctrl.RenderState()
-	if liteSnap.Settings != fullSnap.Settings ||
+	if !liteSnap.Settings.Equal(fullSnap.Settings) ||
 		liteSnap.Status != fullSnap.Status ||
 		liteSnap.Badge != fullSnap.Badge ||
 		liteSnap.ThinkingText != fullSnap.ThinkingText ||
@@ -1517,7 +1517,7 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 	}
 	ps := NewPackStore()
 	migrated := ps.LoadSettings()
-	if migrated.PowerSaverFps != 60 || migrated.SettingsVersion != 2 {
+	if migrated.PowerSaverFps != 60 || migrated.SettingsVersion != 3 {
 		t.Fatalf("expected legacy settings (no settingsVersion, powerSaverFps=24) to migrate to 60 & version=2, got fps=%d ver=%d", migrated.PowerSaverFps, migrated.SettingsVersion)
 	}
 	diskAfterMigrate, err := os.ReadFile(legacySettingsPath)
@@ -1526,7 +1526,7 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 	}
 	var rawMigrated map[string]any
 	_ = json.Unmarshal(diskAfterMigrate, &rawMigrated)
-	if rawMigrated["settingsVersion"] != float64(2) || rawMigrated["powerSaverFps"] != float64(60) {
+	if rawMigrated["settingsVersion"] != float64(3) || rawMigrated["powerSaverFps"] != float64(60) {
 		t.Fatalf("expected migrated settings persisted on disk with settingsVersion=2 & powerSaverFps=60, got %+v", rawMigrated)
 	}
 	// 用户主动开启省电模式（24），再次加载必须尊重用户选择保持 24
@@ -1535,7 +1535,7 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 		t.Fatalf("SaveSettings user explicit 24: %v", err)
 	}
 	reloadedUserChoice := ps.LoadSettings()
-	if reloadedUserChoice.PowerSaverFps != 24 || reloadedUserChoice.SettingsVersion != 2 {
+	if reloadedUserChoice.PowerSaverFps != 24 || reloadedUserChoice.SettingsVersion != 3 {
 		t.Fatalf("expected explicit user powerSaverFps=24 with settingsVersion=2 to stay 24 on reload, got fps=%d ver=%d", reloadedUserChoice.PowerSaverFps, reloadedUserChoice.SettingsVersion)
 	}
 
@@ -1648,7 +1648,7 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 	}
 
 	rrState := recReq(http.MethodGet, "/api/state", "")
-	if rrState.Code != http.StatusOK || !strings.Contains(rrState.Body.String(), `"powerSaverFps":60`) || !strings.Contains(rrState.Body.String(), `"settingsVersion":2`) {
+	if rrState.Code != http.StatusOK || !strings.Contains(rrState.Body.String(), `"powerSaverFps":60`) || !strings.Contains(rrState.Body.String(), `"settingsVersion":3`) {
 		t.Fatalf("expected /api/state to reflect migrated powerSaverFps=60 & settingsVersion=2, got %d %s", rrState.Code, rrState.Body.String())
 	}
 

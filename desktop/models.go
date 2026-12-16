@@ -18,18 +18,28 @@ const (
 	FootBaselineY = 200
 )
 
+type ActiveCatPlacement struct {
+	PackID    string  `json:"packId"`
+	VariantID string  `json:"variantId"`
+	Primary   bool    `json:"primary"`
+	DisplayID string  `json:"displayId,omitempty"`
+	AnchorX   float64 `json:"anchorX"`
+	AnchorY   float64 `json:"anchorY"`
+}
+
 type PetSettings struct {
-	PackID             string  `json:"packId"`
-	VariantID          string  `json:"variantId"`
-	PetHidden          bool    `json:"petHidden"`
-	TrayHidden         bool    `json:"trayHidden"`
-	Roam               string  `json:"roam"`
-	Temperament        string  `json:"temperament"`
-	MainScale          float64 `json:"mainScale"`
-	ShowSpeechBubble   bool    `json:"showSpeechBubble"`
-	ShowStatusPill     bool    `json:"showStatusPill"`
-	SoundOn            bool    `json:"soundOn"`
-	ClickThroughLocked bool    `json:"clickThroughLocked"`
+	PackID             string               `json:"packId"`
+	VariantID          string               `json:"variantId"`
+	ActiveCats         []ActiveCatPlacement `json:"activeCats,omitempty"`
+	PetHidden          bool                 `json:"petHidden"`
+	TrayHidden         bool                 `json:"trayHidden"`
+	Roam               string               `json:"roam"`
+	Temperament        string               `json:"temperament"`
+	MainScale          float64              `json:"mainScale"`
+	ShowSpeechBubble   bool                 `json:"showSpeechBubble"`
+	ShowStatusPill     bool                 `json:"showStatusPill"`
+	SoundOn            bool                 `json:"soundOn"`
+	ClickThroughLocked bool                 `json:"clickThroughLocked"`
 
 	SettingsVersion      int  `json:"settingsVersion,omitempty"`
 	PerchOnWindows       bool `json:"perchOnWindows"`
@@ -39,21 +49,134 @@ type PetSettings struct {
 	GeekCompanionEnabled bool `json:"geekCompanionEnabled"`
 }
 
+func (s PetSettings) Clone() PetSettings {
+	out := s
+	if len(s.ActiveCats) > 0 {
+		out.ActiveCats = make([]ActiveCatPlacement, len(s.ActiveCats))
+		copy(out.ActiveCats, s.ActiveCats)
+	}
+	return out
+}
+
+func (s PetSettings) Equal(other PetSettings) bool {
+	if s.PackID != other.PackID || s.VariantID != other.VariantID ||
+		s.PetHidden != other.PetHidden || s.TrayHidden != other.TrayHidden ||
+		s.Roam != other.Roam || s.Temperament != other.Temperament ||
+		s.MainScale != other.MainScale || s.ShowSpeechBubble != other.ShowSpeechBubble ||
+		s.ShowStatusPill != other.ShowStatusPill || s.SoundOn != other.SoundOn ||
+		s.ClickThroughLocked != other.ClickThroughLocked || s.SettingsVersion != other.SettingsVersion ||
+		s.PerchOnWindows != other.PerchOnWindows || s.PowerSaverFps != other.PowerSaverFps ||
+		s.HydrationMinutes != other.HydrationMinutes || s.BedtimeHour != other.BedtimeHour ||
+		s.GeekCompanionEnabled != other.GeekCompanionEnabled || len(s.ActiveCats) != len(other.ActiveCats) {
+		return false
+	}
+	for i := range s.ActiveCats {
+		if s.ActiveCats[i] != other.ActiveCats[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func DefaultPetSettings() PetSettings {
 	return PetSettings{
-		PackID: "dahei", VariantID: "dahei", PetHidden: false, TrayHidden: false,
+		PackID: "dahei", VariantID: "dahei",
+		ActiveCats: []ActiveCatPlacement{
+			{PackID: "dahei", VariantID: "dahei", Primary: true, AnchorX: 0.90, AnchorY: 1.0},
+		},
+		PetHidden: false, TrayHidden: false,
 		Roam: "free", Temperament: "daily", MainScale: 1.0,
 		ShowSpeechBubble: true, ShowStatusPill: false,
 		SoundOn: false, ClickThroughLocked: false,
-		SettingsVersion: 2, PerchOnWindows: true, PowerSaverFps: 60, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: true,
+		SettingsVersion: 3, PerchOnWindows: true, PowerSaverFps: 60, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: true,
 	}
 }
 
 func DefaultSettings() PetSettings { return DefaultPetSettings() }
 
+func sanitizeActiveCatPlacements(list []ActiveCatPlacement, fallbackPackID, fallbackVariantID string) []ActiveCatPlacement {
+	fbPack := trimStr(fallbackPackID)
+	if fbPack == "" {
+		fbPack = "dahei"
+	}
+	fbVar := trimStr(fallbackVariantID)
+	if fbVar == "" {
+		fbVar = "dahei"
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([]ActiveCatPlacement, 0, maxInt(1, len(list)))
+	primaryIdx := -1
+	for _, raw := range list {
+		pid, vid := trimStr(raw.PackID), trimStr(raw.VariantID)
+		if pid == "" || vid == "" {
+			continue
+		}
+		key := pid + "/" + vid
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		ax, ay := raw.AnchorX, raw.AnchorY
+		if !isFiniteFloat(ax) || ax == 0 {
+			ax = 0.90
+		} else {
+			ax = clampFloat(ax, 0.04, 0.96)
+		}
+		if !isFiniteFloat(ay) || ay == 0 {
+			ay = 1.0
+		} else {
+			ay = clampFloat(ay, 0.05, 1.00)
+		}
+		if raw.Primary && primaryIdx < 0 {
+			primaryIdx = len(out)
+		}
+		out = append(out, ActiveCatPlacement{
+			PackID:    pid,
+			VariantID: vid,
+			Primary:   false,
+			DisplayID: trimStr(raw.DisplayID),
+			AnchorX:   ax,
+			AnchorY:   ay,
+		})
+	}
+	if len(out) == 0 {
+		return []ActiveCatPlacement{
+			{PackID: fbPack, VariantID: fbVar, Primary: true, AnchorX: 0.90, AnchorY: 1.0},
+		}
+	}
+	if primaryIdx < 0 {
+		primaryIdx = 0
+	}
+	out[primaryIdx].Primary = true
+	return out
+}
+
+func upsertPrimaryCatPlacement(list []ActiveCatPlacement, packID, variantID string) []ActiveCatPlacement {
+	pid, vid := trimStr(packID), trimStr(variantID)
+	if pid == "" || vid == "" {
+		return list
+	}
+	clean := sanitizeActiveCatPlacements(list, pid, vid)
+	found := false
+	for i := range clean {
+		if clean[i].PackID == pid && clean[i].VariantID == vid {
+			clean[i].Primary = true
+			found = true
+		} else {
+			clean[i].Primary = false
+		}
+	}
+	if !found {
+		clean = append(clean, ActiveCatPlacement{
+			PackID: pid, VariantID: vid, Primary: true, AnchorX: 0.90, AnchorY: 1.0,
+		})
+	}
+	return clean
+}
+
 func (s *PetSettings) Sanitize() {
-	if s.SettingsVersion < 2 {
-		s.SettingsVersion = 2
+	if s.SettingsVersion < 3 {
+		s.SettingsVersion = 3
 	}
 	s.MainScale = clampFloat(s.MainScale, 0.35, 1.40)
 	if s.Roam != "free" && s.Roam != "off" {
@@ -73,30 +196,37 @@ func (s *PetSettings) Sanitize() {
 	if s.BedtimeHour < -1 || s.BedtimeHour > 23 {
 		s.BedtimeHour = -1
 	}
-	if trimStr(s.PackID) == "" {
+	s.PackID = trimStr(s.PackID)
+	if s.PackID == "" {
 		s.PackID = "dahei"
-	} else {
-		s.PackID = trimStr(s.PackID)
 	}
-	if trimStr(s.VariantID) == "" {
+	s.VariantID = trimStr(s.VariantID)
+	if s.VariantID == "" {
 		s.VariantID = "dahei"
-	} else {
-		s.VariantID = trimStr(s.VariantID)
+	}
+	s.ActiveCats = sanitizeActiveCatPlacements(s.ActiveCats, s.PackID, s.VariantID)
+	for _, ac := range s.ActiveCats {
+		if ac.Primary {
+			s.PackID, s.VariantID = ac.PackID, ac.VariantID
+			break
+		}
 	}
 }
 
 type PetSettingsPatch struct {
-	PackID             *string  `json:"packId"`
-	VariantID          *string  `json:"variantId"`
-	PetHidden          *bool    `json:"petHidden"`
-	TrayHidden         *bool    `json:"trayHidden"`
-	Roam               *string  `json:"roam"`
-	Temperament        *string  `json:"temperament"`
-	MainScale          *float64 `json:"mainScale"`
-	ShowSpeechBubble   *bool    `json:"showSpeechBubble"`
-	ShowStatusPill     *bool    `json:"showStatusPill"`
-	SoundOn            *bool    `json:"soundOn"`
-	ClickThroughLocked *bool    `json:"clickThroughLocked"`
+	PackID             *string               `json:"packId"`
+	VariantID          *string               `json:"variantId"`
+	ActiveCats         *[]ActiveCatPlacement `json:"activeCats,omitempty"`
+	PreserveHidden     bool                  `json:"preserveHidden,omitempty"`
+	PetHidden          *bool                 `json:"petHidden"`
+	TrayHidden         *bool                 `json:"trayHidden"`
+	Roam               *string               `json:"roam"`
+	Temperament        *string               `json:"temperament"`
+	MainScale          *float64              `json:"mainScale"`
+	ShowSpeechBubble   *bool                 `json:"showSpeechBubble"`
+	ShowStatusPill     *bool                 `json:"showStatusPill"`
+	SoundOn            *bool                 `json:"soundOn"`
+	ClickThroughLocked *bool                 `json:"clickThroughLocked"`
 
 	PerchOnWindows       *bool `json:"perchOnWindows"`
 	PowerSaverFps        *int  `json:"powerSaverFps"`
@@ -106,11 +236,27 @@ type PetSettingsPatch struct {
 }
 
 func (p PetSettingsPatch) Apply(t *PetSettings) {
-	if p.PackID != nil {
-		t.PackID = *p.PackID
-	}
-	if p.VariantID != nil {
-		t.VariantID = *p.VariantID
+	if p.ActiveCats != nil {
+		cp := make([]ActiveCatPlacement, len(*p.ActiveCats))
+		copy(cp, *p.ActiveCats)
+		t.ActiveCats = cp
+		if p.PackID != nil {
+			t.PackID = *p.PackID
+		}
+		if p.VariantID != nil {
+			t.VariantID = *p.VariantID
+		}
+	} else if p.PackID != nil || p.VariantID != nil {
+		base := sanitizeActiveCatPlacements(t.ActiveCats, t.PackID, t.VariantID)
+		nextPack, nextVar := t.PackID, t.VariantID
+		if p.PackID != nil && trimStr(*p.PackID) != "" {
+			nextPack = trimStr(*p.PackID)
+		}
+		if p.VariantID != nil && trimStr(*p.VariantID) != "" {
+			nextVar = trimStr(*p.VariantID)
+		}
+		t.PackID, t.VariantID = nextPack, nextVar
+		t.ActiveCats = upsertPrimaryCatPlacement(base, nextPack, nextVar)
 	}
 	if p.PetHidden != nil {
 		t.PetHidden = *p.PetHidden

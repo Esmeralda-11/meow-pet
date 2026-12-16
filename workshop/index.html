@@ -50,7 +50,10 @@
     <!-- 1. 我的猫咪 -->
     <section id="panel-gallery" class="tab-panel" role="tabpanel">
       <div class="section-head">
-        <h1 class="page-title">我的猫咪</h1>
+        <div class="gallery-head-left">
+          <h1 class="page-title">我的猫咪</h1>
+          <span id="gallery-active-count" class="quiet-note">桌面陪伴中 1 只</span>
+        </div>
         <div class="row-inline">
           <button type="button" id="btn-restore-dahei" class="btn btn-sm" hidden>恢复默认大黑</button>
           <button type="button" id="btn-goto-create" class="btn btn-primary btn-sm">+ 制作新猫咪</button>
@@ -300,7 +303,7 @@
       </div>
       <div class="panel-card settings-card">
         <div class="card-header"><h2 class="card-title">日常陪伴</h2></div>
-        <div class="set-row"><span class="set-label">主宠体型大小</span><div class="range-wrap"><input id="rng-main-scale" type="range" min="0.35" max="1.40" step="0.05" aria-label="主宠体型大小" /><span id="val-main-scale" class="range-val">100%</span></div></div>
+        <div class="set-row"><span class="set-label">猫咪体型大小</span><div class="range-wrap"><input id="rng-main-scale" type="range" min="0.35" max="1.40" step="0.05" aria-label="猫咪体型大小" /><span id="val-main-scale" class="range-val">100%</span></div></div>
         <div class="set-row">
           <span class="set-label">猫咪性格</span>
           <div class="seg" id="seg-temperament" role="radiogroup" aria-label="猫咪性格">
@@ -360,9 +363,9 @@
           </div>
 
           <div class="lab-subhead">伴读状态</div>
-          <div class="set-row"><span class="set-label">开启伴读联动</span><input id="chk-geek-enabled" class="switch" type="checkbox" aria-label="开启伴读联动" /></div>
-          <div class="set-row"><span class="set-label">头顶气泡</span><input id="chk-speech" class="switch" type="checkbox" aria-label="头顶气泡" /></div>
-          <div class="set-row"><span class="set-label">状态标签</span><input id="chk-status-pill" class="switch" type="checkbox" aria-label="状态标签" /></div>
+          <div class="set-row"><span class="set-label">AI 伴读提醒</span><input id="chk-geek-enabled" class="switch" type="checkbox" aria-label="AI 伴读提醒" /></div>
+          <div class="set-row"><span class="set-label">头顶气泡文字</span><input id="chk-speech" class="switch" type="checkbox" aria-label="头顶气泡文字" /></div>
+          <div class="set-row"><span class="set-label">待命时也常驻状态标签</span><input id="chk-status-pill" class="switch" type="checkbox" aria-label="待命时也常驻状态标签" /></div>
           <div class="set-row"><span id="lbl-click-lock" class="set-label">鼠标穿透锁定（⌥⇧W）</span><input id="chk-click-lock" class="switch" type="checkbox" aria-label="鼠标穿透锁定" /></div>
         </div>
       </details>

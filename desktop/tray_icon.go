@@ -17,14 +17,8 @@ func renderTrayCatNRGBASized(atlas *SpriteAtlas, traySize int) *image.NRGBA {
 
 	var src *image.NRGBA
 	var cellRect image.Rectangle
-	if atlas != nil && atlas.sheet != nil {
-		src = atlas.sheet
-		b := src.Bounds()
-		cw, ch := maxInt(1, atlas.CellW), maxInt(1, atlas.CellH)
-		r0, c0 := atlas.ResolveNonEmptyCell(0, 0)
-		x0 := b.Min.X + c0*cw
-		y0 := b.Min.Y + r0*ch
-		cellRect = image.Rect(x0, y0, minInt(b.Max.X, x0+cw), minInt(b.Max.Y, y0+ch))
+	if atlas != nil {
+		src, cellRect = atlas.TraySourceCell()
 	}
 	if src == nil || cellRect.Empty() {
 		src = makeFallbackCatImage()

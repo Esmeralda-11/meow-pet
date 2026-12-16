@@ -31,13 +31,15 @@ type rpcRequest struct {
 func mcpToolDefs() []map[string]any {
 	sp := func(d string) map[string]any { return map[string]any{"type": "string", "description": d} }
 	bp := func(d string) map[string]any { return map[string]any{"type": "boolean", "description": d} }
-	sc := func(p map[string]any, req ...string) map[string]any { return iff(len(req) > 0, map[string]any{"type": "object", "properties": p, "required": req}, map[string]any{"type": "object", "properties": p}) }
+	sc := func(p map[string]any, req ...string) map[string]any {
+		return iff(len(req) > 0, map[string]any{"type": "object", "properties": p, "required": req}, map[string]any{"type": "object", "properties": p})
+	}
 	return []map[string]any{
 		{"name": "meow_pet_start", "description": "启动或唤醒桌面猫宠（未运行则自动拉起，已隐藏则现身）", "inputSchema": sc(map[string]any{})},
 		{"name": "meow_pet_notify", "description": "向桌面猫宠发送状态气泡、徽章、强提醒或动作通知", "inputSchema": sc(map[string]any{"text": sp("气泡短句"), "status": sp("状态"), "alertLevel": sp("提醒级别 normal|amber|terracotta"), "badge": sp("徽章"), "expression": sp("表情"), "motion": sp("动作"), "source": sp("来源")})},
 		{"name": "meow_pet_state", "description": "读取桌面猫宠在线状态、当前猫咪与设置", "inputSchema": sc(map[string]any{})},
-		{"name": "meow_pet_list_cats", "description": "列出全部可用猫咪（含模板大黑与私有猫包）", "inputSchema": sc(map[string]any{})},
-		{"name": "meow_pet_switch_cat", "description": "按标识或中文昵称切换桌面猫咪，或控制显示/隐藏", "inputSchema": sc(map[string]any{"packId": sp("猫包标识"), "variantId": sp("角色标识"), "name": sp("中文昵称"), "petHidden": bp("是否隐藏")})},
+		{"name": "meow_pet_list_cats", "description": "列出全部可用猫咪（含模板大黑、私有猫包、在桌与主猫状态）", "inputSchema": sc(map[string]any{})},
+		{"name": "meow_pet_switch_cat", "description": "按标识或中文昵称编排桌面猫咪（增量追加/设主猫/替换清场/下桌），或控制显示/隐藏", "inputSchema": sc(map[string]any{"packId": sp("猫包标识"), "variantId": sp("角色标识"), "name": sp("中文昵称"), "mode": map[string]any{"type": "string", "enum": []string{"add", "replace", "remove", "primary"}, "description": "编排模式（默认增量上桌并设主猫）"}, "petHidden": bp("是否隐藏")})},
 		{"name": "meow_pet_import_sheet", "description": "导入本地猫咪图片到工坊并热加载上桌", "inputSchema": sc(map[string]any{"imagePath": sp("本地图片路径"), "name": sp("猫咪昵称"), "packId": sp("分组标识"), "packName": sp("分组名"), "color": sp("主题色"), "layout": map[string]any{"type": "string", "enum": []string{"codex-v2-8x11", "single-image"}}, "cutout": bp("自动抠底")}, "imagePath", "name")},
 		{"name": "meow_pet_open_workshop", "description": "打开猫咪工坊网页", "inputSchema": sc(map[string]any{"tab": map[string]any{"type": "string", "enum": []string{"gallery", "create", "workbench", "settings"}}, "openBrowser": bp("是否打开浏览器")})},
 	}
@@ -117,6 +119,23 @@ func loadPacksOnlineOrDisk(port int) []PetPack {
 	}
 	return NewPackStore().Packs()
 }
+
+func loadStatePacksAndSettings(port int) ([]PetPack, PetSettings) {
+	if res, err := mcpLoopbackJSON(port, http.MethodGet, "/api/state", nil, 1500*time.Millisecond); err == nil {
+		var packs []PetPack
+		var st PetSettings
+		if bp, e1 := json.Marshal(res["packs"]); e1 == nil {
+			_ = json.Unmarshal(bp, &packs)
+		}
+		if bs, e2 := json.Marshal(res["settings"]); e2 == nil && json.Unmarshal(bs, &st) == nil && len(packs) > 0 {
+			st.Sanitize()
+			return packs, st
+		}
+	}
+	ps := NewPackStore()
+	return loadPacksOnlineOrDisk(port), ps.LoadSettings()
+}
+
 func matchCatByQuery(packs []PetPack, qName string) (string, string) {
 	qLow := strings.ToLower(qName)
 	for _, fuzzy := range []bool{false, true} {
@@ -130,6 +149,82 @@ func matchCatByQuery(packs []PetPack, qName string) (string, string) {
 		}
 	}
 	return "", ""
+}
+
+func resolvePackAndVariant(packs []PetPack, packID, varID, qName string) (string, string, error) {
+	if qName != "" && (packID == "" || varID == "") {
+		if packID, varID = matchCatByQuery(packs, qName); packID == "" || varID == "" {
+			return "", "", fmt.Errorf("未找到名为「%s」的猫咪", qName)
+		}
+	}
+	if packID != "" && varID == "" {
+		for _, p := range packs {
+			if p.ID == packID && len(p.Variants) > 0 {
+				varID = firstNonEmpty(p.DefaultVariant, p.Variants[0].ID)
+				break
+			}
+		}
+	} else if packID == "" && varID != "" {
+		for _, p := range packs {
+			for _, v := range p.Variants {
+				if v.ID == varID {
+					packID = p.ID
+					break
+				}
+			}
+			if packID != "" {
+				break
+			}
+		}
+	}
+	return packID, varID, nil
+}
+
+func buildSwitchActiveCats(cur []ActiveCatPlacement, packID, varID, mode string) ([]ActiveCatPlacement, error) {
+	targetKey := CatKey(packID, varID)
+	switch mode {
+	case "", "primary":
+		return upsertPrimaryCatPlacement(cur, packID, varID), nil
+	case "add":
+		for _, ac := range cur {
+			if CatKey(ac.PackID, ac.VariantID) == targetKey {
+				return cur, nil
+			}
+		}
+		return append(append([]ActiveCatPlacement(nil), cur...), ActiveCatPlacement{
+			PackID: packID, VariantID: varID, Primary: len(cur) == 0, AnchorX: 0.90, AnchorY: 1.0,
+		}), nil
+	case "replace":
+		entry := ActiveCatPlacement{PackID: packID, VariantID: varID, Primary: true, AnchorX: 0.90, AnchorY: 1.0}
+		for _, ac := range cur {
+			if CatKey(ac.PackID, ac.VariantID) == targetKey {
+				entry.DisplayID, entry.AnchorX, entry.AnchorY = ac.DisplayID, ac.AnchorX, ac.AnchorY
+				break
+			}
+		}
+		return []ActiveCatPlacement{entry}, nil
+	case "remove":
+		kept := make([]ActiveCatPlacement, 0, len(cur))
+		removedPrimary := false
+		for _, ac := range cur {
+			if CatKey(ac.PackID, ac.VariantID) == targetKey {
+				if ac.Primary {
+					removedPrimary = true
+				}
+				continue
+			}
+			kept = append(kept, ac)
+		}
+		if len(kept) == 0 {
+			return nil, errors.New("桌面至少需保留 1 只在场猫咪，不能移除最后一只")
+		}
+		if removedPrimary {
+			kept[0].Primary = true
+		}
+		return kept, nil
+	default:
+		return nil, fmt.Errorf("不支持的多猫编排模式: %s", mode)
+	}
 }
 
 func executeMCPTool(port int, name string, args map[string]any) (map[string]any, error) {
@@ -166,10 +261,24 @@ func executeMCPTool(port int, name string, args map[string]any) (map[string]any,
 		st["ok"], st["online"], st["health"] = true, true, h
 		return st, nil
 	case "meow_pet_list_cats":
+		packs, st := loadStatePacksAndSettings(port)
+		onDesk, primaryKey := make(map[string]bool, len(st.ActiveCats)), CatKey(st.PackID, st.VariantID)
+		for _, ac := range st.ActiveCats {
+			k := CatKey(ac.PackID, ac.VariantID)
+			onDesk[k] = true
+			if ac.Primary {
+				primaryKey = k
+			}
+		}
 		cats := []map[string]any{}
-		for _, p := range loadPacksOnlineOrDisk(port) {
+		for _, p := range packs {
 			for _, v := range p.Variants {
-				cats = append(cats, map[string]any{"packId": p.ID, "packName": p.Name, "variantId": v.ID, "name": v.Name, "layout": v.Layout, "isTemplate": p.ID == "dahei" || p.IsTemplate})
+				k := CatKey(p.ID, v.ID)
+				cats = append(cats, map[string]any{
+					"packId": p.ID, "packName": p.Name, "variantId": v.ID, "name": v.Name,
+					"layout": v.Layout, "isTemplate": p.ID == "dahei" || p.IsTemplate,
+					"onDesk": onDesk[k], "isPrimary": onDesk[k] && k == primaryKey,
+				})
 			}
 		}
 		return map[string]any{"ok": true, "count": len(cats), "cats": cats}, nil
@@ -178,26 +287,46 @@ func executeMCPTool(port int, name string, args map[string]any) (map[string]any,
 		if !hasH || !hidden {
 			ensureEngineOnline(port, false)
 		}
-		packID, varID, qName := sa("packId"), sa("variantId"), sa("name")
-		if qName != "" && (packID == "" || varID == "") {
-			if packID, varID = matchCatByQuery(loadPacksOnlineOrDisk(port), qName); packID == "" || varID == "" {
-				return nil, fmt.Errorf("未找到名为「%s」的猫咪", qName)
-			}
+		mode := strings.ToLower(sa("mode"))
+		packs, curSt := loadStatePacksAndSettings(port)
+		packID, varID, rerr := resolvePackAndVariant(packs, sa("packId"), sa("variantId"), sa("name"))
+		if rerr != nil {
+			return nil, rerr
 		}
-		patch := map[string]any{}
+		if packID == "" && varID == "" {
+			if mode != "" {
+				return nil, errors.New("指定编排模式 mode 时必须提供目标猫咪（packId/variantId 或 name）")
+			}
+			patch := map[string]any{}
+			if hasH {
+				patch["petHidden"] = hidden
+			}
+			res, err := mcpLoopbackJSON(port, http.MethodPost, "/api/settings", patch, 2*time.Second)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"ok": true, "applied": patch, "settings": res["settings"]}, nil
+		}
+		curCats := sanitizeActiveCatPlacements(curSt.ActiveCats, curSt.PackID, curSt.VariantID)
+		nextCats, merr := buildSwitchActiveCats(curCats, packID, varID, mode)
+		if merr != nil {
+			return nil, merr
+		}
+		reqBody := map[string]any{"activeCats": nextCats}
+		applied := map[string]any{"packId": packID, "variantId": varID}
+		if mode != "" {
+			applied["mode"] = mode
+		}
 		if hasH {
-			patch["petHidden"] = hidden
+			reqBody["petHidden"], applied["petHidden"] = hidden, hidden
+		} else {
+			reqBody["preserveHidden"] = true
 		}
-		for k, v := range map[string]string{"packId": packID, "variantId": varID} {
-			if v != "" {
-				patch[k] = v
-			}
-		}
-		res, err := mcpLoopbackJSON(port, http.MethodPost, "/api/settings", patch, 2*time.Second)
+		res, err := mcpLoopbackJSON(port, http.MethodPost, "/api/settings", reqBody, 2*time.Second)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"ok": true, "applied": patch, "settings": res["settings"]}, nil
+		return map[string]any{"ok": true, "applied": applied, "settings": res["settings"]}, nil
 	case "meow_pet_import_sheet":
 		ensureEngineOnline(port, false)
 		imgPath, catName := sa("imagePath", "filePath", "path"), sa("name", "catName")
@@ -314,7 +443,9 @@ func ServeMCPStream(in io.Reader, out io.Writer, port int) error {
 	}
 }
 func RunMCPServer(in io.Reader, out io.Writer, port int) int {
-	_ = ServeMCPStream(in, out, port); time.AfterFunc(300*time.Millisecond, func() { os.Exit(0) }); return 0
+	_ = ServeMCPStream(in, out, port)
+	time.AfterFunc(300*time.Millisecond, func() { os.Exit(0) })
+	return 0
 }
 func extractHostProvenance(getenv func(string) string, ppid int) (int, string, string) {
 	pid, bundleID, termProg := ppid, strings.TrimSpace(getenv("__CFBundleIdentifier")), strings.TrimSpace(getenv("TERM_PROGRAM"))

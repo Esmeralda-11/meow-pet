@@ -27,7 +27,7 @@ type AppController struct {
 	watchdogGen     uint64
 	nextHydrationAt time.Time
 	lastBedtimeDate string
-	atlasCache      map[string]*SpriteAtlas
+	atlases         *AtlasCache
 	bridge          *BridgeServer
 	overlay         *OverlayHost
 	timerMu         sync.Mutex
@@ -39,37 +39,74 @@ type AppController struct {
 	once            sync.Once
 }
 
-func NewAppController(port int, headless bool) *AppController {
-	store := NewPackStore()
-	st := store.LoadSettings()
-	if packs := store.Packs(); len(packs) > 0 {
-		found := false
+func pinnedKeysForSettings(st PetSettings) []string {
+	keys := make([]string, 0, len(st.ActiveCats)+1)
+	for _, ac := range st.ActiveCats {
+		if k := CatKey(ac.PackID, ac.VariantID); k != "/" {
+			keys = append(keys, k)
+		}
+	}
+	if k := CatKey(st.PackID, st.VariantID); k != "/" {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+func pruneMissingActiveCats(st *PetSettings, packs []PetPack) (bool, []string) {
+	if st == nil || len(packs) == 0 {
+		return false, nil
+	}
+	exists := func(pid, vid string) bool {
 		for _, p := range packs {
-			if p.ID == st.PackID {
+			if p.ID == pid {
 				for _, v := range p.Variants {
-					if v.ID == st.VariantID {
-						found = true
-						break
+					if v.ID == vid {
+						return true
 					}
 				}
 			}
 		}
-		if !found {
-			st.PackID, st.VariantID = packs[0].ID, packs[0].DefaultVariant
-			if st.VariantID == "" && len(packs[0].Variants) > 0 {
-				st.VariantID = packs[0].Variants[0].ID
-			}
+		return false
+	}
+	prev := st.Clone()
+	kept := make([]ActiveCatPlacement, 0, len(st.ActiveCats))
+	var removed []string
+	for _, ac := range st.ActiveCats {
+		if exists(ac.PackID, ac.VariantID) {
+			kept = append(kept, ac)
+		} else {
+			removed = append(removed, ac.PackID, ac.VariantID)
 		}
+	}
+	if len(kept) == 0 {
+		fbPack, fbVar := packs[0].ID, packs[0].DefaultVariant
+		if !exists(fbPack, fbVar) && len(packs[0].Variants) > 0 {
+			fbVar = packs[0].Variants[0].ID
+		}
+		kept = []ActiveCatPlacement{{PackID: fbPack, VariantID: fbVar, Primary: true, AnchorX: 0.90, AnchorY: 1.0}}
+	}
+	st.ActiveCats = kept
+	st.Sanitize()
+	return !st.Equal(prev), removed
+}
+
+func NewAppController(port int, headless bool) *AppController {
+	store := NewPackStore()
+	st := store.LoadSettings()
+	if packs := store.Packs(); len(packs) > 0 {
+		_, _ = pruneMissingActiveCats(&st, packs)
 	}
 	if !headless && st.PetHidden {
 		st.PetHidden = false
 		_ = store.SaveSettings(st)
 	}
 	now := time.Now()
+	atlases := NewAtlasCache()
+	atlases.SetPinned(pinnedKeysForSettings(st))
 	ctrl := &AppController{
 		store: store, updater: NewUpdateManager(store.HomeDir), companion: NewCompanionHub(),
 		port: port, headless: headless, startTime: now, settings: st,
-		atlasCache: make(map[string]*SpriteAtlas), quitCh: make(chan struct{}),
+		atlases: atlases, quitCh: make(chan struct{}),
 	}
 	ctrl.resetHydrationTimerLocked(now)
 	ctrl.bridge = NewBridgeServer(port, ctrl)
@@ -324,7 +361,7 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 	packs := c.store.Packs()
 	upd := c.UpdateSnapshot()
 	c.mu.Lock()
-	st := c.settings
+	st := c.settings.Clone()
 	comp := c.companion.Snapshot()
 	c.mu.Unlock()
 	var active *PetPack
@@ -349,7 +386,7 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 
 func (c *AppController) RenderState() RenderSnapshot {
 	c.mu.Lock()
-	st := c.settings
+	st := c.settings.Clone()
 	comp := c.companion.Snapshot()
 	c.mu.Unlock()
 	return RenderSnapshot{
@@ -360,31 +397,46 @@ func (c *AppController) RenderState() RenderSnapshot {
 }
 
 func (c *AppController) CachedAtlasIDs() map[uint64]bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	ids := make(map[uint64]bool, len(c.atlasCache))
-	for _, a := range c.atlasCache {
-		if a != nil && a.AtlasID > 0 {
-			ids[a.AtlasID] = true
-		}
-	}
-	return ids
+	return c.atlases.CachedIDs()
 }
 
 func (c *AppController) ReloadPacksFromDisk() []PetPack {
-	c.mu.Lock()
-	c.atlasCache = make(map[string]*SpriteAtlas)
-	c.mu.Unlock()
 	packs := c.store.ReloadPacks()
+	c.mu.Lock()
+	changed, removed := pruneMissingActiveCats(&c.settings, packs)
+	st := c.settings.Clone()
+	c.mu.Unlock()
+	for i := 0; i+1 < len(removed); i += 2 {
+		c.atlases.InvalidateKey(removed[i], removed[i+1])
+	}
+	c.atlases.SetPinned(pinnedKeysForSettings(st))
+	if changed {
+		_ = c.store.SaveSettings(st)
+	}
 	c.syncOverlay()
 	return packs
 }
 
 func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings, error) {
 	c.mu.Lock()
-	prevHyd, prevGeek, next := c.settings.HydrationMinutes, c.settings.GeekCompanionEnabled, c.settings
+	prev := c.settings.Clone()
+	prevHyd, prevGeek := prev.HydrationMinutes, prev.GeekCompanionEnabled
+	prevKeys := make(map[string]bool, len(prev.ActiveCats))
+	for _, ac := range prev.ActiveCats {
+		prevKeys[CatKey(ac.PackID, ac.VariantID)] = true
+	}
+	next := prev.Clone()
 	patch.Apply(&next)
-	c.settings = next
+	if patch.ActiveCats != nil && prev.PetHidden && patch.PetHidden == nil && !patch.PreserveHidden {
+		for _, ac := range next.ActiveCats {
+			if !prevKeys[CatKey(ac.PackID, ac.VariantID)] {
+				next.PetHidden = false
+				break
+			}
+		}
+	}
+	c.settings = next.Clone()
+	pinned := pinnedKeysForSettings(next)
 	if next.HydrationMinutes != prevHyd {
 		c.resetHydrationTimerLocked(time.Now())
 	}
@@ -398,6 +450,8 @@ func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings,
 		gen, muted = c.watchdogGen, true
 	}
 	c.mu.Unlock()
+
+	c.atlases.SetPinned(pinned)
 	if muted {
 		c.armWatchdogOutsideLock(gen, nextAt)
 		c.emitCompanionSSE(snap)
@@ -407,6 +461,31 @@ func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings,
 	}
 	c.syncOverlay()
 	return next, nil
+}
+
+func (c *AppController) SavePlacementsSilently(placements []ActiveCatPlacement) error {
+	c.mu.Lock()
+	if len(placements) > 0 {
+		byKey := make(map[string]ActiveCatPlacement, len(placements))
+		for _, p := range placements {
+			byKey[CatKey(p.PackID, p.VariantID)] = p
+		}
+		for i := range c.settings.ActiveCats {
+			k := CatKey(c.settings.ActiveCats[i].PackID, c.settings.ActiveCats[i].VariantID)
+			if upd, ok := byKey[k]; ok {
+				c.settings.ActiveCats[i].DisplayID = trimStr(upd.DisplayID)
+				c.settings.ActiveCats[i].AnchorX = upd.AnchorX
+				c.settings.ActiveCats[i].AnchorY = upd.AnchorY
+			}
+		}
+		c.settings.Sanitize()
+	}
+	st := c.settings.Clone()
+	pinned := pinnedKeysForSettings(st)
+	c.mu.Unlock()
+
+	c.atlases.SetPinned(pinned)
+	return c.store.SaveSettings(st)
 }
 
 func (c *AppController) HandleEvent(ev PetEvent) { c.ReceiveEvent(ev) }
@@ -471,68 +550,63 @@ func (c *AppController) ResetCornerPosition() {
 func (c *AppController) OpenPacksDirectory() { openSystemTarget(c.store.PacksDir) }
 
 func (c *AppController) NotifyPackMoved(m MoveResult) {
+	c.atlases.InvalidateKey(m.FromPackID, m.FromVariantID)
+	c.atlases.InvalidateKey(m.ToPackID, m.ToVariantID)
 	c.mu.Lock()
-	c.atlasCache = make(map[string]*SpriteAtlas)
 	changed := false
+	for i := range c.settings.ActiveCats {
+		if c.settings.ActiveCats[i].PackID == m.FromPackID && c.settings.ActiveCats[i].VariantID == m.FromVariantID {
+			c.settings.ActiveCats[i].PackID = m.ToPackID
+			c.settings.ActiveCats[i].VariantID = m.ToVariantID
+			changed = true
+		}
+	}
 	if c.settings.PackID == m.FromPackID && c.settings.VariantID == m.FromVariantID {
 		c.settings.PackID, c.settings.VariantID, changed = m.ToPackID, m.ToVariantID, true
 	}
-	st := c.settings
+	if changed {
+		c.settings.Sanitize()
+	}
+	st := c.settings.Clone()
+	pinned := pinnedKeysForSettings(st)
 	c.mu.Unlock()
+
+	c.atlases.SetPinned(pinned)
 	if changed {
 		_ = c.store.SaveSettings(st)
 	}
 	c.syncOverlay()
 }
 
-func (c *AppController) NotifyPackMutated(deletedPackID, deletedVariantID string) {
+func (c *AppController) NotifyPackMutated(targetPackID, targetVariantID string) {
+	pid, vid := strings.TrimSpace(targetPackID), strings.TrimSpace(targetVariantID)
+	if pid != "" && vid != "" {
+		c.atlases.InvalidateKey(pid, vid)
+	} else if pid != "" {
+		c.atlases.InvalidatePack(pid)
+	}
 	packs := c.store.ReloadPacks()
 	c.mu.Lock()
-	c.atlasCache = make(map[string]*SpriteAtlas)
-	needFallback := deletedPackID != "" && deletedPackID == c.settings.PackID && (deletedVariantID == "" || deletedVariantID == c.settings.VariantID)
-	if !needFallback {
-		found := false
-		for _, p := range packs {
-			if p.ID == c.settings.PackID {
-				for _, v := range p.Variants {
-					if v.ID == c.settings.VariantID {
-						found = true
-						break
-					}
-				}
-			}
-		}
-		needFallback = !found
-	}
-	if needFallback && len(packs) > 0 {
-		p, v, _ := c.store.ResolveVariant(packs[0].ID, packs[0].DefaultVariant)
-		c.settings.PackID, c.settings.VariantID = p.ID, v.ID
-	}
-	st := c.settings
+	changed, removed := pruneMissingActiveCats(&c.settings, packs)
+	st := c.settings.Clone()
+	pinned := pinnedKeysForSettings(st)
 	c.mu.Unlock()
-	if needFallback {
+
+	for i := 0; i+1 < len(removed); i += 2 {
+		c.atlases.InvalidateKey(removed[i], removed[i+1])
+	}
+	c.atlases.SetPinned(pinned)
+	if changed {
 		_ = c.store.SaveSettings(st)
 	}
 	c.syncOverlay()
 }
 
 func (c *AppController) LoadAtlas(packID, variantID string) *SpriteAtlas {
-	key := packID + "/" + variantID
-	c.mu.Lock()
-	if cached, ok := c.atlasCache[key]; ok {
-		c.mu.Unlock()
-		return cached
-	}
-	c.mu.Unlock()
-	_, v, raw := c.store.ResolveVariant(packID, variantID)
-	atlas := NewSpriteAtlas(v, raw)
-	c.mu.Lock()
-	if len(c.atlasCache) > 12 {
-		c.atlasCache = make(map[string]*SpriteAtlas)
-	}
-	c.atlasCache[key] = atlas
-	c.mu.Unlock()
-	return atlas
+	return c.atlases.Load(packID, variantID, func() *SpriteAtlas {
+		_, v, raw := c.store.ResolveVariant(packID, variantID)
+		return NewSpriteAtlas(v, raw)
+	})
 }
 
 func (c *AppController) syncOverlay() {

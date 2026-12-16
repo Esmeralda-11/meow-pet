@@ -136,8 +136,8 @@ func TestCursorRiskyPreHookEscalationAndCancel(t *testing.T) {
 
 func TestPhysicsMorandiColorsAttentionWaveAndDefaults(t *testing.T) {
 	def := DefaultPetSettings()
-	if !def.GeekCompanionEnabled || def.ShowStatusPill || def.SettingsVersion != 2 {
-		t.Fatalf("unexpected M1 DefaultPetSettings: geek=%v pill=%v ver=%d", def.GeekCompanionEnabled, def.ShowStatusPill, def.SettingsVersion)
+	if !def.GeekCompanionEnabled || def.ShowStatusPill || def.SettingsVersion != 3 {
+		t.Fatalf("unexpected M3 DefaultPetSettings: geek=%v pill=%v ver=%d", def.GeekCompanionEnabled, def.ShowStatusPill, def.SettingsVersion)
 	}
 	if normalizeStatus("done") != "DONE" || normalizeStatus("attention") != "ATTENTION" {
 		t.Fatalf("normalizeStatus must preserve DONE and ATTENTION")

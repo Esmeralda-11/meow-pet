@@ -202,15 +202,39 @@ func (ps *PackStore) LoadSettings() PetSettings {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	s := DefaultSettings()
-	if b, err := os.ReadFile(ps.SettingsPath); err == nil {
-		s.SettingsVersion = 0
-		if jerr := json.Unmarshal(b, &s); jerr == nil && s.SettingsVersion < 2 {
-			s.PowerSaverFps = 60
-			s.SettingsVersion = 2
-			s.Sanitize()
-			_ = atomicWriteJSON(ps.SettingsPath, s)
-			return s
-		}
+	b, err := os.ReadFile(ps.SettingsPath)
+	if err != nil {
+		s.Sanitize()
+		return s
+	}
+	s.SettingsVersion = 0
+	s.ActiveCats = nil
+	if jerr := json.Unmarshal(b, &s); jerr != nil {
+		d := DefaultSettings()
+		d.Sanitize()
+		return d
+	}
+	origVer := s.SettingsVersion
+	if origVer < 2 {
+		s.PowerSaverFps = 60
+		s.GeekCompanionEnabled = true
+		s.ShowStatusPill = false
+		s.ShowSpeechBubble = true
+		s.ActiveCats = sanitizeActiveCatPlacements(s.ActiveCats, s.PackID, s.VariantID)
+		s.SettingsVersion = 3
+		s.Sanitize()
+		_ = atomicWriteJSON(ps.SettingsPath, s)
+		return s
+	}
+	if origVer == 2 {
+		s.GeekCompanionEnabled = true
+		s.ShowStatusPill = false
+		s.ShowSpeechBubble = true
+		s.ActiveCats = sanitizeActiveCatPlacements(s.ActiveCats, s.PackID, s.VariantID)
+		s.SettingsVersion = 3
+		s.Sanitize()
+		_ = atomicWriteJSON(ps.SettingsPath, s)
+		return s
 	}
 	s.Sanitize()
 	return s
@@ -1089,19 +1113,19 @@ func recomputeVariantCapabilitiesFromSheet(v *PetVariant, sheet *image.NRGBA) {
 	}
 	cols, rows := maxInt(1, v.Cols), maxInt(1, v.Rows)
 	probe := &SpriteAtlas{
-		Variant:       *v,
-		Cols:          cols,
-		Rows:          rows,
-		CellW:         maxInt(1, sheet.Bounds().Dx()/cols),
-		CellH:         maxInt(1, sheet.Bounds().Dy()/rows),
-		sheet:         sheet,
-		topYRatios:    make([]float64, cols*rows),
-		bottomYRatios: make([]float64, cols*rows),
-		footYRatios:   make([]float64, cols*rows),
+		Variant:         *v,
+		Cols:            cols,
+		Rows:            rows,
+		CellW:           maxInt(1, sheet.Bounds().Dx()/cols),
+		CellH:           maxInt(1, sheet.Bounds().Dy()/rows),
+		sheet:           sheet,
+		topYRatios:      make([]float64, cols*rows),
+		bottomYRatios:   make([]float64, cols*rows),
+		footYRatios:     make([]float64, cols*rows),
 		footLeftRatios:  make([]float64, cols*rows),
 		footRightRatios: make([]float64, cols*rows),
-		cellNonEmpty:  make([]bool, cols*rows),
-		rowValidCols:  make([][]int, rows),
+		cellNonEmpty:    make([]bool, cols*rows),
+		rowValidCols:    make([][]int, rows),
 	}
 	// 使用无 Schema 探针按精灵表真实像素重算能力元信息
 	probe.Variant.PoseSchema = 0

@@ -208,6 +208,7 @@ func (o *OverlayHost) ensureAtlasUploaded(a *SpriteAtlas) {
 		C.int(cellW), C.int(cellH),
 	)
 	o.uploadedAtlases[a.AtlasID] = true
+	a.ReleaseSheetAfterGPUUpload()
 }
 
 func (o *OverlayHost) pruneStaleAtlases() {
