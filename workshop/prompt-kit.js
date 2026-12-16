@@ -1,32 +1,33 @@
-// MeowPet 2.0 猫咪工坊：3 档头身比（Q版大头/灵动萌系/自然实猫）与 8 套内置画风彻底解耦、核心 3 批 + 5 项扩展动作（40 格）、零毒丸定向参考路由、消歧拼合语义标签与 80px 清晰度短行分层提示词引擎
+// MeowPet 2.0 猫咪工坊：3 档头身比与 8 套无猫材质画风解耦、声明式 450 字预算组合器、统一朝向算子与消歧参考拼合引擎
 
 export const MAX_REF_PHOTOS = 4;
-
-export const PHOTO_TAG_OPTIONS = [
-  { id: 'front', label: '正面', short: '正' },
-  { id: 'closeup', label: '特写', short: '特' },
-  { id: 'right', label: '右侧', short: '右' },
-  { id: 'left', label: '左侧', short: '左' },
-];
-
-const VALID_PHOTO_TAGS = new Set(PHOTO_TAG_OPTIONS.map((t) => t.id));
-
+export const MAX_PROMPT_CHARS = 450;
 export const DEFAULT_PROPORTION_ID = 'balanced';
 
-export const PROPORTION_PRESETS = [
-  {
-    id: 'chibi', label: 'Q版大头', demoUrl: '/workshop/style-demos/proportion-chibi.png',
-    shortProportion: '含耳头部约占总高55%（去耳纯头约占48%），圆鼓鼓大头配软萌小身子与短圆爪、不收细脖颈，整体宽高比约0.74，软萌二头身Q版体态',
-  },
-  {
-    id: 'balanced', label: '灵动萌系', demoUrl: '/workshop/style-demos/proportion-balanced.png',
-    shortProportion: '含耳头部约占总高46%（去耳纯头约占40%），柔和脸颊配自然短颈与蓬松坐姿身躯，整体宽高比约0.63，灵动可爱的经典萌猫体态',
-  },
-  {
-    id: 'natural', label: '自然实猫', demoUrl: '/workshop/style-demos/proportion-natural.png',
-    shortProportion: '含耳头部约占总高37%（去耳纯头约占31%），优雅小巧脸型配纤细修长前腿与匀称自然坐姿身躯，整体宽高比约0.55，贴近真实比例的纤细优雅体态',
-  },
+const PHOTO_TAG_SPECS = [
+  ['front', '正面', '正', '正面真照', '正面真照（正坐）', '真实不对称毛色斑块、眼色与四爪细节'],
+  ['closeup', '特写', '特', '面部特写真照', '面部特写', '眼色与面部毛色斑块细节'],
+  ['right', '右侧', '右', '右侧真照', '右侧身花纹依据', '右侧身、耳背、四肢与尾巴花纹'],
+  ['left', '左侧', '左', '左侧真照', '左侧身花纹依据', '左侧身、耳背、四肢与尾巴花纹'],
 ];
+
+export const PHOTO_TAG_OPTIONS = PHOTO_TAG_SPECS.map(([id, label, short]) => ({ id, label, short }));
+const PHOTO_META = Object.fromEntries(PHOTO_TAG_SPECS.map(([id, , , desc, shortLabel, target]) => [id, { desc, shortLabel, target }]));
+const VALID_PHOTO_TAGS = new Set(PHOTO_TAG_OPTIONS.map((t) => t.id));
+const describePhotoTag = (tag = '') => PHOTO_META[tag]?.desc || '猫咪真照';
+const describePhotoTarget = (tag = '') => PHOTO_META[tag]?.target || '真实不对称毛色斑块、眼色与四爪细节';
+export const formatPhotoShortLabel = (tag = '') => PHOTO_META[tag]?.shortLabel || '猫咪真照';
+
+const SANITIZE_PUNCT_RE = /[【】「」①②③④！!]/g;
+const OUTLINE_BORDER_RE = /(白边|白色描边|白描边|白框|贴纸|模切|外发光|sticker|white\s*(?:outline|border))/i;
+
+export const PROPORTION_PRESETS = [
+  ['chibi', 'Q版大头', '含耳头占总高55%（纯头48%），圆头小身短爪，宽高比0.74二头身Q版'],
+  ['balanced', '灵动萌系', '含耳头占总高46%（纯头40%），柔颊短颈蓬松身，宽高比0.63经典萌猫'],
+  ['natural', '自然实猫', '含耳头占总高37%（纯头31%），巧脸修长腿匀称身，宽高比0.55自然体态'],
+].map(([id, label, shortProportion]) => ({
+  id, label, demoUrl: `/workshop/style-demos/proportion-${id}.png`, shortProportion,
+}));
 
 export function getProportionPreset(proportionId = DEFAULT_PROPORTION_ID) {
   const clean = String(proportionId || '').trim();
@@ -36,240 +37,222 @@ export function getProportionPreset(proportionId = DEFAULT_PROPORTION_ID) {
 }
 
 export function resolveProportionText(proportionId = DEFAULT_PROPORTION_ID, { isLocked = false, styleRefCat = null } = {}) {
-  if (isLocked) return '严格保持与参考图中已锁定2D猫咪完全一致的头身比、脸颊宽度与四肢长短，跨格体量统一';
-  if (styleRefCat) return '严格沿用参考图左侧已生成小猫的头身比、脸颊宽度与四肢长短，保持体态一致';
+  if (isLocked) return '严格保持与参考图已锁定2D猫咪完全一致的头身比、脸宽与四肢长短';
+  if (styleRefCat) return '严格沿用附图左侧已生成小猫的头身比、脸宽与四肢长短';
   return `${getProportionPreset(proportionId).shortProportion}（严格对齐体型比例素模）`;
 }
 
-const buildProportionLine = (proportionId = DEFAULT_PROPORTION_ID, opts = {}) => (
-  `比例：${resolveProportionText(proportionId, opts)}。`
-);
-
 export const STYLE_PRESETS = [
-  {
-    id: 'cartoon', label: '柔光卡通', tag: '柔和绒光',
-    demoUrl: '/workshop/style-demos/cartoon.png', swatchUrl: '/workshop/style-demos/swatch-cartoon.png',
-    shortStyle: '软萌精绘2D柔和绒光卡通角色立绘，清晰顺滑深色闭合外轮廓，内部为柔和绒毛渐变光影与通透亮泽大眼，轮廓与色块分明，缩至80px小尺寸依然清晰灵动',
-  },
-  {
-    id: 'watercolor', label: '淡彩绘本', tag: '清透治愈',
-    demoUrl: '/workshop/style-demos/watercolor.png', swatchUrl: '/workshop/style-demos/swatch-watercolor.png',
-    shortStyle: '清新治愈2D日系淡彩绘本角色立绘，细腻流畅暖褐手绘笔触闭合勾边，内部以明亮清透的浅淡彩与轻柔彩铅毛流轻染、大面积亮白透气留白，缩至80px小尺寸保持清浅通透质感，不写实、不脏花出界',
-  },
-  {
-    id: 'felt', label: '软萌毛毡', tag: '手工绒感',
-    demoUrl: '/workshop/style-demos/felt.png', swatchUrl: '/workshop/style-demos/swatch-felt.png',
-    shortStyle: '无黑线2D平面手工戳针羊毛毡玩偶立绘（非微距摄影），厚实蓬松羊毛绒质感仅在身体内部，亮黑玻璃珠光泽眼，外轮廓利落平整实心闭合，缩至80px小尺寸依然能一眼看出羊毛毡绒感，无散落飞毛',
-  },
-  {
-    id: 'pixel', label: '复古像素', tag: '掌机颗粒',
-    demoUrl: '/workshop/style-demos/pixel.png', swatchUrl: '/workshop/style-demos/swatch-pixel.png',
-    shortStyle: '精致16位2D复古像素游戏精灵图，大颗粒硬朗方块像素与深色1像素清晰闭合外轮廓，无抗锯齿模糊，缩至80px小尺寸仍颗颗分明',
-  },
-  {
-    id: 'realistic', label: '写实手绘', tag: '逼真毛发',
-    demoUrl: '/workshop/style-demos/realistic.png', swatchUrl: '/workshop/style-demos/swatch-realistic.png',
-    shortStyle: '细腻写实2D手绘宠物插画角色立绘，丰富层次暖色毛发笔触与立体自然光影，无黑色卡通粗描边，明暗对比清晰耐看，缩至80px小尺寸仍保留丝滑写实毛流质感，外边缘干净利落无杂毛与白边',
-  },
-  {
-    id: 'anime', label: '日系动画', tag: '赛璐璐光',
-    demoUrl: '/workshop/style-demos/anime.png', swatchUrl: '/workshop/style-demos/swatch-anime.png',
-    shortStyle: '日系动画电影2D赛璐璐角色立绘，干净利落细线闭合勾边，硬边明暗二分色块光影与超大高光星光宝石眼，缩至80px小尺寸眼神与赛璐璐色块清晰利落',
-  },
-  {
-    id: 'crayon', label: '童趣蜡笔', tag: '油画棒感',
-    demoUrl: '/workshop/style-demos/crayon.png', swatchUrl: '/workshop/style-demos/swatch-crayon.png',
-    shortStyle: '温暖童趣2D油画棒蜡笔绘本角色立绘，粗犷鲜明的厚涂蜡笔颗粒笔触与明快冷暖叠色仅限身体内部，柔和深色闭合外轮廓，缩至80px小尺寸仍能看出鲜明油画棒肌理，无散落粉尘',
-  },
-  {
-    id: 'ink', label: '国风水墨', tag: '清雅写意',
-    demoUrl: '/workshop/style-demos/ink.png', swatchUrl: '/workshop/style-demos/swatch-ink.png',
-    shortStyle: '东方国风清雅工笔兼写意水墨2D角色立绘，流畅松烟浓淡墨韵与干笔韵律自然收边（无生硬粗黑死线），胸腹大片通透宣纸留白配淡雅浅赭石点彩与清雅青玉眼眸，缩至80px小尺寸水墨留白气韵分明，无墨点飞溅出界',
-  },
+  ...([
+    ['cartoon', '柔光卡通', '柔和绒光', '精绘2D柔光卡通立绘，深色顺滑闭合轮廓与柔绒光影亮眼，缩至80px仍清晰'],
+    ['watercolor', '淡彩绘本', '清透治愈', '日系2D淡彩绘本立绘，暖褐手绘闭合勾边与清透浅彩留白，缩至80px仍清透'],
+    ['felt', '软萌毛毡', '手工绒感', '无黑线2D平面戳针羊毛毡立绘，蓬松绒感限体内且外缘平整闭合，缩至80px绒感清晰'],
+    ['pixel', '复古像素', '掌机颗粒', '精致16位2D复古像素精灵图，硬朗方块像素与1px深色闭合轮廓，缩至80px颗颗分明'],
+    ['realistic', '写实手绘', '逼真毛发', '细腻2D写实手绘插画立绘，层次毛流立体光影无粗黑边，缩至80px外缘干净利落'],
+    ['anime', '日系动画', '赛璐璐光', '日系动画2D赛璐璐立绘，干净细线闭合勾边与明暗二分星光眼，缩至80px清晰利落'],
+    ['crayon', '童趣蜡笔', '油画棒感', '童趣2D油画棒蜡笔立绘，鲜明厚涂颗粒叠色限体内与深色闭合轮廓，缩至80px肌理鲜明'],
+    ['ink', '国风水墨', '清雅写意', '东方国风工笔写意水墨2D立绘，松烟墨韵收边与宣纸留白浅赭点彩，缩至80px气韵分明'],
+  ].map(([id, label, tag, shortStyle]) => ({
+    id, label, tag, demoUrl: `/workshop/style-demos/${id}.png`, swatchUrl: `/workshop/style-demos/swatch-${id}.png`, shortStyle,
+  }))),
   {
     id: 'custom', label: '自定义词', tag: '自由填写',
-    demoUrl: '/workshop/style-demos/cartoon.png', swatchUrl: '/workshop/style-demos/swatch-cartoon.png',
-    shortStyle: '',
+    demoUrl: '/workshop/style-demos/cartoon.png', swatchUrl: '/workshop/style-demos/swatch-cartoon.png', shortStyle: '',
   },
 ];
 
 export function getStylePreset(styleId = 'cartoon') {
   const clean = String(styleId || '').trim();
-  if (!clean || clean === 'dahei') return STYLE_PRESETS[0];
-  return STYLE_PRESETS.find((s) => s.id === clean) || STYLE_PRESETS[0];
+  return (!clean || clean === 'dahei') ? STYLE_PRESETS[0] : (STYLE_PRESETS.find((s) => s.id === clean) || STYLE_PRESETS[0]);
 }
-
-const OUTLINE_BORDER_RE = /(白边|白色描边|白描边|白框|贴纸|模切|外发光|sticker|white\s*(?:outline|border))/i;
 
 export function wantsOutlineBorder(styleId = 'cartoon', customStyle = '', styleRefCat = null) {
   if (styleRefCat || getStylePreset(styleId).id !== 'custom') return false;
   return OUTLINE_BORDER_RE.test(String(customStyle || '').trim().slice(0, 36));
 }
 
+const cleanCustomStyle = (raw = '', maxCustom = 36) => (
+  String(raw || '').replace(SANITIZE_PUNCT_RE, ' ').trim().replace(/\s+/g, ' ').slice(0, maxCustom)
+);
+
 export function resolveStyleText(styleId = 'cartoon', customStyle = '', maxCustom = 36, styleRefCat = null) {
-  if (styleRefCat) {
-    return '严格沿用参考图左侧已生成小猫的画风、线条粗细与上色材质质感，仅学习其画风与比例，勿照搬左侧小猫的毛色花纹';
-  }
+  if (styleRefCat) return '严格沿用附图左侧已生成小猫的画风、线条粗细与上色质感，仅学画风比例勿照搬其毛色';
   const preset = getStylePreset(styleId);
   if (preset.id === 'custom') {
-    const clean = String(customStyle || '').replace(/[【】「」①②③④！!]/g, ' ').trim().replace(/\s+/g, ' ').slice(0, maxCustom);
+    const clean = cleanCustomStyle(customStyle, maxCustom);
     return clean ? `${clean}（2D独立角色立绘，外轮廓清晰闭合）` : STYLE_PRESETS[0].shortStyle;
   }
   return preset.shortStyle || STYLE_PRESETS[0].shortStyle;
 }
 
-export const CHROMA_BG_RULE = '角色边缘直接接触纯品红底色（#FF00FF），无渐变，严禁白色外描边、外白边、发光光晕、阴影或品红反光';
-
-function buildStyleLine(styleId = 'cartoon', customStyle = '', styleRefCat = null) {
-  const styleText = resolveStyleText(styleId, customStyle, 36, styleRefCat);
-  const borderClause = wantsOutlineBorder(styleId, customStyle, styleRefCat)
-    ? '；按自定义要求保留均匀外描边，描边外直接接触纯平品红背景，无投影、无卡片框'
-    : `；${CHROMA_BG_RULE}`;
-  return `画风：${styleText}${borderClause}。`;
-}
-
+export const CHROMA_BG_RULE = '边缘紧贴纯品红底（#FF00FF），无渐变阴影光晕，严禁白色外描边与白边';
 export const HOLD_NO_HAND_RULE = '画面仅画单只小猫，不出现手部或任何悬吊外物';
 
+const FACING_LOCKS = {
+  rightJump: ['四格全程统一朝右跳跃（每格头在右侧、尾在左侧，严禁掉头朝左）', '保持朝右跳跃（头在右侧、尾在左侧，严禁掉头朝左）'],
+  right: ['每格统一朝右（头在右侧、尾在左侧，严禁朝左）', '保持朝向画面右侧（头在右侧、尾在左侧，严禁朝左）'],
+  left: ['每格统一朝左（头在左侧、尾在右侧，严禁朝右）', '保持朝向画面左侧（头在左侧、尾在右侧，严禁朝右）'],
+  front: ['各格保持0°纯正面朝前（严禁侧身偏转）', '保持0°纯正面朝前（严禁侧身或斜身）'],
+};
+
+export function facingLock(dir, opts = {}) {
+  const { isGrid = false, isFullJump = false } = opts || {};
+  const key = String(dir || '').trim().toLowerCase();
+  const pair = FACING_LOCKS[key === 'right' && isFullJump ? 'rightJump' : key];
+  return pair ? pair[isGrid ? 0 : 1] : '';
+}
+
+const CORE_TOKEN_RE = /#FF00FF|^画幅：|头在右侧|头在左侧|0°纯正面|不出现手部/;
+const sec = (key, priority, text, compact = null, required = priority <= 0) => (
+  text ? { key, priority, required, text, compact } : null
+);
+
+function trimClauseGracefully(text, targetSave) {
+  let cur = text.replace(/（(?![^）]*#FF00FF)(?![^）]*头在[右左]侧)[^）]*）/g, '');
+  if (text.length - cur.length >= targetSave) return cur;
+  const [hadPeriod, body] = [/。$/.test(cur), cur.replace(/。$/, '')];
+  const idx = body.indexOf('：');
+  const [head, clauses] = [idx >= 0 ? body.slice(0, idx + 1) : '', (idx >= 0 ? body.slice(idx + 1) : body).split(/[；，]/).filter(Boolean)];
+  while (clauses.length > 1 && text.length - cur.length < targetSave) {
+    clauses.pop();
+    cur = `${head}${clauses.join('，')}${hadPeriod ? '。' : ''}`;
+  }
+  return cur;
+}
+
+export function composePrompt(sections, maxChars = MAX_PROMPT_CHARS) {
+  const limit = Math.max(1, Number(maxChars) || MAX_PROMPT_CHARS);
+  const [seenKeys, seenTexts, items] = [new Set(), new Set(), []];
+  for (const entry of (Array.isArray(sections) ? sections.flat() : [sections])) {
+    if (!entry) continue;
+    const isObj = typeof entry === 'object';
+    const [text, key] = [String(isObj ? (entry.text ?? entry.line ?? '') : entry).trim(), isObj && entry.key ? String(entry.key) : ''];
+    if (!text || (key && seenKeys.has(key)) || seenTexts.has(text)) continue;
+    if (key) seenKeys.add(key);
+    seenTexts.add(text);
+    const rawCompact = isObj ? entry.compact : null;
+    const variants = [rawCompact].flat().map((s) => String(s || '').trim()).filter(Boolean);
+    const autoPrio = CORE_TOKEN_RE.test(text) ? 0 : (/^(动作|画风|规则|左上|右上|左下|右下|上排|下排)/.test(text) ? 1 : (/^(比例|参考)/.test(text) ? 2 : 3));
+    const priority = isObj && Number.isFinite(entry.priority) ? entry.priority : autoPrio;
+    items.push({ idx: items.length, current: text, variants, vIdx: -1, priority, required: Boolean((isObj && entry.required) || priority <= 0 || CORE_TOKEN_RE.test(text)) });
+  }
+  const joinActive = () => items.map((it) => it.current).filter(Boolean).join('\n');
+  if (joinActive().length <= limit) return joinActive();
+  const order = [...items].sort((a, b) => (b.priority - a.priority) || (b.idx - a.idx));
+  for (let progressed = true; joinActive().length > limit && progressed;) {
+    progressed = false;
+    for (const it of order) {
+      if (it.vIdx + 1 < it.variants.length) {
+        it.current = it.variants[++it.vIdx];
+        progressed = true;
+        if (joinActive().length <= limit) return joinActive();
+      }
+    }
+  }
+  for (const it of order) {
+    if (joinActive().length <= limit) return joinActive();
+    if (!it.required) it.current = trimClauseGracefully(it.current, joinActive().length - limit);
+  }
+  for (const it of order) {
+    if (joinActive().length <= limit) return joinActive();
+    if (!it.required) it.current = '';
+  }
+  const out = joinActive();
+  return out.length <= limit ? out : out.slice(0, limit);
+}
+
 const GAZE_BATCH_RULE = '胸腹肩线、四爪与尾巴位置重合，不探身不拉长脖颈，完整居中不裁切，无地板。';
-const GAZE_SINGLE_RULE = '左右以看图人画面为准；胸腹肩线、四爪与尾巴保持正面端坐稳当不动，仅头部大角度转向不探身不拉长脖颈，无地板。';
-const YARN_BATCH_RULE = '全程保持0°正面居中端坐不侧身，毛线球直径不超猫头1/3、整洁圆球无散落长线头，双耳四爪尾巴完整不裁切，无地板。';
-const YARN_SINGLE_RULE = '保持0°正面居中端坐、后半身与尾巴原地坐稳不动；身前正下方略偏左的柠檬黄小毛线球小巧圆润（直径不超过猫头1/3、无散落长线头），无地板。';
-const WALK_RIGHT_BATCH_RULE = '朝右饱满圆润3/4立体轻跑追蝶（头与明黄小蝴蝶在每格右侧、尾在左侧，不直立站起，每帧有自然肩背起伏、偶尔微露粉嫩肉垫与灵动蓬松大尾巴，绝不画僵硬平面纸片）；明黄小蝴蝶约一只猫耳大小清晰醒目；逐一还原右侧脸与右耳背、右肩背与躯干右侧色块边界、前后腿毛色与短袜花纹、尾巴右侧花纹，明令禁止左右对称照搬左侧花纹；8帧头身比、开心微微笑意与毛色花纹完全统一，不裁切，无速度线、无地板或多余道具。';
-const WALK_RIGHT_SINGLE_RULE = '朝右饱满圆润3/4立体轻跑追蝶（头与明黄小蝴蝶在画面右侧、尾在左侧，不直立站起，保持自然肩背起伏与灵动大尾巴，明黄小蝴蝶约一只猫耳大小）；准确还原右侧身毛色斑块与四爪花纹，严禁对称照搬左侧，无速度线或地板。';
-const WALK_LEFT_BATCH_RULE = '朝左饱满圆润3/4立体轻跑追蝶（头与明黄小蝴蝶在每格左侧、尾在右侧，不直立站起，每帧有自然肩背起伏、偶尔微露粉嫩肉垫与灵动蓬松大尾巴，绝不画僵硬平面纸片）；明黄小蝴蝶约一只猫耳大小清晰醒目；逐一还原左侧脸与左耳背、左肩背与躯干左侧色块边界、前后腿毛色与短袜花纹、尾巴左侧花纹，明令禁止左右对称照搬右侧花纹；8帧头身比、开心微微笑意与毛色花纹完全统一，不裁切，无速度线、无地板或多余道具。';
-const WALK_LEFT_SINGLE_RULE = '朝左饱满圆润3/4立体轻跑追蝶（头与明黄小蝴蝶在画面左侧、尾在右侧，不直立站起，保持自然肩背起伏与灵动大尾巴，明黄小蝴蝶约一只猫耳大小）；准确还原左侧身毛色斑块与四爪花纹，严禁对称照搬右侧，无速度线或地板。';
-const JUMP_ARC_SINGLE_RULE = '全程保持朝向画面右侧（头在右侧、尾在左侧，严禁掉头朝左），保持舒展灵动的自然跳跃动势（与悬空垂挂明显区分），全身居中四周留足边距不裁切双耳四爪与尾巴，无速度线或地板。';
 
 export const BATCH_META = [
-  {
-    index: 0, id: 'core-1', isCore: true, shortTitle: '第 1 批', subtitle: '静态陪伴',
-    keys: ['idle_open', 'idle_blink', 'read', 'sleep'], actionHead: '四格同一只猫、体型比例一致',
-    promptRule: '双耳四爪尾巴完整不裁切，不画Zzz、书本、坐垫、爱心或地板。',
-  },
-  {
-    index: 1, id: 'core-2', isCore: true, shortTitle: '第 2 批', subtitle: '互动反馈',
-    keys: ['wave', 'jump', 'hold', 'tilt'], actionHead: '四格同一只猫、体型比例一致',
-    promptRule: '左下悬空格画面仅画单只小猫，不出现手部或任何悬吊外物；右上轻盈小跳保持紧凑圆润团身原地轻蹦（绝不竖直拉长仰身露大肚皮，与左下垂挂明显区分），左下拎起保持0°纯正面，不画爱心、速度线或地板。',
-  },
-  {
-    index: 2, id: 'core-3', isCore: true, cols: 4, rows: 2, shortTitle: '第 3 批', subtitle: '追蝶轻跑',
-    keys: ['walk_right_0', 'walk_right_1', 'walk_right_2', 'walk_right_3', 'walk_right_4', 'walk_right_5', 'walk_right_6', 'walk_right_7'],
-    actionHead: '八帧无缝循环朝右流畅跑跃追逐明黄小蝴蝶，不直立站起，保持丝滑猫科跑跃节拍与自然3/4立体团身',
-    promptRule: WALK_RIGHT_BATCH_RULE,
-  },
-  {
-    index: 3, id: 'ext-yarn', isCore: false, shortTitle: '玩毛线', subtitle: '原地拨球 4 格', shortPill: '玩毛线',
-    keys: ['yarn_0', 'yarn_1', 'yarn_2', 'yarn_3'],
-    actionHead: '四格均0°正面居中端坐、微俯视盯球、后半身与尾巴原地不动，身前正下方略偏左紧贴一颗柠檬黄小毛线球（直径不超猫头1/3）',
-    promptRule: YARN_BATCH_RULE,
-  },
-  {
-    index: 4, id: 'ext-gaze-4', isCore: false, shortTitle: '跟鼠标4向', subtitle: '上下左右转头', shortPill: '跟鼠标4向',
-    keys: ['gaze_up', 'gaze_right', 'gaze_down', 'gaze_left'],
-    actionHead: '四格正面端坐身躯不动，仅头部大转角转向，左右以看图人画面为准',
-    promptRule: GAZE_BATCH_RULE,
-  },
-  {
-    index: 5, id: 'ext-gaze-8', isCore: false, shortTitle: '跟鼠标8向', subtitle: '四角斜向转头', shortPill: '跟鼠标8向',
-    keys: ['gaze_ur', 'gaze_dr', 'gaze_dl', 'gaze_ul'],
-    actionHead: '四格正面端坐身躯不动，仅头部向四角大转角斜转，左右以看图人画面为准',
-    promptRule: GAZE_BATCH_RULE,
-  },
-  {
-    index: 6, id: 'ext-walk-left', isCore: false, cols: 4, rows: 2, shortTitle: '独立左走', subtitle: '左侧追蝶 8 格', shortPill: '独立左走',
-    keys: ['walk_left_0', 'walk_left_1', 'walk_left_2', 'walk_left_3', 'walk_left_4', 'walk_left_5', 'walk_left_6', 'walk_left_7'],
-    actionHead: '八帧无缝循环朝左流畅跑跃追逐明黄小蝴蝶，不直立站起，保持丝滑猫科跑跃节拍与自然3/4立体团身',
-    promptRule: WALK_LEFT_BATCH_RULE,
-  },
-  {
-    index: 7, id: 'ext-jump-full', isCore: false, shortTitle: '完整跳跃', subtitle: '起跳滞空扑落落地', shortPill: '完整跳跃',
-    keys: ['jump_rise', 'jump_apex', 'jump_fall', 'jump_land'],
-    actionHead: '四格同一只猫、同体型，全程统一朝向画面右侧（每格头在右侧、尾在左侧，严禁任何一格掉头朝左），流畅呈现向右起跳上升、空中滞空、优雅扑落与稳健落地完整四段连贯跳跃弧线',
-    promptRule: '四格全程保持一致朝右跳跃方向（左上、右上、左下、右下四格均为头在右侧、尾在左侧，绝不左右翻转或掉头朝左），动作连贯自然如连续动画帧，身躯舒展有动势（与悬空垂挂明显区分），四周留足边距不裁切双耳四爪与尾巴，无速度线或地板。',
-  },
-];
+  [0, 'core-1', true, '第 1 批', '静态陪伴', ['idle_open', 'idle_blink', 'read', 'sleep'],
+    '四格同一只猫、体型比例一致', '双耳四爪尾巴完整不裁切，不画Zzz、书本、坐垫、爱心或地板。', {}],
+  [1, 'core-2', true, '第 2 批', '互动反馈', ['wave', 'jump', 'hold', 'tilt'],
+    '四格同一只猫、体型比例一致', '右上小跳保持紧凑团身原地轻蹦（与左下悬空垂挂明显区分），不画爱心、速度线或地板。', { noHand: true }],
+  [2, 'core-3', true, '第 3 批', '追蝶轻跑', ['walk_right_0', 'walk_right_1', 'walk_right_2', 'walk_right_3', 'walk_right_4', 'walk_right_5', 'walk_right_6', 'walk_right_7'],
+    '八帧3/4立体轻跑追明黄小蝶，不直立', '蝶约猫耳大，还原右侧不对称花纹严禁对称照搬左侧，无速度线或地板。', { cols: 4, rows: 2, facing: 'right' }],
+  [3, 'ext-yarn', false, '玩毛线', '原地拨球 4 格', ['yarn_0', 'yarn_1', 'yarn_2', 'yarn_3'],
+    '四格微俯盯球、后半身与尾不动，身前偏左置柠檬黄小毛线球（不超猫头1/3）', '柠檬黄毛线球圆润整洁无散落长线头，双耳四爪尾巴完整不裁切，无地板。', { shortPill: '玩毛线', facing: 'front' }],
+  [4, 'ext-gaze-4', false, '跟鼠标4向', '上下左右转头', ['gaze_up', 'gaze_right', 'gaze_down', 'gaze_left'],
+    '四格正面端坐身躯不动，仅头部大角度转45°（左右以看图人画面为准）', GAZE_BATCH_RULE, { shortPill: '跟鼠标4向' }],
+  [5, 'ext-gaze-8', false, '跟鼠标8向', '四角斜向转头', ['gaze_ur', 'gaze_dr', 'gaze_dl', 'gaze_ul'],
+    '四格正面端坐身躯不动，仅头部向四角斜转45°（左右以看图人画面为准）', GAZE_BATCH_RULE, { shortPill: '跟鼠标8向' }],
+  [6, 'ext-walk-left', false, '独立左走', '左侧追蝶 8 格', ['walk_left_0', 'walk_left_1', 'walk_left_2', 'walk_left_3', 'walk_left_4', 'walk_left_5', 'walk_left_6', 'walk_left_7'],
+    '八帧3/4立体轻跑追明黄小蝶，不直立', '蝶约猫耳大，还原左侧不对称花纹严禁对称照搬右侧，无速度线或地板。', { cols: 4, rows: 2, shortPill: '独立左走', facing: 'left' }],
+  [7, 'ext-jump-full', false, '完整跳跃', '起跳滞空扑落落地', ['jump_rise', 'jump_apex', 'jump_fall', 'jump_land'],
+    '四格同一只猫连贯呈现起跳、滞空、扑落与落地四段跳跃弧线', '身躯舒展有连续跳跃动势（与悬空垂挂明显区分），四周留足边距不裁切，无速度线或地板。', { shortPill: '完整跳跃', facing: 'right', isFullJump: true }],
+].map(([index, id, isCore, shortTitle, subtitle, keys, actionHead, promptRule, extra]) => ({
+  index, id, isCore, shortTitle, subtitle, keys, actionHead, promptRule, ...extra,
+}));
 
-const BLINK_POSE_DESC = '正面端坐，双眼自然轻闭（眼皮平缓轻合为平静微弧闭眼线，不笑不上翘），嘴型、脸颊与耳位与端坐完全一致';
-const WAVE_POSE_DESC = '正面端坐稳当，双前爪安稳落地不抬爪，微仰下巴惬意轻眯双眼（满足舒展而非咧嘴大笑），双耳微微放松，尾巴在身侧轻快微翘';
-const JUMP_POSE_DESC = '原地轻巧小蹦离地，正面微三七保持紧凑圆润团身（绝不竖直拉长、不仰身露大肚皮），四爪自然微曲轻收于胸腹下方离地一小截，双耳欢快竖起、圆眼亮晶晶带笑意、尾巴在身后轻快微翘';
-const HOLD_POSE_DESC = '严格正对镜头正面失重悬空垂挂（脸部、胸腹与四肢完全正朝前方，严禁侧身或斜身），身体自然垂展克制不拉细长，双耳微向两侧轻收，双前爪对称微垂胸前、双后爪自然并拢垂下、尾巴从身后轻轻垂露';
-const IDLE_SINGLE_RULE = '双耳四爪尾巴完整居中不裁切，不画坐垫、爱心或地板。';
-
-const makeSlot = (index, key, batch, isCore, corner, short, full, mode, desc, singleDesc, singleRule) => ({
-  index, key, batch, isCore, corner, short, full, desc, singleDesc, singleRule, mode,
-});
+const CELL_RULES = {
+  idle: '双耳四爪尾巴完整居中不裁切，不画坐垫、爱心或地板。',
+  walkRight: '明黄蝶约猫耳大，准确还原右侧身与四肢不对称花纹严禁对称照搬左侧，无速度线或地板。',
+  walkLeft: '明黄蝶约猫耳大，准确还原左侧身与四肢不对称花纹严禁对称照搬右侧，无速度线或地板。',
+  yarn: '后半身与尾原地坐稳不动，柠檬黄毛线球整洁无散落长线头，无地板。',
+  gaze: '左右以看图人画面为准；胸腹四爪与尾巴保持正面端坐不动，不探身不拉长脖颈，无地板。',
+  jumpArc: '保持舒展灵动跳跃动势（与悬空垂挂明显区分），全身居中留足边距不裁切，无速度线或地板。',
+};
 
 const WALK_STEP_SPECS = [
-  ['上排1', '轻蓄势', '低伏轻蓄势', '左蓄势', '左向低伏轻蓄势', '胖圆低伏轻蓄势，前爪微收、尾高翘微卷，眼睛笑眯眯盯住鼻尖前低飞的小黄蝴蝶', '饱满3/4立体小猫低伏轻蓄势，前爪微收、尾高翘微卷，笑眯眯盯住鼻尖前低飞的明黄小蝴蝶'],
-  ['上排2', '前探步', '轻快前迈起步', '左探步', '左向轻快前迈', '轻快前迈起步，一只前爪柔弯抬起向前探步、后腿推地，蝴蝶柔和微升', '饱满3/4立体小猫轻快前迈起步，一只前爪柔弯抬起向前探步、后腿推地，追向柔和微升的明黄小蝴蝶'],
-  ['上排3', '顺蹬起', '后腿顺滑蹬出', '左蹬起', '左向后腿顺蹬', '后腿顺滑蹬出起跳，前爪交替向前轻伸够向蝴蝶，尾巴随势柔缓放平，蝴蝶流畅上升', '饱满3/4立体小猫后腿顺滑蹬出起跳，前爪交替向前轻伸够向明黄小蝴蝶、尾巴柔缓放平'],
-  ['上排4', '轻腾跃', '低空轻盈腾跃', '左腾跃', '左向低空腾跃', '轻盈低空腾跃最高点，胖圆身躯优美微展悬空、双前爪轻伸向蝴蝶、后腿自然舒展，蝴蝶处于柔和高位', '饱满3/4立体小猫轻盈低空腾跃悬空，双前爪轻伸向柔和高位的明黄小蝴蝶、后腿自然舒展'],
-  ['下排1', '轻拂蝶', '空中前扑轻拂', '左拂蝶', '左向空中轻拂', '空中柔顺前扑划过，一只前爪俏皮向前微探轻拂蝴蝶（微露粉嫩肉垫）、后腿开始顺势回收，蝴蝶轻盈微降', '饱满3/4立体小猫空中柔顺前扑，一只前爪俏皮前探微露粉嫩肉垫轻拂明黄小蝴蝶、后腿顺势回收'],
-  ['下排2', '软着陆', '前爪软糯轻落', '左着陆', '左向前爪轻落', '前爪向前下软糯轻落着陆、胸口微收缓冲、尾重新柔顺上扬，蝴蝶降至鼻尖前中位', '饱满3/4立体小猫前爪软糯轻落着陆缓冲、胸口微收、尾重新柔顺上扬，盯住中位明黄小蝴蝶'],
-  ['下排3', '轻小跑', '四爪轻快衔接', '左小跑', '左向四爪衔接', '四爪轻快小跑衔接，一前一后交错迈步、圆脸开心微倾紧追，高翘尾优雅轻晃', '饱满3/4立体小猫四爪轻快交错小跑、圆脸开心微倾紧追明黄小蝴蝶，高翘尾优雅轻晃'],
-  ['下排4', '圆收步', '圆润收步闭环', '左收步', '左向圆润闭环', '圆润收步回稳，身躯轻柔聚拢衔接上排1，蝴蝶落回鼻尖前中低位完成丝滑闭环', '饱满3/4立体小猫圆润收步回稳、身躯轻柔聚拢，盯住鼻尖前中低位明黄小蝴蝶'],
+  ['上排1', '轻蓄势', '低伏轻蓄势', '左蓄势', '左向低伏轻蓄势', '低伏蓄势，前爪微收尾高翘，笑盯鼻前低飞明黄小蝶', '低伏蓄势盯低蝶'],
+  ['上排2', '前探步', '轻快前迈起步', '左探步', '左向轻快前迈', '轻快起步，单前爪柔抬探步、后腿推，小蝶微升', '抬前爪探步蝶微升'],
+  ['上排3', '顺蹬起', '后腿顺滑蹬出', '左蹬起', '左向后腿顺蹬', '后腿顺蹬起跳，前爪前伸够蝶、尾放平，小蝶上升', '后腿蹬起伸爪够蝶'],
+  ['上排4', '轻腾跃', '低空轻盈腾跃', '左腾跃', '左向低空腾跃', '低空腾跃悬空微展，双前爪轻伸向高位小蝶、后腿舒展', '低空腾跃够高蝶'],
+  ['下排1', '轻拂蝶', '空中前扑轻拂', '左拂蝶', '左向空中轻拂', '空中柔顺前扑，单前爪前探微露粉肉垫拂蝶、后腿回收', '前扑露肉垫拂蝶'],
+  ['下排2', '软着陆', '前爪软糯轻落', '左着陆', '左向前爪轻落', '前爪软落缓冲、胸微收、尾重新柔顺上扬，小蝶降中位', '前爪软落收胸扬尾'],
+  ['下排3', '轻小跑', '四爪轻快衔接', '左小跑', '左向四爪衔接', '四爪交错轻快小跑紧追，圆脸开心微倾，高翘尾轻晃', '四爪小跑紧追晃尾'],
+  ['下排4', '圆收步', '圆润收步闭环', '左收步', '左向圆润闭环', '圆润收步聚拢回稳衔接首帧，小蝶落回鼻前中低位闭环', '收步回稳盯低蝶'],
 ];
 
-const YARN_SPECS = [
-  ['yarn_0', '左上', '抬爪', '微抬前爪', '微抬前爪悬在球上方，微俯视专注盯球', '0°正面居中端坐、后半身与尾巴原地不动，身前正下方略偏左紧贴一颗柠檬黄小毛线球（直径不超猫头1/3），微抬前爪悬在球上方微俯视专注盯球'],
-  ['yarn_1', '右上', '轻点', '轻按球顶', '前爪轻按球顶，微俯视盯球', '0°正面居中端坐、后半身与尾巴原地不动，身前正下方略偏左紧贴一颗柠檬黄小毛线球（直径不超猫头1/3），前爪轻轻按在球顶微俯视盯球'],
-  ['yarn_2', '左下', '轻拨', '轻拨微滚', '向身前另一侧轻拨微滚半个球身，视线随球微移', '0°正面居中端坐、后半身与尾巴原地不动，前爪将身前正下方的柠檬黄小毛线球向身前另一侧轻拨微滚半个球身，微俯视随球注视'],
-  ['yarn_3', '右下', '勾回', '轻勾回位', '前爪将球轻勾回位，形成原地闭环', '0°正面居中端坐、后半身与尾巴原地不动，前爪将身前正下方的柠檬黄小毛线球轻巧勾回身前正下方略偏左原位'],
+const RAW_POSE_ROWS = [
+  [0, 'idle_open', '左上', '端坐', '正面端坐', 'idle', '正面乖巧端坐，睁眼温柔平视', '正面端坐睁眼平视', CELL_RULES.idle],
+  [0, 'idle_blink', '右上', '眨眼', '自然眨眼', 'idle', '正面端坐，双眼平缓轻闭（平静微弧闭眼线，不笑不上翘），嘴型耳位与端坐一致', '正面端坐平缓闭眼不笑', CELL_RULES.idle],
+  [0, 'read', '左下', '陪伴', '趴卧陪伴', 'read', '正面安静俯卧，双前爪收胸前微低头前看', '正面俯卧收前爪微低头', '保持正面俯卧姿态，双耳与尾巴完整不裁切，不画书本、坐垫或地板。'],
+  [0, 'sleep', '右下', '熟睡', '蜷缩熟睡', 'sleep', '平视侧身蜷成圆团闭眼安静熟睡，双耳清晰', '平视侧蜷圆团闭眼熟睡', '保持平视视角（勿画纯俯视），不画Zzz气泡、坐垫或地板。'],
+  [1, 'wave', '左上', '呼噜', '眯眼呼噜', 'wave', '正面坐稳双前爪安稳落地不抬爪，微仰下巴惬意轻眯眼（不咧嘴笑），尾轻翘', '正面坐稳前爪不抬惬意眯眼', '身躯端正坐稳双前爪不抬起，双耳四爪尾巴完整，不画爱心或地板。'],
+  [1, 'jump', '右上', '小跳', '轻盈小跳', 'jump', '原地轻巧小蹦离地，正面微三七紧凑圆润团身（绝不竖直拉长露肚皮），四爪微收胸下', '原地紧凑团身轻蹦收四爪', '保持原地紧凑团身轻蹦（与悬空垂挂明显区分），四周留足边距不裁切，无速度线或地板。'],
+  [1, 'hold', '左下', '拎起', '悬空拎起', 'hold', '失重悬空垂挂，身体自然克制不拉细长，双耳微收，双前爪微垂胸前、后爪并拢下垂露尾', '0°正面悬空垂挂四爪微垂', '四周留足边距不贴边，无地板。', { facing: 'front', noHand: true }],
+  [1, 'tilt', '右下', '歪头', '好奇歪头', 'idle', '正面端坐小脑袋明显侧歪使双耳一高一低，圆眼好奇平视', '正面端坐歪头双耳高低', '保持正面端坐稳当，头部侧歪角度明显，双耳四爪尾巴完整，不画问号或地板。'],
+  ...WALK_STEP_SPECS.map(([corner, short, full, , , desc, compactDesc], i) => [2, `walk_right_${i}`, corner, short, full, 'walk', desc, compactDesc, CELL_RULES.walkRight, { singleDesc: `饱满3/4立体轻跑追明黄小蝶（不直立），${desc}` }]),
+  [3, 'yarn_0', '左上', '抬爪', '微抬前爪', 'yarn', '微抬前爪悬在球上方，微俯视专注盯球', '抬前爪悬球上盯球', CELL_RULES.yarn],
+  [3, 'yarn_1', '右上', '轻点', '轻按球顶', 'yarn', '前爪轻按球顶，微俯视盯球', '前爪轻按球顶盯球', CELL_RULES.yarn],
+  [3, 'yarn_2', '左下', '轻拨', '轻拨微滚', 'yarn', '向另一侧轻拨微滚半个球身，视线随球微移', '轻拨球微滚随球看', CELL_RULES.yarn],
+  [3, 'yarn_3', '右下', '勾回', '轻勾回位', 'yarn', '前爪将球轻巧勾回原位闭环', '轻勾球回原位闭环', CELL_RULES.yarn],
+  [4, 'gaze_up', '左上', '看上', '看上方', 'gaze', '上仰45°看正上，鼻尖抬露下巴、双瞳贴眼顶', '上仰45°露下巴看上', CELL_RULES.gaze],
+  [4, 'gaze_right', '右上', '看右', '看右侧', 'gaze', '右转45°看右侧，鼻尖指右露左颊、双瞳看右', '右转45°露左颊看右', CELL_RULES.gaze],
+  [4, 'gaze_down', '左下', '看下', '看下方', 'gaze', '下俯45°看正下，下巴贴胸脸微垂、双瞳沉底', '下俯45°收下巴看下', CELL_RULES.gaze],
+  [4, 'gaze_left', '右下', '看左', '看左侧', 'gaze', '左转45°看左侧，鼻尖指左露右颊、双瞳看左', '左转45°露右颊看左', CELL_RULES.gaze],
+  [5, 'gaze_ur', '左上', '看右上', '看右上', 'gaze', '斜仰45°看右上，鼻尖指右上露下巴左颊、双瞳看右上', '斜仰45°露左颊看右上', CELL_RULES.gaze],
+  [5, 'gaze_dr', '右上', '看右下', '看右下', 'gaze', '斜俯45°看右下，鼻尖朝右下收下巴露左颊、双瞳看右下', '斜俯45°露左颊看右下', CELL_RULES.gaze],
+  [5, 'gaze_dl', '左下', '看左下', '看左下', 'gaze', '斜俯45°看左下，鼻尖朝左下收下巴露右颊、双瞳看左下', '斜俯45°露右颊看左下', CELL_RULES.gaze],
+  [5, 'gaze_ul', '右下', '看左上', '看左上', 'gaze', '斜仰45°看左上，鼻尖指左上露下巴右颊、双瞳看左上', '斜仰45°露右颊看左上', CELL_RULES.gaze],
+  ...WALK_STEP_SPECS.map(([corner, , , short, full, desc, compactDesc], i) => [6, `walk_left_${i}`, corner, short, full, 'walk', desc, compactDesc, CELL_RULES.walkLeft, { singleDesc: `饱满3/4立体轻跑追明黄小蝶（不直立），${desc}` }]),
+  [7, 'jump_rise', '左上', '起跳', '起跳上升', 'jump', '斜三七侧身向右上方轻快蹬跃起跳，后腿蹬直离地、双前爪右上轻扑、双耳竖起、尾自然轻扬', '斜侧向右上蹬跃起跳', CELL_RULES.jumpArc],
+  [7, 'jump_apex', '右上', '滞空', '空中滞空', 'jump', '轻盈悬空跃至弧顶最高点，身躯舒展优美微弓、四肢自然轻收腾空、圆眼亮晶晶看右下方', '跃至弧顶悬空微弓看右下', CELL_RULES.jumpArc],
+  [7, 'jump_fall', '左下', '扑落', '优雅扑落', 'jump', '顺势向右下方轻巧俯冲扑落，双前爪右下舒展准备稳接、后腿微收、尾优雅高扬平衡', '向右下轻巧俯冲扑落扬尾', CELL_RULES.jumpArc],
+  [7, 'jump_land', '右下', '落地', '稳健落地', 'jump', '四爪轻巧稳健落稳缓冲站定，身躯自然舒展微向前倾承重、尾欢快微扬保持平衡', '四爪稳健落稳缓冲微扬尾', CELL_RULES.jumpArc],
 ];
 
-const GAZE_SPECS = [
-  [4, 'gaze_up', '左上', '看上', '看上方', '上仰45°看正上，鼻尖抬露下巴、脸颊上扬、双瞳贴眼顶', '正面端坐，头部向上大角度仰起45°看正上方，鼻尖高抬露出下巴，两侧脸颊对称上扬，双瞳紧贴眼眶顶端'],
-  [4, 'gaze_right', '右上', '看右', '看右侧', '右转45°看右侧，鼻尖下巴指右、露左脸颊、双瞳看右', '正面端坐，头部向画面右侧水平转动45°，鼻尖与下巴指向画面右侧，露出饱满左脸颊，双瞳紧看画面右侧'],
-  [4, 'gaze_down', '左下', '看下', '看下方', '下俯45°视线看正下，鼻尖朝下、下巴贴胸、脸颊垂、双瞳沉底', '正面端坐，头部向下大角度俯视45°视线紧看正下方，鼻尖朝下、下巴内收贴近胸前绒毛，脸颊圆润微垂，双瞳沉至眼眶底端'],
-  [4, 'gaze_left', '右下', '看左', '看左侧', '左转45°看左侧，鼻尖下巴指左、露右脸颊、双瞳看左', '正面端坐，头部向画面左侧水平转动45°，鼻尖与下巴指向画面左侧，露出饱满右脸颊，双瞳紧看画面左侧'],
-  [5, 'gaze_ur', '左上', '看右上', '看右上', '斜仰45°看右上，鼻尖指右上露下巴左脸颊、双瞳看右上', '正面端坐，头部向画面右上角大角度斜仰45°，鼻尖指向右上角，露出下巴与饱满左脸颊，双瞳斜向上紧看画面右上角'],
-  [5, 'gaze_dr', '右上', '看右下', '看右下', '斜俯45°看右下，鼻尖朝右下收下巴露左脸颊、双瞳看右下', '正面端坐，头部向画面右下角大角度斜俯45°，鼻尖朝右下角、下巴微收并露出左脸颊，双瞳斜向下紧看画面右下角'],
-  [5, 'gaze_dl', '左下', '看左下', '看左下', '斜俯45°看左下，鼻尖朝左下收下巴露右脸颊、双瞳看左下', '正面端坐，头部向画面左下角大角度斜俯45°，鼻尖朝左下角、下巴微收并露出右脸颊，双瞳斜向下紧看画面左下角'],
-  [5, 'gaze_ul', '右下', '看左上', '看左上', '斜仰45°看左上，鼻尖指左上露下巴右脸颊、双瞳看左上', '正面端坐，头部向画面左上角大角度斜仰45°，鼻尖指向左上角，露出下巴与饱满右脸颊，双瞳斜向上紧看画面左上角'],
-];
-
-const JUMP_ARC_SPECS = [
-  ['jump_rise', '左上', '起跳', '起跳上升', '舒展斜三七侧身向右上方欢快蹬跃起跳（头在右侧、尾在左侧），后腿轻盈舒展蹬直离地、双前爪向右上方轻举扑出、双耳竖起、尾巴在左侧自然轻扬', '舒展斜三七侧身向右上方欢快蹬跃起跳（头在右侧、尾在左侧），后腿轻盈舒展蹬直离地、双前爪向右上方轻举扑出、双耳灵动竖起、尾巴在左侧自然轻扬'],
-  ['jump_apex', '右上', '滞空', '空中滞空', '保持朝向画面右侧（头在右侧、尾在左侧，与左上同向不掉头），轻盈悬空跃至弧顶最高点，身躯舒展优美微弓、双前爪与后腿自然轻收腾空、圆眼亮晶晶看向右下方', '保持朝向画面右侧（头在右侧、尾在左侧，不掉头朝左），轻盈悬空跃至弧顶最高点，身躯舒展优美微弓、双前爪与后腿自然轻收腾空、圆眼亮晶晶看向右下方'],
-  ['jump_fall', '左下', '扑落', '优雅扑落', '保持朝向画面右侧（头在右侧、尾在左侧），顺势向右下方轻巧俯冲扑落，双前爪向右下方舒展准备稳接、后腿在左侧自然微收、尾巴在左侧优雅高扬保持平衡', '保持朝向画面右侧（头在右侧、尾在左侧），顺势向右下方轻巧俯冲扑落，双前爪向右下方舒展准备稳接、后腿在左侧自然微收、尾巴在左侧优雅高扬保持平衡'],
-  ['jump_land', '右下', '落地', '稳健落地', '保持朝向画面右侧（头在右侧、尾在左侧），四爪轻巧稳健落稳缓冲站定，身躯自然舒展微向右前倾承重、尾巴在左侧欢快微扬', '保持朝向画面右侧（头在右侧、尾在左侧），四爪轻巧稳健落稳缓冲站定，身躯自然舒展微向右前倾承重、尾巴在左侧欢快微扬保持平衡'],
-];
-
-export const POSE_SLOTS = [
-  makeSlot(0, 'idle_open', 0, true, '左上', '端坐', '正面端坐', 'idle', '正面端坐，睁眼平视', '正面乖巧端坐，双眼明亮温柔平视前方', IDLE_SINGLE_RULE),
-  makeSlot(1, 'idle_blink', 0, true, '右上', '眨眼', '自然眨眼', 'idle', BLINK_POSE_DESC, BLINK_POSE_DESC, IDLE_SINGLE_RULE),
-  makeSlot(2, 'read', 0, true, '左下', '陪伴', '趴卧陪伴', 'read', '正面俯卧，双前爪收胸前微低头前看', '正面安静俯卧，双前爪自然收于胸前，微低头专注前看', '保持正面俯卧姿态，双耳与尾巴完整不裁切，不画书本、坐垫或地板。'),
-  makeSlot(3, 'sleep', 0, true, '右下', '熟睡', '蜷缩熟睡', 'sleep', '平视侧蜷圆团熟睡，双耳清晰', '平视视角侧身蜷缩成软糯圆团闭眼安静熟睡，双耳完整清晰可见', '保持平视视角（勿画纯俯视），不画Zzz气泡、坐垫或地板。'),
-  makeSlot(4, 'wave', 1, true, '左上', '呼噜', '眯眼呼噜', 'wave', WAVE_POSE_DESC, WAVE_POSE_DESC, '身躯端正坐稳不歪斜，双前爪安稳落地不抬爪，双耳四爪尾巴完整，不画爱心或地板。'),
-  makeSlot(5, 'jump', 1, true, '右上', '小跳', '轻盈小跳', 'jump', JUMP_POSE_DESC, JUMP_POSE_DESC, '保持原地紧凑圆润团身轻蹦（绝不竖直拉长仰身露大肚皮，与悬空垂挂明显区分），四周留足边距不裁切双耳四爪与尾巴，不画速度线、阴影或地板。'),
-  makeSlot(6, 'hold', 1, true, '左下', '拎起', '悬空拎起', 'hold', HOLD_POSE_DESC, HOLD_POSE_DESC, `${HOLD_NO_HAND_RULE}，严格保持0°纯正面悬空居中，四周留足边距不贴边，不画地板。`),
-  makeSlot(7, 'tilt', 1, true, '右下', '歪头', '好奇歪头', 'idle', '正面端坐明显歪头，双耳一高一低好奇平视', '正面端坐，小脑袋明显歪向一侧使双耳一高一低，圆眼好奇灵动平视', '保持正面端坐稳当，头部侧歪角度明显，双耳四爪尾巴完整，不画问号或地板。'),
-  ...WALK_STEP_SPECS.map(([corner, rShort, rFull, , , desc, sBody], i) => (
-    makeSlot(8 + i, `walk_right_${i}`, 2, true, corner, rShort, rFull, 'walk', desc, `朝右${sBody}`, WALK_RIGHT_SINGLE_RULE)
-  )),
-  ...YARN_SPECS.map(([key, corner, short, full, desc, singleDesc], i) => (
-    makeSlot(16 + i, key, 3, false, corner, short, full, 'yarn', desc, singleDesc, YARN_SINGLE_RULE)
-  )),
-  ...GAZE_SPECS.map(([batch, key, corner, short, full, desc, singleDesc], i) => (
-    makeSlot(20 + i, key, batch, false, corner, short, full, 'gaze', desc, singleDesc, GAZE_SINGLE_RULE)
-  )),
-  ...WALK_STEP_SPECS.map(([corner, , , lShort, lFull, desc, sBody], i) => (
-    makeSlot(28 + i, `walk_left_${i}`, 6, false, corner, lShort, lFull, 'walk', desc, `朝左${sBody}`, WALK_LEFT_SINGLE_RULE)
-  )),
-  ...JUMP_ARC_SPECS.map(([key, corner, short, full, desc, singleDesc], i) => (
-    makeSlot(36 + i, key, 7, false, corner, short, full, 'jump', desc, singleDesc, JUMP_ARC_SINGLE_RULE)
-  )),
-];
+export const POSE_SLOTS = RAW_POSE_ROWS.map(([batch, key, corner, short, full, mode, desc, compactDesc, singleRule, extra = {}], index) => {
+  const bMeta = BATCH_META[batch];
+  const autoSingleDesc = mode === 'yarn'
+    ? `身前偏左置柠檬黄小毛线球（不超猫头1/3），${desc}`
+    : (mode === 'gaze' ? `正面端坐身躯不动，头部${desc}` : desc);
+  return {
+    index, key, batch, isCore: bMeta.isCore, corner, short, full, mode, desc, compactDesc,
+    singleDesc: extra.singleDesc || autoSingleDesc, singleRule,
+    ...(bMeta.facing ? { facing: bMeta.facing } : {}),
+    ...(bMeta.isFullJump ? { isFullJump: true } : {}),
+    ...extra,
+  };
+});
 
 export const POSE_INDEX_BY_KEY = Object.fromEntries(POSE_SLOTS.map((s) => [s.key, s.index]));
 
 export const PREVIEW_MODES = [
-  { id: 'idle', label: '端坐眨眼' }, { id: 'walk', label: '真步态散步' },
-  { id: 'run', label: '小跑' }, { id: 'read', label: '趴卧陪伴' },
-  { id: 'yarn', label: '玩毛线' }, { id: 'gaze', label: '鼠标跟随' },
-  { id: 'jump', label: '跳跃' }, { id: 'hold', label: '拎起晃荡' },
-  { id: 'wave', label: '呼噜享受' }, { id: 'sleep', label: '熟睡' },
-];
+  ['idle', '端坐眨眼'], ['walk', '真步态散步'], ['run', '小跑'], ['read', '趴卧陪伴'], ['yarn', '玩毛线'],
+  ['gaze', '鼠标跟随'], ['jump', '跳跃'], ['hold', '拎起晃荡'], ['wave', '呼噜享受'], ['sleep', '熟睡'],
+].map(([id, label]) => ({ id, label }));
 
 export function normalizeAgentItem(it = {}) {
   const id = String(it.id || '').trim().toLowerCase();
@@ -277,15 +260,13 @@ export function normalizeAgentItem(it = {}) {
   const isGuide = String(it.mode || 'mcp').trim().toLowerCase() === 'guide';
   const [connected, pathDrift, managedByMagpie] = [Boolean(it.connected), Boolean(it.pathDrift), Boolean(it.managedByMagpie)];
   const installed = Boolean(it.installed || connected);
-  const snippet = String(it.snippet || '').trim();
   const subNote = String(it.detail || '').trim()
     || (!isGuide && pathDrift ? '原程序位置已移动或删除，点右侧按钮更新即可恢复' : (!isGuide && connected ? '已正常联动，无需额外配置' : String(it.configPath || '')));
-  let badge = { text: '未检测到', cls: 'is-missing', dot: false };
-  if (!isGuide && pathDrift) badge = { text: '位置已变动', cls: 'is-drift', dot: false };
-  else if (!isGuide && connected) badge = { text: '已接入', cls: 'is-connected', dot: true };
-  else if (!isGuide && managedByMagpie) badge = { text: '由 Magpie 托管', cls: 'is-magpie', dot: false };
-  else if (installed) badge = { text: '已安装', cls: 'is-installed', dot: false };
-  return { id, name, isGuide, connected, pathDrift, managedByMagpie, installed, snippet, subNote, badge };
+  const badge = (!isGuide && pathDrift) ? { text: '位置已变动', cls: 'is-drift', dot: false }
+    : ((!isGuide && connected) ? { text: '已接入', cls: 'is-connected', dot: true }
+      : ((!isGuide && managedByMagpie) ? { text: '由 Magpie 托管', cls: 'is-magpie', dot: false }
+        : (installed ? { text: '已安装', cls: 'is-installed', dot: false } : { text: '未检测到', cls: 'is-missing', dot: false })));
+  return { id, name, isGuide, connected, pathDrift, managedByMagpie, installed, snippet: String(it.snippet || '').trim(), subNote, badge };
 }
 
 const LOCKED_REF_PLANS = [
@@ -300,243 +281,160 @@ const LOCKED_REF_PLANS = [
 ];
 
 export function selectLockedFramesForBatch(batchIndex = 0, getFrameByKey = () => null) {
-  const bIdx = Math.max(0, Math.min(BATCH_META.length - 1, Number(batchIndex) || 0));
-  const plan = LOCKED_REF_PLANS[bIdx] || LOCKED_REF_PLANS[0];
-  const resolveImg = (key) => {
-    const found = typeof getFrameByKey === 'function' ? getFrameByKey(key) : null;
-    return found ? (found.img || found) : null;
+  const plan = LOCKED_REF_PLANS[Math.max(0, Math.min(BATCH_META.length - 1, Number(batchIndex) || 0))] || LOCKED_REF_PLANS[0];
+  const resolve = (k) => {
+    const hit = typeof getFrameByKey === 'function' ? getFrameByKey(k) : null;
+    return hit ? (hit.img || hit) : null;
   };
-  const out = [];
-  for (const [k, label] of plan.primary) {
-    const img = resolveImg(k);
-    if (img) out.push({ key: k, img, label });
-  }
-  for (const [k, label] of (plan.altSecond || [])) {
-    const img = resolveImg(k);
-    if (img) {
-      out.push({ key: k, img, label });
-      break;
-    }
-  }
-  if (out.length === 0) {
-    for (const [k, label] of plan.fallbacks) {
-      const img = resolveImg(k);
-      if (img) {
-        out.push({ key: k, img, label });
-        break;
-      }
-    }
-  }
+  const toEntries = (pairs = []) => pairs.map(([key, label]) => ({ key, img: resolve(key), label })).filter((x) => x.img);
+  const out = [...toEntries(plan.primary), ...toEntries(plan.altSecond).slice(0, 1)];
+  if (out.length === 0) out.push(...toEntries(plan.fallbacks).slice(0, 1));
   return plan.cap ? out.slice(0, plan.cap) : out;
-}
-
-function normalizePhotoEntryList(photos = [], legacySingle = null, requireImg = false) {
-  const rawList = Array.isArray(photos) ? photos : [];
-  const out = [];
-  for (let i = 0; i < rawList.length && out.length < MAX_REF_PHOTOS; i++) {
-    const it = rawList[i];
-    if (!it || typeof it !== 'object' || (requireImg && !it.img)) continue;
-    out.push({ ...it, tag: VALID_PHOTO_TAGS.has(it.tag) ? it.tag : '', _idx: i });
-  }
-  if (out.length === 0 && legacySingle && (!requireImg || typeof legacySingle === 'object')) {
-    out.push({ img: typeof legacySingle === 'object' ? legacySingle : null, tag: '', _idx: 0 });
-  }
-  return out;
 }
 
 export function selectReferencePhotosForBatch({
   batchIndex = 0, refPhotos = [], userPhotos = [], userPhotoImg = null, hasLockedRef = false, requireImg = false,
 } = {}) {
   const bIdx = Math.max(0, Math.min(BATCH_META.length - 1, Number(batchIndex) || 0));
-  const source = (Array.isArray(userPhotos) && userPhotos.length > 0) ? userPhotos : refPhotos;
-  const list = normalizePhotoEntryList(source, userPhotoImg, requireImg);
+  const raw = Array.isArray(userPhotos) && userPhotos.length > 0 ? userPhotos : (Array.isArray(refPhotos) ? refPhotos : []);
+  const list = raw.map((it, i) => (it && typeof it === 'object' && (!requireImg || it.img)
+    ? { ...it, tag: VALID_PHOTO_TAGS.has(it.tag) ? it.tag : '', _idx: i } : null)).filter(Boolean).slice(0, MAX_REF_PHOTOS);
+  if (list.length === 0 && userPhotoImg && (!requireImg || typeof userPhotoImg === 'object')) {
+    list.push({ img: typeof userPhotoImg === 'object' ? userPhotoImg : null, tag: '', _idx: 0 });
+  }
   if (list.length === 0) return [];
-
-  if (bIdx === 0 && !hasLockedRef) {
-    return [
-      ...list.filter((p) => p.tag === 'front'),
-      ...list.filter((p) => p.tag === 'closeup'),
-      ...list.filter((p) => p.tag === ''),
-    ].slice(0, 2);
-  }
+  const pickOne = (...tags) => tags.map((t) => list.find((p) => p.tag === t)).filter(Boolean).slice(0, 1);
+  if (bIdx === 0 && !hasLockedRef) return ['front', 'closeup', ''].flatMap((t) => list.filter((p) => p.tag === t)).slice(0, 2);
   if (bIdx === 2 || bIdx === 6) {
-    const side = list.find((p) => p.tag === (bIdx === 2 ? 'right' : 'left'));
-    if (side) return [side];
-    if (hasLockedRef) return [];
-    const fb = list.find((p) => p.tag === 'front' || p.tag === 'closeup' || p.tag === '');
-    return fb ? [fb] : [];
+    const side = pickOne(bIdx === 2 ? 'right' : 'left');
+    return side.length > 0 ? side : (hasLockedRef ? [] : pickOne('front', 'closeup', ''));
   }
-  if (bIdx === 7) {
-    const rightPhoto = list.find((p) => p.tag === 'right');
-    if (rightPhoto) return [rightPhoto];
-  }
-  const closeup = list.find((p) => p.tag === 'closeup');
-  if (hasLockedRef) return closeup ? [closeup] : [];
-  const fb = closeup || list.find((p) => p.tag === 'front' || p.tag === '');
-  return fb ? [fb] : [];
-}
-
-const PHOTO_TAG_DESC = { front: '正面真照', closeup: '面部特写真照', right: '右侧真照', left: '左侧真照' };
-const PHOTO_SHORT_LABEL = { front: '正面真照（正坐）', closeup: '面部特写', right: '右侧身花纹依据', left: '左侧身花纹依据' };
-const PHOTO_RESTORE_TARGET = {
-  closeup: '眼色与面部毛色斑块细节',
-  right: '身体右侧毛色斑块、耳背、前后腿与尾巴花纹细节',
-  left: '身体左侧毛色斑块、耳背、前后腿与尾巴花纹细节',
-};
-
-const describePhotoTag = (tag = '') => PHOTO_TAG_DESC[tag] || '猫咪真照';
-const describePhotoRestoreTarget = (tag = '') => PHOTO_RESTORE_TARGET[tag] || '毛色斑块、眼色与四爪毛色细节';
-export const formatPhotoShortLabel = (tag = '') => PHOTO_SHORT_LABEL[tag] || '猫咪真照';
-
-function buildReferenceLine({
-  pickedPhotos = [], isLocked = false, isBatch = false, batchIndex = 0, hasMirrorGuide = false, styleRefCat = null,
-} = {}) {
-  const dontCopy = '不要照搬附图底色、分栏或顶部文字。';
-  const hasPicked = Array.isArray(pickedPhotos) && pickedPhotos.length > 0;
-  const firstPhoto = hasPicked ? (pickedPhotos[0] || { tag: '' }) : null;
-
-  if (batchIndex === 6 && hasMirrorGuide) {
-    const mirrorClause = isBatch
-      ? '按左侧已去色对称姿态轮廓一一对应八格朝左追蝴蝶轻跑（已去色仅留姿态与明黄小蝴蝶）'
-      : '按第1栏已去色对称姿态轮廓还原朝左追蝴蝶轻跑姿态（已去色仅留姿态与明黄小蝴蝶）';
-    const styleClause = isLocked
-      ? (isBatch ? '右上图锁定画风、头身比与正面脸部特征' : '第2栏锁定画风、头身比与正面脸部特征')
-      : (isBatch ? '右上图仅参考画风与头身比' : '第2栏仅参考画风与头身比');
-    if (firstPhoto) {
-      const posWord = isBatch ? '右下图' : '最右图';
-      return `参考：${mirrorClause}；${styleClause}；${posWord}${describePhotoTag(firstPhoto.tag)}仅提取${describePhotoRestoreTarget(firstPhoto.tag)}（严禁照搬真照静态站姿，保持2D画风不写实），${dontCopy}`;
-    }
-    return `参考：${mirrorClause}；${styleClause}，${dontCopy}`;
-  }
-
-  if ((batchIndex === 2 || batchIndex === 6) && isLocked) {
-    if (firstPhoto) {
-      return `参考：左图2D成品严格锁定画风、头身比、圆润脸型与标志特征；右图${describePhotoTag(firstPhoto.tag)}仅提取${describePhotoRestoreTarget(firstPhoto.tag)}（严禁照搬真照静态站姿，保持精绘2D画风），${dontCopy}`;
-    }
-    return `参考：严格锁定参考图中同一只2D猫咪的画风、头身比、毛色与花纹，${dontCopy}`;
-  }
-
-  if (isLocked) {
-    if (!firstPhoto) return `参考：严格锁定参考图中同一只2D猫咪的画风、头身比、毛色与花纹，${dontCopy}`;
-    return `参考：参考图左侧2D成品锁定画风与头身比，仅参考最右图${describePhotoTag(firstPhoto.tag)}补充对应角度${describePhotoRestoreTarget(firstPhoto.tag)}（保持2D画风不写实），${dontCopy}`;
-  }
-
-  const subject = isBatch ? '同一只完整猫咪' : '一只完整猫咪';
-  if (!styleRefCat) {
-    if (!firstPhoto) {
-      return `参考：左栏体型比例素模锁定全身头身比与胖瘦轮廓，右栏无猫画风材质球仅学习线条笔触与上色质感，画${subject}，${dontCopy}`;
-    }
-    const antiTemplate = '严格按照片逐部位还原头部、躯干与四肢的真实不对称毛色分布，不自行补全对称花纹或多余斑点';
-    const closeupRule = '精准还原眼色与面部毛色斑块细节，不自行补全对称花纹或多余斑点';
-    if (pickedPhotos.length >= 2) {
-      const [mid, right] = pickedPhotos;
-      const detail = (mid?.tag === 'closeup' && right?.tag === 'closeup') ? closeupRule : antiTemplate;
-      return `参考：左栏上方体型比例素模锁定全身头身比、下方无猫画风材质球仅学习线条笔触与上色质感；综合中栏${describePhotoTag(mid?.tag)}与右栏${describePhotoTag(right?.tag)}，${detail}，${dontCopy}`;
-    }
-    const detail = firstPhoto.tag === 'closeup' ? closeupRule : antiTemplate;
-    return `参考：左栏上方体型比例素模锁定全身头身比、下方无猫画风材质球仅学习线条笔触与上色质感；参考右栏${describePhotoTag(firstPhoto.tag)}，${detail}，${dontCopy}`;
-  }
-
-  if (!firstPhoto) {
-    return `参考：仅参考附图中已生成小猫的画风、线条质感与头身比（勿照搬其毛色花纹），画${subject}，${dontCopy}`;
-  }
-  if (pickedPhotos.length >= 2) {
-    const [mid, right] = pickedPhotos;
-    const detail = (mid?.tag === 'closeup' && right?.tag === 'closeup')
-      ? '眼色与面部毛色斑块细节'
-      : '全身正面花纹、面部毛色斑块、眼色与四爪毛色细节';
-    return `参考：左图仅参考画风与头身比（勿照搬左图毛色），综合中图${describePhotoTag(mid?.tag)}与右图${describePhotoTag(right?.tag)}还原猫咪${detail}，${dontCopy}`;
-  }
-  return `参考：左图仅参考画风与头身比（勿照搬左图毛色），严格按右图${describePhotoTag(firstPhoto.tag)}还原猫咪${describePhotoRestoreTarget(firstPhoto.tag)}，${dontCopy}`;
+  if (bIdx === 7 && pickOne('right').length > 0) return pickOne('right');
+  return hasLockedRef ? pickOne('closeup') : pickOne('closeup', 'front', '');
 }
 
 export function cleanTraitText(traits = '', maxLen = 60) {
-  return String(traits || '').replace(/[【】「」①②③④！!]/g, ' ').trim().replace(/\s+/g, '，').slice(0, maxLen);
+  return String(traits || '').replace(SANITIZE_PUNCT_RE, ' ').trim().replace(/\s+/g, '，').slice(0, maxLen);
 }
-
-const formatTraitLine = (traits = '') => {
-  const clean = cleanTraitText(traits, 60);
-  return clean ? `特征：${clean}（按此保留真实不对称斑块与眼色，勿画成对称通用猫）。` : '';
-};
 
 const ensurePeriod = (text = '') => {
   const s = String(text || '').replace(/[！!]/g, '。').trim();
   return !s ? '' : (/。$/.test(s) ? s : `${s}。`);
 };
 
-const SINGLE_CANVAS_LINE = '画幅：1:1正方形单只猫咪居中全身图，纯平品红背景（#FF00FF），整图四周及四个边角留足宽阔纯色安全边距、猫咪远离画布边缘与四角不裁切，无边框、无文字、无多余道具。';
-
-export function buildBatchPrompt({
-  batchIndex = 0, proportionId = DEFAULT_PROPORTION_ID, styleId = 'cartoon', customStyle = '',
-  styleRefCat = null, traits = '', hasPhoto = false, hasLockedRef = false,
-  hasMirrorGuide = false, isEditingLocked = false, refPhotos = [],
-} = {}) {
-  const bIdx = Math.max(0, Math.min(BATCH_META.length - 1, Number(batchIndex) || 0));
-  const meta = BATCH_META[bIdx] || BATCH_META[0];
-  const isLocked = Boolean(hasLockedRef && (bIdx > 0 || isEditingLocked));
-  const pickedPhotos = selectReferencePhotosForBatch({
-    batchIndex: bIdx, refPhotos, userPhotoImg: (!refPhotos?.length && hasPhoto) ? true : null,
-    hasLockedRef: isLocked, requireImg: false,
-  });
-  const slots = POSE_SLOTS.filter((p) => p.batch === bIdx);
-  const isEightGrid = (meta.cols || 2) * (meta.rows || 2) >= 8 || slots.length >= 8;
-  const canvasLine = isEightGrid
-    ? '画幅：16:9横幅4列×2行均匀八格2D逐帧精灵表（上排1~4为第1~4帧，下排1~4为第5~8帧；每格1只独立完整小猫和1只明黄小蝴蝶），纯平品红背景（#FF00FF），整图四周及四个边角留足宽阔纯色安全边距、猫咪远离画布边缘与四角，格间留宽阔空白互不接触，严禁分割线、网格框、边框、编号或文字。'
-    : '画幅：1:1正方形2×2均匀四格（每格1只独立完整小猫），纯平品红背景（#FF00FF），整图四周及四个边角留足宽阔纯色安全边距、猫咪远离画布边缘与四角，格间留宽阔空白互不接触，无分割线、无边框、无文字。';
-  return [
-    canvasLine,
-    buildReferenceLine({ pickedPhotos, isLocked, isBatch: true, batchIndex: bIdx, hasMirrorGuide, styleRefCat }),
-    buildStyleLine(styleId, customStyle, styleRefCat),
-    buildProportionLine(proportionId, { isLocked, styleRefCat }),
-    formatTraitLine(traits),
-    `动作（${meta.actionHead || meta.subtitle}）：`,
-    ...slots.map((c) => `${c.corner}：${c.desc}`),
-    meta.promptRule ? `规则：${ensurePeriod(meta.promptRule)}` : '',
-  ].filter(Boolean).join('\n');
+function buildReferenceSection({ pickedPhotos = [], isLocked = false, isBatch = false, batchIndex = 0, hasMirrorGuide = false, styleRefCat = null }) {
+  const [tail, shortTail] = ['勿照搬附图底色分栏或文字。', '勿抄底色文字。'];
+  const [first, second] = pickedPhotos;
+  if (batchIndex === 6 && hasMirrorGuide) {
+    const mirror = isBatch ? '按左栏去色对称姿态轮廓对应八格朝左追蝶轻跑' : '按第1栏去色对称姿态轮廓还原朝左追蝶姿态';
+    const style = `${isBatch ? '右上图' : '第2栏'}${isLocked ? '锁定2D画风、头身比与面部特征' : '仅参考画风与头身比'}`;
+    const photo = first ? `；${isBatch ? '右下图' : '最右图'}${describePhotoTag(first.tag)}仅提取${describePhotoTarget(first.tag)}（禁照搬真照静态站姿）` : '';
+    return sec('ref', 2, `参考：${mirror}；${style}${photo}，${tail}`,
+      `参考：左去色轮廓定左跑姿态，${isLocked ? '右上锁2D画风比例' : '右上学画风比例'}${first ? '，真照取左身花纹' : ''}，${shortTail}`);
+  }
+  if (isLocked) {
+    const [full, short] = first
+      ? [`左图2D成品锁定画风与头身比；右图${describePhotoTag(first.tag)}仅补充${describePhotoTarget(first.tag)}（禁照搬真照静态站姿，保持2D画风）`,
+         `左2D成品锁画风比例，右${describePhotoTag(first.tag)}补对应角度花纹（禁照搬站姿）`]
+      : ['严格锁定参考图中同一只2D猫咪的画风、头身比、毛色与花纹', '锁定附图2D猫咪画风、头身比与毛色花纹'];
+    return sec('ref', 2, `参考：${full}，${tail}`, `参考：${short}，${shortTail}`);
+  }
+  const subject = isBatch ? '同一只完整猫咪' : '一只完整猫咪';
+  if (!styleRefCat) {
+    if (!first) {
+      return sec('ref', 2, `参考：左栏体型比例素模锁头身比，右栏无猫画风材质球仅学线条笔触与上色质感，画${subject}，${tail}`,
+        `参考：左素模锁比例、右无猫材质球学笔触，画${subject}，${shortTail}`);
+    }
+    const photoSrc = second ? `综合中栏${describePhotoTag(first.tag)}与右栏${describePhotoTag(second.tag)}` : `参考右栏${describePhotoTag(first.tag)}`;
+    const rule = pickedPhotos.every((p) => p?.tag === 'closeup')
+      ? '精准还原眼色与面部毛色斑块，不补对称花纹或多余斑点'
+      : '严格按真照逐部位还原真实不对称毛色分布，不补对称花纹或多余斑点';
+    return sec('ref', 2, `参考：左栏上方体型比例素模锁头身比、下方无猫画风材质球仅学笔触上色；${photoSrc}，${rule}，${tail}`,
+      `参考：左素模锁比例、无猫材质球学笔触，按真照还原真实不对称毛色，${shortTail}`);
+  }
+  const full = !first
+    ? `仅参考附图已生成小猫的画风与头身比（勿照搬其毛色），画${subject}`
+    : `左图仅参考画风与头身比（勿照搬左图毛色），${second ? `综合中图${describePhotoTag(first.tag)}与右图${describePhotoTag(second.tag)}还原真实不对称毛色与眼色` : `按右图${describePhotoTag(first.tag)}还原${describePhotoTarget(first.tag)}`}`;
+  const short = !first ? `仅学附图小猫画风比例（勿抄毛色），画${subject}` : '左图学画风比例（勿抄毛色），按右真照还原不对称毛色';
+  return sec('ref', 2, `参考：${full}，${tail}`, `参考：${short}，${shortTail}`);
 }
 
-export function buildSinglePosePrompt({
+const SAFE_MARGIN_FULL = '整图四周及四个边角留足宽阔纯色安全边距、猫咪远离画布边缘与四角';
+const CANVAS_SECTIONS = {
+  single: sec('canvas', 0,
+    `画幅：1:1正方形单只猫咪居中全身图，纯平品红底（#FF00FF），${SAFE_MARGIN_FULL}不裁切，无边框或文字。`,
+    '画幅：1:1正方形单只猫咪居中全身图，纯品红底#FF00FF，四周留足边距不裁切，无边框文字。'),
+  grid4: sec('canvas', 0,
+    `画幅：1:1正方形2×2均匀四格（每格1只独立完整小猫），纯平品红底（#FF00FF），${SAFE_MARGIN_FULL}，格间留白无分割线边框文字。`,
+    '画幅：1:1正方形2×2均匀四格（每格1只完整小猫），纯品红底#FF00FF，四周格间留白不裁切，无分割线边框文字。'),
+  grid8: sec('canvas', 0,
+    `画幅：16:9横幅4列×2行均匀八格2D精灵表（上排1-4、下排1-4，每格1猫1明黄小蝶），纯平品红底（#FF00FF），${SAFE_MARGIN_FULL}，格间留白无框线文字。`,
+    '画幅：16:9横幅4×2八格精灵表（上排1-4、下排1-4，每格1猫1明黄小蝶），纯品红底#FF00FF，留足边距无框线文字。'),
+};
+
+function assembleCatPrompt({
+  canvasSection, actionSection, ruleOpts, batchIndex = 0, cellKey = '',
   proportionId = DEFAULT_PROPORTION_ID, styleId = 'cartoon', customStyle = '',
-  styleRefCat = null, traits = '', hasPhoto = false, refPhotos = [],
-} = {}) {
+  styleRefCat = null, traits = '', hasPhoto = false, isLocked = false,
+  isBatch = false, hasMirrorGuide = false, refPhotos = [],
+}) {
   const pickedPhotos = selectReferencePhotosForBatch({
-    batchIndex: 0, refPhotos, userPhotoImg: (!refPhotos?.length && hasPhoto) ? true : null,
-    hasLockedRef: false, requireImg: false,
-  });
-  return [
-    SINGLE_CANVAS_LINE,
-    buildReferenceLine({ pickedPhotos, isLocked: false, isBatch: false, styleRefCat }),
-    buildStyleLine(styleId, customStyle, styleRefCat),
-    buildProportionLine(proportionId, { isLocked: false, styleRefCat }),
-    formatTraitLine(traits),
-    '动作：正面乖巧端坐，双眼明亮温柔平视前方，双耳四爪尾巴完整露出。',
-    '规则：画面仅画单只猫咪，不画坐垫、爱心或地板。',
-  ].filter(Boolean).join('\n');
-}
-
-export function buildSingleCellPrompt({
-  cellIndex = 0, proportionId = DEFAULT_PROPORTION_ID, styleId = 'cartoon', customStyle = '',
-  styleRefCat = null, traits = '', hasPhoto = false, hasLockedRef = null,
-  hasMirrorGuide = false, isEditingLocked = false, refPhotos = [],
-} = {}) {
-  const slot = POSE_SLOTS[Math.max(0, Math.min(POSE_SLOTS.length - 1, Number(cellIndex) || 0))] || POSE_SLOTS[0];
-  const isLocked = (hasLockedRef === null || hasLockedRef === undefined)
-    ? Boolean(slot.batch > 0 || isEditingLocked)
-    : Boolean(hasLockedRef);
-  const pickedPhotos = selectReferencePhotosForBatch({
-    batchIndex: slot.batch, cellKey: slot.key, refPhotos,
+    batchIndex, cellKey, refPhotos,
     userPhotoImg: (!refPhotos?.length && hasPhoto) ? true : null,
     hasLockedRef: isLocked, requireImg: false,
   });
-  return [
-    SINGLE_CANVAS_LINE,
-    buildReferenceLine({ pickedPhotos, isLocked, isBatch: false, batchIndex: slot.batch, hasMirrorGuide, styleRefCat }),
-    buildStyleLine(styleId, customStyle, styleRefCat),
-    buildProportionLine(proportionId, { isLocked, styleRefCat }),
-    formatTraitLine(traits),
-    `动作：${ensurePeriod(slot.singleDesc)}`,
-    slot.singleRule ? `规则：${ensurePeriod(slot.singleRule)}` : '',
-  ].filter(Boolean).join('\n');
+  const [preset, hasBorder, cleanCustom] = [getStylePreset(styleId), wantsOutlineBorder(styleId, customStyle, styleRefCat), cleanCustomStyle(customStyle, 36)];
+  const borderClause = hasBorder ? '；按自定义要求保留均匀外描边，描边外直接接触纯平品红背景，无投影、无卡片框' : `；${CHROMA_BG_RULE}`;
+  const shortBorder = hasBorder ? '；按自定义要求保留均匀外描边，描边外直接接触纯平品红背景，无投影、无卡片框' : `；${CHROMA_BG_RULE}`;
+  const compactStyle = styleRefCat ? '沿用左图小猫画风笔触（勿抄其毛色）'
+    : (preset.id === 'custom' && cleanCustom ? `${cleanCustom}（2D立绘）` : `${(preset.shortStyle || STYLE_PRESETS[0].shortStyle).split('，')[0]}（80px清晰）`);
+  const propFull = resolveProportionText(proportionId, { isLocked, styleRefCat });
+  const propShort = isLocked ? '与锁定2D猫咪头身比四肢一致'
+    : (styleRefCat ? '沿用左图小猫头身比与四肢' : `${getProportionPreset(proportionId).shortProportion.replace(/（纯头\d+%），[^，]+，/, '，')}对齐素模`);
+  const cleanTraits = cleanTraitText(traits, 60);
+  const ruleParts = [
+    facingLock(ruleOpts.facing, { isGrid: ruleOpts.isGrid, isFullJump: ruleOpts.isFullJump }),
+    ruleOpts.noHand ? `${ruleOpts.noHandPrefix || ''}${HOLD_NO_HAND_RULE}` : '',
+    String(ruleOpts.ruleText || '').replace(/[。！!]+$/, '').trim(),
+  ].filter(Boolean);
+  return composePrompt([
+    canvasSection,
+    buildReferenceSection({ pickedPhotos, isLocked, isBatch, batchIndex, hasMirrorGuide, styleRefCat }),
+    sec('style', 1, `画风：${resolveStyleText(styleId, customStyle, 36, styleRefCat)}${borderClause}。`, `画风：${compactStyle}${shortBorder}。`, true),
+    sec('proportion', 2, `比例：${propFull}。`, `比例：${propShort}。`, true),
+    cleanTraits ? sec('traits', 3, `特征：${cleanTraits}（保留真实不对称斑块与眼色，勿画成对称通用猫）。`, [`特征：${cleanTraits}（保留真实不对称毛色）。`, `特征：${cleanTraits}。`], true) : null,
+    actionSection,
+    ruleParts.length > 0 ? sec('rule', 0, `规则：${ensurePeriod(ruleParts.join('；'))}`) : null,
+  ], MAX_PROMPT_CHARS);
+}
+
+export function buildBatchPrompt(opts = {}) {
+  const bIdx = Math.max(0, Math.min(BATCH_META.length - 1, Number(opts.batchIndex) || 0));
+  const [meta, slots] = [BATCH_META[bIdx] || BATCH_META[0], POSE_SLOTS.filter((p) => p.batch === bIdx)];
+  const [isLocked, isEight, head] = [Boolean(opts.hasLockedRef && (bIdx > 0 || opts.isEditingLocked)), (meta.cols || 2) * (meta.rows || 2) >= 8 || slots.length >= 8, meta.actionHead || meta.subtitle];
+  const actionSection = sec('action', 1, [`动作（${head}）：`, ...slots.map((c) => `${c.corner}：${c.desc}`)].join('\n'), `动作（${head}）：${slots.map((c) => `${c.corner}${c.compactDesc || c.desc}`).join('；')}。`, true);
+  return assembleCatPrompt({
+    ...opts, batchIndex: bIdx, isLocked, isBatch: true, canvasSection: isEight ? CANVAS_SECTIONS.grid8 : CANVAS_SECTIONS.grid4, actionSection,
+    ruleOpts: { facing: meta.facing, isGrid: true, isFullJump: Boolean(meta.isFullJump), noHand: Boolean(meta.noHand), noHandPrefix: '左下悬空格', ruleText: meta.promptRule },
+  });
+}
+
+export function buildSinglePosePrompt(opts = {}) {
+  return assembleCatPrompt({
+    ...opts, batchIndex: 0, isLocked: false, isBatch: false, canvasSection: CANVAS_SECTIONS.single,
+    actionSection: sec('action', 0, '动作：正面乖巧端坐，双眼明亮温柔平视前方，双耳四爪尾巴完整露出。'),
+    ruleOpts: { ruleText: '画面仅画单只猫咪，不画坐垫、爱心或地板。' },
+  });
+}
+
+export function buildSingleCellPrompt(opts = {}) {
+  const slot = POSE_SLOTS[Math.max(0, Math.min(POSE_SLOTS.length - 1, Number(opts.cellIndex) || 0))] || POSE_SLOTS[0];
+  const isLocked = (opts.hasLockedRef === null || opts.hasLockedRef === undefined) ? Boolean(slot.batch > 0 || opts.isEditingLocked) : Boolean(opts.hasLockedRef);
+  return assembleCatPrompt({
+    ...opts, batchIndex: slot.batch, cellKey: slot.key, isLocked, isBatch: false, canvasSection: CANVAS_SECTIONS.single,
+    actionSection: sec('action', 1, `动作：${ensurePeriod(slot.singleDesc)}`, slot.compactDesc ? `动作：${ensurePeriod(slot.compactDesc)}` : null, true),
+    ruleOpts: { facing: slot.facing, isGrid: false, isFullJump: Boolean(slot.isFullJump), noHand: Boolean(slot.noHand), ruleText: slot.singleRule },
+  });
 }
 
 export function h(tag, props = {}, ...children) {
@@ -556,8 +454,7 @@ export function h(tag, props = {}, ...children) {
 
 export const toDataUrl = (b64, mime = 'image/png') => {
   const s = String(b64 || '').trim();
-  if (!s) return '';
-  return /^(data:image\/|https?:\/\/|\/)/.test(s) ? s : `data:${mime};base64,${s}`;
+  return !s ? '' : (/^(data:image\/|https?:\/\/|\/)/.test(s) ? s : `data:${mime};base64,${s}`);
 };
 
 export function extractPoseUrl(item) {
@@ -571,8 +468,8 @@ export const SUPPORTED_IMAGE_EXT_RE = /\.(png|jpe?g|jfif|webp|gif|bmp|avif|heic|
 
 export function isSupportedImageFile(file) {
   if (!file || typeof file !== 'object') return false;
-  if (String(file.type || '').trim().toLowerCase().startsWith('image/')) return true;
-  return SUPPORTED_IMAGE_EXT_RE.test(String(file.name || '').trim());
+  return String(file.type || '').trim().toLowerCase().startsWith('image/')
+    || SUPPORTED_IMAGE_EXT_RE.test(String(file.name || '').trim());
 }
 
 export function loadImage(src, crossOrigin = false) {
@@ -604,19 +501,22 @@ function normalizeImageDataUrlMime(raw, fileName = '') {
   const lower = String(fileName || '').toLowerCase();
   const byExt = !byMagic && EXT_MIMES.find(([re]) => re.test(lower));
   const mime = byMagic?.[1] || byExt?.[1] || '';
-  return mime ? ['data:', mime, ';base64,', b64].join('') : s;
+  return mime ? `data:${mime};base64,${b64}` : s;
 }
 
 function isBackendNativeRasterDataUrl(raw) {
   const s = String(raw || '');
   const comma = s.indexOf(',');
   if (comma < 0) return false;
-  const [header, b64] = [s.slice(0, comma).toLowerCase(), s.slice(comma + 1)];
-  if (header.includes('image/png')) return b64.startsWith('iVBORw0KGgo');
-  if (header.includes('image/jpeg') || header.includes('image/jpg')) return b64.startsWith('/9j/');
-  if (header.includes('image/webp')) return b64.startsWith('UklGR');
-  if (header.includes('image/gif')) return b64.startsWith('R0lGOD');
-  return false;
+  const [header, b64] = [s.slice(0, comma).toLowerCase().replace('image/jpg', 'image/jpeg'), s.slice(comma + 1)];
+  return MAGIC_MIMES.slice(0, 4).some(([prefix, mime]) => header.includes(mime) && b64.startsWith(prefix));
+}
+
+function makeScratchCanvas(w, h, willReadFrequently = false) {
+  const cv = document.createElement('canvas');
+  if (!cv || typeof cv.getContext !== 'function') return [cv, null];
+  [cv.width, cv.height] = [w, h];
+  return [cv, willReadFrequently ? cv.getContext('2d', { willReadFrequently: true }) : cv.getContext('2d')];
 }
 
 export function readFileAsDataURL(file, maxEdge = 2200) {
@@ -624,10 +524,8 @@ export function readFileAsDataURL(file, maxEdge = 2200) {
     const reader = new FileReader();
     reader.onload = async () => {
       const raw = normalizeImageDataUrlMime(String(reader.result || ''), file?.name || '');
-      const mime = String(file?.type || '').trim().toLowerCase();
-      const name = String(file?.name || '').trim();
-      const size = Number(file?.size ?? 0);
-      const small = size >= 0 && size < 1_800_000;
+      const [mime, name] = [String(file?.type || '').trim().toLowerCase(), String(file?.name || '').trim()];
+      const small = Number(file?.size ?? 0) >= 0 && Number(file?.size ?? 0) < 1_800_000;
       if (small && (mime === 'image/gif' || raw.slice(0, 15).toLowerCase() === 'data:image/gif;')) return resolve(raw);
       if (small && (mime === 'image/png' || (!mime && /\.png$/i.test(name))) && (!name || /\.png$/i.test(name)) && raw.startsWith('data:image/png') && raw.includes('iVBORw0KGgo')) {
         return resolve(raw);
@@ -637,11 +535,8 @@ export function readFileAsDataURL(file, maxEdge = 2200) {
         const img = await loadImage(raw);
         const [iw, ih] = [Math.max(1, Number(img.naturalWidth || img.width || 1)), Math.max(1, Number(img.naturalHeight || img.height || 1))];
         const sc = Math.min(1, maxEdge / Math.max(iw, ih));
-        const cv = document.createElement('canvas');
-        if (!cv || typeof cv.getContext !== 'function' || typeof cv.toDataURL !== 'function') return resolve(raw);
-        [cv.width, cv.height] = [Math.max(1, Math.round(iw * sc)), Math.max(1, Math.round(ih * sc))];
-        const ctx = cv.getContext('2d');
-        if (!ctx || typeof ctx.drawImage !== 'function') return resolve(raw);
+        const [cv, ctx] = makeScratchCanvas(Math.max(1, Math.round(iw * sc)), Math.max(1, Math.round(ih * sc)));
+        if (!ctx || typeof ctx.drawImage !== 'function' || typeof cv.toDataURL !== 'function') return resolve(raw);
         ctx.drawImage(img, 0, 0, cv.width, cv.height);
         const pngUrl = String(cv.toDataURL('image/png') || '');
         resolve(pngUrl.startsWith('data:image/png') ? pngUrl : raw);
@@ -659,103 +554,75 @@ export function detectAlphaBounds(img) {
   const [w, h] = [img.naturalWidth || img.width || 1, img.naturalHeight || img.height || 1];
   const sc = Math.min(1, 220 / Math.max(w, h));
   const [sw, sh] = [Math.max(1, Math.round(w * sc)), Math.max(1, Math.round(h * sc))];
-  const cv = document.createElement('canvas');
-  [cv.width, cv.height] = [sw, sh];
-  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  const [, ctx] = makeScratchCanvas(sw, sh, true);
   ctx.drawImage(img, 0, 0, sw, sh);
   const { data } = ctx.getImageData(0, 0, sw, sh);
   let [minX, minY, maxX, maxY] = [sw, sh, -1, -1];
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x++) {
-      if (data[(y * sw + x) * 4 + 3] > 20) {
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
+      if (data[(y * sw + x) * 4 + 3] > 20) [minX, maxX, minY, maxY] = [Math.min(minX, x), Math.max(maxX, x), Math.min(minY, y), Math.max(maxY, y)];
     }
   }
   if (maxX < minX) return { empty: true, sx: 0, sy: 0, sw: w, sh: h };
-  return {
-    empty: false,
-    sx: Math.max(0, Math.floor(minX / sc)),
-    sy: Math.max(0, Math.floor(minY / sc)),
-    sw: Math.min(w, Math.ceil((maxX - minX + 1) / sc)),
-    sh: Math.min(h, Math.ceil((maxY - minY + 1) / sc)),
-  };
+  return { empty: false, sx: Math.max(0, Math.floor(minX / sc)), sy: Math.max(0, Math.floor(minY / sc)), sw: Math.min(w, Math.ceil((maxX - minX + 1) / sc)), sh: Math.min(h, Math.ceil((maxY - minY + 1) / sc)) };
 }
 
 function drawContain(ctx, img, x, y, w, h, pad = 18) {
   if (!img) return;
   const [iw, ih] = [img.naturalWidth || img.width || 1, img.naturalHeight || img.height || 1];
   const sc = Math.min(Math.max(1, w - pad * 2) / iw, Math.max(1, h - pad * 2) / ih);
-  const [dw, dh] = [iw * sc, ih * sc];
-  ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+  ctx.drawImage(img, x + (w - iw * sc) / 2, y + (h - ih * sc) / 2, iw * sc, ih * sc);
 }
 
 function drawFallbackProportionMannequin(ctx, proportionId, x, y, w, h) {
-  const cx = x + w / 2;
-  const baseBottom = y + h - 26;
-  const totalH = Math.min(h - 52, 290);
-  const headRatio = proportionId === 'chibi' ? 0.255 : (proportionId === 'natural' ? 0.175 : 0.215);
-  const bodyRatio = (proportionId === 'chibi' || proportionId === 'natural') ? 0.235 : 0.275;
-  const [headR, bodyR] = [totalH * headRatio, totalH * bodyRatio];
+  const [cx, baseBottom, totalH] = [x + w / 2, y + h - 26, Math.min(h - 52, 290)];
+  const headR = totalH * (proportionId === 'chibi' ? 0.255 : (proportionId === 'natural' ? 0.175 : 0.215));
+  const bodyR = totalH * ((proportionId === 'chibi' || proportionId === 'natural') ? 0.235 : 0.275);
   ctx.save();
   ctx.fillStyle = '#E6DFD5';
-  ctx.beginPath();
-  ctx.arc(cx, baseBottom - totalH + headR + 22, headR, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(cx, baseBottom - bodyR, bodyR, 0, Math.PI * 2);
-  ctx.fill();
+  for (const [cy, r] of [[baseBottom - totalH + headR + 22, headR], [baseBottom - bodyR, bodyR]]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
-const REF_CANVAS_BG = '#D8D6D0';
-const REF_LABEL_COLOR = '#2C2B28';
 const REF_FONT = '600 15px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+const drawRefLabel = (ctx, text, x, y) => { ctx.fillStyle = '#2C2B28'; ctx.font = REF_FONT; ctx.fillText(text, x, y); };
 
 function initRefCanvas(cv, width, height) {
   [cv.width, cv.height] = [width, height];
   const ctx = cv.getContext('2d');
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.fillStyle = REF_CANVAS_BG;
+  [ctx.imageSmoothingEnabled, ctx.imageSmoothingQuality, ctx.fillStyle] = [true, 'high', '#D8D6D0'];
   ctx.fillRect(0, 0, width, height);
   return ctx;
 }
 
-// 将已生成的右跑追蝶透明帧水平镜像并剥离右侧毛色（最大连通域平涂暖灰 + 独立明黄小蝴蝶 + 结构线）
 function drawMirroredContourGuideCell(ctx, srcImg, x, y, w, h) {
   if (!srcImg || typeof document === 'undefined') return false;
   const [sw, sh] = [240, 240];
-  const tmp = document.createElement('canvas');
-  [tmp.width, tmp.height] = [sw, sh];
-  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  const [tmp, tctx] = makeScratchCanvas(sw, sh, true);
   if (!tctx || typeof tctx.getImageData !== 'function' || typeof tctx.createImageData !== 'function') return false;
 
   const [iw, ih] = [srcImg.naturalWidth || srcImg.width || 1, srcImg.naturalHeight || srcImg.height || 1];
   const sc = Math.min((sw - 20) / iw, (sh - 20) / ih);
-  const [dw, dh] = [iw * sc, ih * sc];
   tctx.save();
   tctx.translate(sw, 0);
   tctx.scale(-1, 1);
-  tctx.drawImage(srcImg, (sw - dw) / 2, (sh - dh) / 2, dw, dh);
+  tctx.drawImage(srcImg, (sw - iw * sc) / 2, (sh - ih * sc) / 2, iw * sc, ih * sc);
   tctx.restore();
 
   const d = tctx.getImageData(0, 0, sw, sh)?.data;
   if (!d || d.length < sw * sh * 4) return false;
-
   const total = sw * sh;
-  const compId = new Int32Array(total);
-  const queue = new Int32Array(total);
+  const [compId, queue] = [new Int32Array(total), new Int32Array(total)];
   let [curComp, mainComp, mainSize] = [0, 0, 0];
   for (let i = 0; i < total; i++) {
     if (compId[i] !== 0 || d[i * 4 + 3] < 32) continue;
-    curComp++;
     let [head, tail] = [0, 0];
     queue[tail++] = i;
-    compId[i] = curComp;
+    compId[i] = ++curComp;
     while (head < tail) {
       const p = queue[head++];
       const [px, py] = [p % sw, Math.trunc(p / sw)];
@@ -772,51 +639,46 @@ function drawMirroredContourGuideCell(ctx, srcImg, x, y, w, h) {
 
   const out = tctx.createImageData(sw, sh);
   const o = out.data;
-  const lumaAt = (px, py) => {
-    const i = (py * sw + px) * 4;
-    return 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-  };
-
+  const lumaAt = (px, py) => 0.299 * d[(py * sw + px) * 4] + 0.587 * d[(py * sw + px) * 4 + 1] + 0.114 * d[(py * sw + px) * 4 + 2];
   for (let py = 1; py < sh - 1; py++) {
     for (let px = 1; px < sw - 1; px++) {
-      const pIdx = py * sw + px;
-      const idx = pIdx * 4;
+      const [pIdx, idx] = [py * sw + px, (py * sw + px) * 4];
       if (d[idx + 3] < 32) continue;
-      const [r, g, b] = [d[idx], d[idx + 1], d[idx + 2]];
-      let nearTransparent = false;
-      for (let oy = -2; oy <= 2 && !nearTransparent; oy++) {
+      let [nearEdge, maxNbLum] = [false, lumaAt(px, py)];
+      for (let oy = -2; oy <= 2; oy++) {
         for (let ox = -2; ox <= 2; ox++) {
-          if (ox * ox + oy * oy > 5) continue;
           const [nx, ny] = [px + ox, py + oy];
-          if (nx < 0 || nx >= sw || ny < 0 || ny >= sh || d[(ny * sw + nx) * 4 + 3] < 32) {
-            nearTransparent = true;
-            break;
+          if (ox * ox + oy * oy <= 5 && (nx < 0 || nx >= sw || ny < 0 || ny >= sh || d[(ny * sw + nx) * 4 + 3] < 32)) nearEdge = true;
+          if ((ox & 1) === 0 && (oy & 1) === 0 && nx >= 0 && nx < sw && ny >= 0 && ny < sh && d[(ny * sw + nx) * 4 + 3] > 60) {
+            maxNbLum = Math.max(maxNbLum, lumaAt(nx, ny));
           }
         }
       }
-      if (nearTransparent) {
+      if (nearEdge) {
         o.set([68, 64, 59, 255], idx);
-        continue;
-      }
-      if (compId[pIdx] !== mainComp && r > 165 && g > 130 && b < 120 && (r - b) > 55) {
+      } else if (compId[pIdx] !== mainComp && d[idx] > 165 && d[idx + 1] > 130 && d[idx + 2] < 120 && (d[idx] - d[idx + 2]) > 55) {
         o.set([255, 216, 59, 255], idx);
-        continue;
+      } else {
+        const lum = lumaAt(px, py);
+        o.set(lum < 80 && (maxNbLum - lum) > 68 ? [76, 71, 66, 255] : [223, 220, 212, 255], idx);
       }
-      const lum = lumaAt(px, py);
-      let maxNbLum = lum;
-      for (let oy = -2; oy <= 2; oy += 2) {
-        for (let ox = -2; ox <= 2; ox += 2) {
-          if (d[((py + oy) * sw + (px + ox)) * 4 + 3] > 60) {
-            maxNbLum = Math.max(maxNbLum, lumaAt(px + ox, py + oy));
-          }
-        }
-      }
-      o.set(lum < 80 && (maxNbLum - lum) > 68 ? [76, 71, 66, 255] : [223, 220, 212, 255], idx);
     }
   }
   tctx.putImageData(out, 0, 0);
   ctx.drawImage(tmp, x, y, w, h);
   return true;
+}
+
+function drawRefCell(ctx, col, x, y, w, h, defaultPad = 18) {
+  if (col.mirrorImg) {
+    ctx.fillStyle = '#EAE8E2';
+    ctx.fillRect(x + 16, y + 14, w - 32, h - 28);
+    drawMirroredContourGuideCell(ctx, col.mirrorImg, x + 16, y + 14, w - 32, h - 28);
+  } else if (col.img) {
+    drawContain(ctx, col.img, x, y, w, h, col.pad ?? defaultPad);
+  } else if (col.fallbackProportionId) {
+    drawFallbackProportionMannequin(ctx, col.fallbackProportionId, x, y, w, h);
+  }
 }
 
 function renderMirroredWalkLeftReferenceComposite(cv, { styleCol, photoCol = null, mirrorGuideFrames = [] }) {
@@ -825,54 +687,34 @@ function renderMirroredWalkLeftReferenceComposite(cv, { styleCol, photoCol = nul
   const [cols, rows, cellW, cellH] = [isEight ? 4 : 2, 2, isEight ? 196 : 250, isEight ? 212 : 250];
   const [gridW, gridH] = [cols * cellW, rows * cellH];
   const ctx = initRefCanvas(cv, gridW + 460, Math.max(520, gridH + 72));
-
   ctx.fillStyle = '#EAE8E2';
   ctx.fillRect(24, 48, gridW, gridH);
   for (let i = 0; i < cols * rows; i++) {
     const srcImg = mirrorGuideFrames[i] || validFrames[i % validFrames.length];
     if (srcImg) drawMirroredContourGuideCell(ctx, srcImg, 24 + (i % cols) * cellW, 48 + Math.floor(i / cols) * cellH, cellW, cellH);
   }
-  ctx.fillStyle = REF_LABEL_COLOR;
-  ctx.font = REF_FONT;
-  ctx.fillText(isEight ? '左跑八格姿态轮廓（已去色仅留对称姿态）' : '左跑四格姿态轮廓（已去色仅留对称姿态）', 28, 32);
-
+  drawRefLabel(ctx, isEight ? '左跑八格姿态轮廓（已去色仅留对称姿态）' : '左跑四格姿态轮廓（已去色仅留对称姿态）', 28, 32);
   const [rightX, rightW] = [gridW + 56, cv.width - (gridW + 56) - 24];
-  ctx.fillText(styleCol.label, rightX, 32);
+  drawRefLabel(ctx, styleCol.label, rightX, 32);
   if (photoCol?.img) {
-    if (styleCol.img) drawContain(ctx, styleCol.img, rightX - 4, 46, rightW, 212, 14);
-    ctx.fillStyle = REF_LABEL_COLOR;
-    ctx.fillText(photoCol.label, rightX, 286);
-    drawContain(ctx, photoCol.img, rightX - 4, 298, rightW, 212, 12);
-  } else if (styleCol.img) {
-    drawContain(ctx, styleCol.img, rightX - 4, 68, rightW, 400, 18);
+    drawRefCell(ctx, { ...styleCol, pad: 14 }, rightX - 4, 46, rightW, 212);
+    drawRefLabel(ctx, photoCol.label, rightX, 286);
+    drawRefCell(ctx, { ...photoCol, pad: 12 }, rightX - 4, 298, rightW, 212);
+  } else {
+    drawRefCell(ctx, { ...styleCol, pad: 18 }, rightX - 4, 68, rightW, 400);
   }
   return cv.toDataURL('image/png');
 }
 
-const REF_COL_LAYOUTS = [
-  [440, 24, 392, 392, 4],
-  [860, 28, 390, 414, 10],
-  [1280, 28, 392, 416, 10],
-  [1680, 24, 396, 412, 10],
-];
+const REF_COL_LAYOUTS = [[440, 24, 392, 392, 4], [860, 28, 390, 414, 10], [1280, 28, 392, 416, 10], [1680, 24, 396, 412, 10]];
 
 function renderReferenceColumns(cv, cols) {
   const [width, startX, colW, stepX, labelOffsetX] = REF_COL_LAYOUTS[Math.min(3, Math.max(0, cols.length - 1))];
   const ctx = initRefCanvas(cv, width, 440);
   cols.slice(0, 4).forEach((col, idx) => {
     const bx = startX + idx * stepX;
-    ctx.fillStyle = REF_LABEL_COLOR;
-    ctx.font = REF_FONT;
-    ctx.fillText(col.label, bx + labelOffsetX, 34);
-    if (col.mirrorImg) {
-      ctx.fillStyle = '#EAE8E2';
-      ctx.fillRect(bx + 16, 62, colW - 32, 340);
-      drawMirroredContourGuideCell(ctx, col.mirrorImg, bx + 16, 62, colW - 32, 340);
-    } else if (col.img) {
-      drawContain(ctx, col.img, bx, 48, colW, 368, col.pad ?? 18);
-    } else if (col.fallbackProportionId) {
-      drawFallbackProportionMannequin(ctx, col.fallbackProportionId, bx, 48, colW, 368);
-    }
+    drawRefLabel(ctx, col.label, bx + labelOffsetX, 34);
+    drawRefCell(ctx, col, bx, 48, colW, 368);
   });
   return cv.toDataURL('image/png');
 }
@@ -881,22 +723,14 @@ function renderStackedSplitReference(cv, { propCol, swatchCol, photoCols }) {
   const photos = photoCols.slice(0, 2);
   const [leftW, photoW, gap, padX] = [340, 600, 24, 28];
   const ctx = initRefCanvas(cv, padX * 2 + leftW + photos.length * (gap + photoW), 640);
-
-  ctx.fillStyle = REF_LABEL_COLOR;
-  ctx.font = REF_FONT;
-  ctx.fillText(propCol.label, padX + 8, 34);
-  if (propCol.img) drawContain(ctx, propCol.img, padX, 46, leftW, 258, 12);
-  else if (propCol.fallbackProportionId) drawFallbackProportionMannequin(ctx, propCol.fallbackProportionId, padX, 46, leftW, 258);
-
-  ctx.fillStyle = REF_LABEL_COLOR;
-  ctx.fillText(swatchCol.label, padX + 8, 342);
-  if (swatchCol.img) drawContain(ctx, swatchCol.img, padX, 354, leftW, 258, 18);
-
+  drawRefLabel(ctx, propCol.label, padX + 8, 34);
+  drawRefCell(ctx, { ...propCol, pad: 12 }, padX, 46, leftW, 258);
+  drawRefLabel(ctx, swatchCol.label, padX + 8, 342);
+  drawRefCell(ctx, { ...swatchCol, pad: 18 }, padX, 354, leftW, 258);
   photos.forEach((pCol, idx) => {
     const px = padX + leftW + gap + idx * (photoW + gap);
-    ctx.fillStyle = REF_LABEL_COLOR;
-    ctx.fillText(pCol.label, px + 8, 34);
-    if (pCol.img) drawContain(ctx, pCol.img, px, 48, photoW, 566, 12);
+    drawRefLabel(ctx, pCol.label, px + 8, 34);
+    drawRefCell(ctx, { ...pCol, pad: 12 }, px, 48, photoW, 566);
   });
   return cv.toDataURL('image/png');
 }
@@ -918,6 +752,7 @@ export function composeReferencePngDataUrl({
     batchIndex, cellKey, userPhotos: userPhotos.length > 0 ? userPhotos : refPhotos,
     userPhotoImg, hasLockedRef: hasLocked, requireImg: true,
   });
+  const toPhotoCol = (ph) => ({ img: ph.img, label: formatPhotoShortLabel(ph.tag), pad: 14 });
   const cv = document.createElement('canvas');
 
   const validMirrors = batchIndex === 6 && Array.isArray(mirrorGuideFrames) ? mirrorGuideFrames.filter(Boolean) : [];
@@ -925,34 +760,25 @@ export function composeReferencePngDataUrl({
     const styleCol = hasLocked
       ? { img: normLocked[0].img, label: normLocked[0].label }
       : { img: !styleRefCat ? (swatchImg || demoImg) : demoImg, label: !styleRefCat ? '画风材质参考' : '画风与比例示范' };
-    const supp = pickedPhotos[0] || null;
-    const photoCol = supp ? { img: supp.img, label: formatPhotoShortLabel(supp.tag) } : null;
+    const photoCol = pickedPhotos[0] ? toPhotoCol(pickedPhotos[0]) : null;
     const cellMatch = String(cellKey || '').match(/^walk_left_([0-7])$/);
-    if (cellMatch) {
-      const mirrorImg = mirrorGuideFrames[Number(cellMatch[1])] || null;
-      if (mirrorImg) {
-        const cols = [{ label: '左跑单格姿态轮廓（已去色）', mirrorImg }, { ...styleCol, pad: 20 }];
-        if (photoCol) cols.push({ ...photoCol, pad: 14 });
-        return renderReferenceColumns(cv, cols);
-      }
-    } else if (validMirrors.length >= 4) {
+    if (cellMatch && mirrorGuideFrames[Number(cellMatch[1])]) {
+      const cols = [{ label: '左跑单格姿态轮廓（已去色）', mirrorImg: mirrorGuideFrames[Number(cellMatch[1])] }, { ...styleCol, pad: 20 }];
+      return renderReferenceColumns(cv, photoCol ? [...cols, photoCol] : cols);
+    }
+    if (!cellMatch && validMirrors.length >= 4) {
       return renderMirroredWalkLeftReferenceComposite(cv, { styleCol, photoCol, mirrorGuideFrames });
     }
   }
-
   if (hasLocked) {
     const cols = normLocked.slice(0, 2).map((f) => ({ img: f.img, label: f.label, pad: 20 }));
-    if (pickedPhotos[0]) cols.push({ img: pickedPhotos[0].img, label: formatPhotoShortLabel(pickedPhotos[0].tag), pad: 14 });
-    return renderReferenceColumns(cv, cols);
+    return renderReferenceColumns(cv, pickedPhotos[0] ? [...cols, toPhotoCol(pickedPhotos[0])] : cols);
   }
-
-  const photoCols = pickedPhotos.slice(0, 2).map((ph) => ({ img: ph.img, label: formatPhotoShortLabel(ph.tag), pad: 14 }));
+  const photoCols = pickedPhotos.slice(0, 2).map(toPhotoCol);
   if (!styleRefCat) {
     const propCol = { img: proportionImg || null, fallbackProportionId: getProportionPreset(proportionId).id, label: '体型比例素模', pad: 20 };
     const swatchCol = { img: swatchImg || demoImg, label: '画风材质参考', pad: 20 };
-    return photoCols.length > 0
-      ? renderStackedSplitReference(cv, { propCol, swatchCol, photoCols })
-      : renderReferenceColumns(cv, [propCol, swatchCol]);
+    return photoCols.length > 0 ? renderStackedSplitReference(cv, { propCol, swatchCol, photoCols }) : renderReferenceColumns(cv, [propCol, swatchCol]);
   }
   return renderReferenceColumns(cv, [{ img: demoImg, label: '画风与比例示范', pad: 20 }, ...photoCols]);
 }
@@ -961,54 +787,38 @@ export async function copyTextSafe(text) {
   const content = String(text || '');
   if (!content) return false;
   try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(content);
-      return true;
-    }
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(content); return true; }
   } catch { /* fallback */ }
   try {
-    const ta = document.createElement('textarea');
+    const ta = h('textarea', { readonly: '', style: 'position:fixed;top:-9999px;opacity:0' });
     ta.value = content;
-    ta.setAttribute('readonly', '');
-    ta.style.cssText = 'position:fixed;top:-9999px;opacity:0';
     document.body.appendChild(ta);
     ta.focus();
     ta.select();
     const ok = document.execCommand('copy');
     ta.remove();
     return ok;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 export function sampleDominantCatColor(imgEl, fallback = '#5A6B5C') {
   try {
-    const sz = 28;
-    const cv = document.createElement('canvas');
-    [cv.width, cv.height] = [sz, sz];
-    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    const [sz, [, ctx]] = [28, makeScratchCanvas(28, 28, true)];
     ctx.drawImage(imgEl, 0, 0, sz, sz);
     const { data } = ctx.getImageData(0, 0, sz, sz);
     let [rS, gS, bS, wS] = [0, 0, 0, 0];
     for (let y = 5; y < sz - 5; y++) {
       for (let x = 5; x < sz - 5; x++) {
-        const i = (y * sz + x) * 4;
-        const [r, g, b, a] = [data[i], data[i + 1], data[i + 2], data[i + 3]];
+        const [r, g, b, a] = data.subarray((y * sz + x) * 4, (y * sz + x) * 4 + 4);
         if (a < 120 || (g > 205 && r < 95 && b < 95) || (r > 200 && b > 200 && g < 95) || (r > 242 && g > 242 && b > 242)) continue;
         const w = 1.4 - (Math.hypot(x - sz / 2, y - sz / 2) / sz);
-        rS += r * w;
-        gS += g * w;
-        bS += b * w;
-        wS += w;
+        [rS, gS, bS, wS] = [rS + r * w, gS + g * w, bS + b * w, wS + w];
       }
     }
     if (wS <= 0.1) return fallback;
     const hex = (n) => Math.max(24, Math.min(220, Math.round(n))).toString(16).padStart(2, '0');
     return `#${hex(rS / wS)}${hex(gS / wS)}${hex(bS / wS)}`;
-  } catch {
-    return fallback;
-  }
+  } catch { return fallback; }
 }
 
 export function translateFriendlyError(rawMessage, httpStatus = 0) {
@@ -1022,6 +832,5 @@ export function translateFriendlyError(rawMessage, httpStatus = 0) {
   if (/[\u4e00-\u9fa5]/.test(msg) && !/Traceback|SyntaxError|TypeError|ReferenceError/i.test(msg) && msg.length <= 200) {
     return msg;
   }
-  if (/timeout|timed out|aborted/i.test(msg)) return '等待响应超时，请稍后重试';
-  return '操作暂未完成，请稍后重试';
+  return /timeout|timed out|aborted/i.test(msg) ? '等待响应超时，请稍后重试' : '操作暂未完成，请稍后重试';
 }

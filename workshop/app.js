@@ -1,21 +1,22 @@
-// MeowPet 猫咪工坊主入口：状态容器、多猫画廊/工作台/试播舞台/代理联动/设置面板装配
+// MeowPet 猫咪工坊主入口：窄边界三模块（fleetStore / studioStore / workshopApi）与各独立面板装配
 
 import {
-  DEFAULT_PROPORTION_ID, PROPORTION_PRESETS, getProportionPreset, STYLE_PRESETS, getStylePreset,
-  BATCH_META, POSE_SLOTS, POSE_INDEX_BY_KEY, PREVIEW_MODES, selectLockedFramesForBatch,
+  PROPORTION_PRESETS, getProportionPreset, STYLE_PRESETS, getStylePreset,
+  BATCH_META, POSE_SLOTS, POSE_INDEX_BY_KEY, selectLockedFramesForBatch,
   buildBatchPrompt, buildSingleCellPrompt, buildSinglePosePrompt, composeReferencePngDataUrl,
   h, toDataUrl, extractPoseUrl, isSupportedImageFile, loadImage, readFileAsDataURL,
-  detectAlphaBounds, copyTextSafe, sampleDominantCatColor, translateFriendlyError,
+  detectAlphaBounds, copyTextSafe, sampleDominantCatColor,
 } from './prompt-kit.js';
+import { fleetStore } from './fleet-store.js';
+import { studioStore, makeEmptyCell, styleRefCacheKey } from './studio-store.js';
+import { workshopApi } from './workshop-api.js';
+import { extractRawAnchor, normalizeFootAnchor } from './stage-probe.js';
 import { normalizeActiveCats, closeFloatingMenu, renderGalleryPanel } from './gallery-panel.js';
 import { refreshAgentsStatusPanel } from './agents-panel.js';
-import { getCachedFootContact, detectWalkGaitCollapse } from './stage-probe.js';
 import {
-  styleRefCacheKey, getCellByKeyFromState, hasStageUserCatFromState, isPreviewModeUploadedPanel,
-  ensureStyleRefCatLoadedPanel, ensureProportionDemoLoadedPanel, ensureStyleSwatchLoadedPanel,
-  ensureStyleDemoLoadedPanel, ensureDemoThumbLoadedPanel, getActiveStyleDemoImg,
+  isPreviewModeUploadedPanel, renderMotionPillsPanel, syncStageChromePanel,
   triggerStageBouncePanel, pickStageSpritePanel, renderStageFramePanel,
-  redrawStageImmediatePanel, startLiveStageLoopPanel,
+  redrawStageImmediatePanel, startLiveStageLoopPanel, bindStageEventsPanel,
 } from './stage-panel.js';
 import {
   initAppearancePanel, renderSettingsPanel, renderUpdateStatePanel, bindSettingsEventsPanel,
@@ -30,9 +31,10 @@ import {
   buildCorePoseGridDomPanel, buildExtPoseGridDomPanel, selectPoseCellPanel,
   updateCommitBarAndStageHintPanel, renderStudioStatePanel, autoNormalizeFilledPosesPanel,
   handleBatchFilePanel, replaceSingleCellWithFilePanel,
+  flipSelectedCellPanel, toggleCellEraserModePanel, eraseCellBgAtCanvasPointPanel, undoSelectedCellPanel,
 } from './studio-panel.js';
 
-export { getCachedFootContact, detectWalkGaitCollapse };
+export { fleetStore, studioStore, workshopApi };
 
 const $ = (id) => document.getElementById(id);
 const IS_WIN = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '');
@@ -40,7 +42,7 @@ const KBD_PASTE = IS_WIN ? 'Ctrl+V' : '⌘V';
 const UNSUPPORTED_FILE_TOAST = '请选择 PNG、JPG、WebP 或 GIF 等常见图片文件';
 const EXT_BATCHES = BATCH_META.filter((b) => !b.isCore);
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const makeEmptyCell = () => ({ rawDataUrl: '', dataUrl: '', img: null, bounds: null });
+let toastTimer = 0;
 
 export function extractClipboardImageFiles(clipboardData) {
   if (!clipboardData) return [];
@@ -50,24 +52,9 @@ export function extractClipboardImageFiles(clipboardData) {
   for (const item of Array.from(clipboardData.items || [])) {
     if (!item || item.kind !== 'file' || typeof item.getAsFile !== 'function') continue;
     const f = item.getAsFile();
-    if (f && (isSupportedImageFile(f) || String(item.type || '').toLowerCase().startsWith('image/'))) {
-      fromItems.push(f);
-    }
+    if (f && (isSupportedImageFile(f) || String(item.type || '').toLowerCase().startsWith('image/'))) fromItems.push(f);
   }
   return fromItems;
-}
-
-function svgH(tag, attrs = {}, ...children) {
-  const el = typeof document.createElementNS === 'function'
-    ? document.createElementNS(SVG_NS, tag)
-    : document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v !== null && v !== undefined && v !== false) el.setAttribute(k, String(v));
-  }
-  for (const ch of children) {
-    if (ch !== null && ch !== undefined && ch !== false) el.appendChild(ch);
-  }
-  return el;
 }
 
 const PROPORTION_ICON_PATHS = {
@@ -77,58 +64,24 @@ const PROPORTION_ICON_PATHS = {
 };
 
 function buildProportionIcon(proportionId) {
-  const d = PROPORTION_ICON_PATHS[proportionId] || PROPORTION_ICON_PATHS.balanced;
-  return svgH('svg', { class: 'proportion-icon', width: '14', height: '14', viewBox: '0 0 16 16', 'aria-hidden': 'true' },
-    svgH('path', { fill: 'currentColor', d })
-  );
+  const mk = (tag, attrs) => {
+    const el = typeof document.createElementNS === 'function' ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  };
+  const svg = mk('svg', { class: 'proportion-icon', width: '14', height: '14', viewBox: '0 0 16 16', 'aria-hidden': 'true' });
+  svg.appendChild(mk('path', { fill: 'currentColor', d: PROPORTION_ICON_PATHS[proportionId] || PROPORTION_ICON_PATHS.balanced }));
+  return svg;
 }
-
-export const state = {
-  packs: [], settings: {}, version: '2.0.0', update: null, checkingUpdate: false, syncSeq: 0, menuEl: null,
-  agentsLoaded: false, agentsLoading: false, agentUniversalSnippet: '', testingAttention: false,
-  createMode: 'batches', editingCat: null,
-  proportionId: DEFAULT_PROPORTION_ID, proportionDemoImgs: {},
-  styleId: 'cartoon', colorTouched: false,
-  styleRefCat: null, styleRefCatImgs: {}, styleDemoImgs: {}, styleSwatchImgs: {},
-  refPhotos: [], activeRefPhotoIndex: 0, refTagBarOpen: false, refPhotoSeq: 0,
-  activeBatch: 0, activeExtBatch: 3,
-  batchPromptEdited: Array(BATCH_META.length).fill(false),
-  batchPromptDrafts: Array(BATCH_META.length).fill(''),
-  singlePromptEdited: false,
-  cells: Array.from({ length: POSE_SLOTS.length }, makeEmptyCell),
-  selectedCell: -1, singleCellPasteArmedUntil: 0,
-  normalizingPoses: false, normalizingPromise: null, lastNormalizedSig: '',
-  stagePointer: { active: false, x: 130, y: 88 },
-  singleCat: makeEmptyCell(),
-  previewMode: 'idle', stageRaf: 0, bounceAt: 0, blinkNextAt: 0, blinkUntil: 0, hearts: [],
-  toastTimer: 0,
-};
-
-async function api(path, options = {}) {
-  let res;
-  try {
-    res = await fetch(path, { headers: options.body ? { 'Content-Type': 'application/json' } : undefined, ...options });
-  } catch (err) {
-    throw Object.assign(new Error(translateFriendlyError(err?.message || 'networkerror', 0)), { status: 0 });
-  }
-  const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
-  if (!res.ok || data.ok === false) {
-    const rawErr = data.error || data.message || `HTTP ${res.status}`;
-    const msg = translateFriendlyError(rawErr, res.status);
-    throw Object.assign(new Error(msg), { status: res.status, code: data.code || '', rawError: rawErr, data });
-  }
-  return data;
-}
-const postJson = (path, body = {}) => api(path, { method: 'POST', body: JSON.stringify(body) });
 
 function showToast(text) {
   const el = $('toast');
   if (!el) return;
   el.textContent = text;
   el.hidden = false;
-  clearTimeout(state.toastTimer);
-  state.toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
-  state.toastTimer?.unref?.();
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  toastTimer?.unref?.();
 }
 
 function setStatus(id, text, kind = '') {
@@ -158,25 +111,41 @@ function openDialog({ title, message = '', defaultValue = null, okText = '确认
     if (isPrompt) inp.value = defaultValue;
     okBtn.textContent = okText;
     okBtn.className = `btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}`;
-    const finish = (val) => {
-      dlg.close();
-      resolve(val);
-    };
+    const finish = (val) => { dlg.close(); resolve(val); };
     $('btn-dialog-cancel').onclick = () => finish(null);
-    $('form-dialog').onsubmit = (e) => {
-      e.preventDefault();
-      finish(isPrompt ? inp.value.trim() : true);
-    };
+    $('form-dialog').onsubmit = (e) => { e.preventDefault(); finish(isPrompt ? inp.value.trim() : true); };
     dlg.oncancel = () => resolve(null);
     dlg.showModal();
-    if (isPrompt) {
-      inp.focus();
-      inp.select();
-    } else {
-      okBtn.focus();
-    }
+    if (isPrompt) { inp.focus(); inp.select(); } else okBtn.focus();
   });
 }
+
+const ui = { $, isWin: IS_WIN, kbdPaste: KBD_PASTE, unsupportedFileToast: UNSUPPORTED_FILE_TOAST, showToast, setStatus, flashButtonLabel, openDialog };
+const patchSettings = async (patch) => {
+  try { await workshopApi.patchSettings(patch); await syncState(); } catch (err) { showToast(err.message); }
+};
+const agentsDeps = { fleet: fleetStore, api: workshopApi, ui, onGotoCreate: () => switchTab('create') };
+const settingsDeps = { fleet: fleetStore, api: workshopApi, ui, onPatchSettings: patchSettings, onRefreshAgents: () => refreshAgentsStatusPanel(agentsDeps) };
+const galleryDeps = {
+  fleet: fleetStore, api: workshopApi, ui,
+  onSyncState: () => syncState(),
+  onEditCat: (pack, v) => openCatInRefiner(pack, v),
+  onNewCat: (info) => {
+    if (!info || (studioStore.editingCat?.packId === info.deletedPackId && studioStore.editingCat?.variantId === info.deletedVariantId)) resetStudioToNewCat();
+  },
+  onCatMoved: (fromPackId, fromVarId, moved, destLabel) => {
+    if (studioStore.editingCat?.packId === fromPackId && studioStore.editingCat?.variantId === fromVarId) {
+      Object.assign(studioStore.editingCat, {
+        packId: moved.toPackId || studioStore.editingCat.packId,
+        variantId: moved.toVariantId || studioStore.editingCat.variantId,
+        packName: destLabel,
+      });
+    }
+  },
+};
+const stageDeps = { studio: studioStore, fleet: fleetStore, api: workshopApi, ui };
+const refPhotoDeps = { studio: studioStore, fleet: fleetStore, api: workshopApi, ui, onPromptsSync: (force) => syncAllPrompts(force) };
+const studioDeps = { studio: studioStore, fleet: fleetStore, api: workshopApi, ui, onPromptsSync: (force) => syncAllPrompts(force) };
 
 export function extractKeyedPoseMap(res = {}) {
   const map = {};
@@ -197,8 +166,7 @@ export function extractKeyedPoseMap(res = {}) {
       }
     } else if (Object.keys(map).length === 0) {
       arr.forEach((raw, i) => {
-        const k = POSE_SLOTS[i]?.key;
-        const u = extractPoseUrl(raw);
+        const [k, u] = [POSE_SLOTS[i]?.key, extractPoseUrl(raw)];
         if (k && u) map[k] = u;
       });
     }
@@ -210,76 +178,20 @@ export function extractKeyedPoseMap(res = {}) {
   return map;
 }
 
-function isSingleImageVariant(variant) {
-  if (!variant || typeof variant !== 'object') return false;
-  return Boolean(variant.singleImage) || variant.layout === 'single-image' || (Number(variant.cols) === 1 && Number(variant.rows) === 1);
-}
+const isSingleImageVariant = (v) => Boolean(v && typeof v === 'object' && (
+  v.singleImage || v.layout === 'single-image' || (Number(v.cols) === 1 && Number(v.rows) === 1)
+));
 
-export const isPreviewModeUploaded = (modeId) => isPreviewModeUploadedPanel(state, modeId);
-
-function syncStageChrome() {
-  const hasUserCat = hasStageUserCatFromState(state);
-  const preset = getStylePreset(state.styleId);
-  const demoImg = getActiveStyleDemoImg(state, preset.id);
-  const emptyEl = $('stage-empty-hint');
-  if (emptyEl) {
-    const hideEmpty = hasUserCat || Boolean(demoImg);
-    if (emptyEl.hidden !== hideEmpty) emptyEl.hidden = hideEmpty;
-  }
-  const motionBar = $('stage-motion-bar');
-  if (motionBar) {
-    const hideMotion = !hasUserCat || state.createMode === 'single';
-    if (motionBar.hidden !== hideMotion) motionBar.hidden = hideMotion;
-    if (!hideMotion && motionBar.children) {
-      for (const btn of motionBar.children) {
-        const mid = btn.dataset?.mode || (typeof btn.getAttribute === 'function' ? btn.getAttribute('data-mode') : '');
-        if (mid) btn.classList.toggle('is-unfilled', !isPreviewModeUploaded(mid));
-      }
-    }
-  }
-  const noteEl = $('stage-hint-note');
-  if (noteEl) {
-    const styleLabel = state.styleRefCat ? `沿用：${state.styleRefCat.name}` : preset.label;
-    const nextNote = !hasUserCat ? `画风示范 · ${styleLabel}` : '';
-    if (noteEl.textContent !== nextNote) noteEl.textContent = nextNote;
-    noteEl.hidden = !nextNote;
-  }
-}
-
-export function renderMotionPills() {
-  const wrap = $('stage-motion-bar');
-  if (!wrap) return;
-  wrap.innerHTML = '';
-  const checkUnfilled = state.createMode === 'batches' && hasStageUserCatFromState(state);
-  PREVIEW_MODES.forEach((m) => {
-    const unfilled = checkUnfilled && !isPreviewModeUploaded(m.id);
-    const pill = h('button', {
-      type: 'button', 'data-mode': m.id,
-      className: `motion-pill${state.previewMode === m.id ? ' is-active' : ''}${unfilled ? ' is-unfilled' : ''}`,
-      onclick: () => {
-        state.previewMode = m.id;
-        renderMotionPills();
-        syncStageChrome();
-        triggerStageBouncePanel(state);
-      },
-    }, m.label);
-    if (pill.dataset) pill.dataset.mode = m.id;
-    wrap.appendChild(pill);
-  });
-  syncStageChrome();
-}
-
-const patchSettings = async (patch) => {
-  try {
-    await postJson('/api/settings', patch);
-    await syncState();
-  } catch (err) {
-    showToast(err.message);
-  }
-};
+export const isPreviewModeUploaded = (modeId) => isPreviewModeUploadedPanel(studioStore, modeId);
+export const renderMotionPills = () => renderMotionPillsPanel(stageDeps);
+export const setRefPhotoTag = (index, tag, opts) => setRefPhotoTagPanel(refPhotoDeps, index, tag, opts);
+export const clearAllRefPhotos = () => clearAllRefPhotosPanel(refPhotoDeps);
+export const handleRefPhotoFiles = (rawFiles) => handleRefPhotoFilesPanel(refPhotoDeps, rawFiles);
+export const pickStageSprite = (now, t, W = 260) => pickStageSpritePanel(studioStore, now, t, W);
+export const renderStageFrame = (canvasCtx, W, H, now, darkMq = null) => renderStageFramePanel(stageDeps, canvasCtx, W, H, now, darkMq);
 
 function switchTab(tab) {
-  closeFloatingMenu(ctx);
+  closeFloatingMenu(fleetStore);
   const valid = ['gallery', 'create', 'settings'].includes(tab) ? tab : 'gallery';
   document.querySelectorAll('[data-tab]').forEach((btn) => {
     const active = btn.dataset.tab === valid;
@@ -287,105 +199,79 @@ function switchTab(tab) {
     btn.setAttribute('aria-selected', String(active));
   });
   ['gallery', 'create', 'settings'].forEach((id) => { $(`panel-${id}`).hidden = id !== valid; });
-  if (valid === 'settings' && ($('fold-geek-lab')?.open || !state.agentsLoaded)) refreshAgentsStatusPanel(ctx);
+  if (valid === 'settings' && ($('fold-geek-lab')?.open || !fleetStore.agentsLoaded)) refreshAgentsStatusPanel(agentsDeps);
   if (location.hash !== `#${valid}`) history.replaceState(null, '', `#${valid}`);
 }
 
 function syncAllPrompts(force = false) {
-  const traits = $('inp-cat-traits').value;
-  const customStyle = $('inp-custom-style').value;
-  const hasPhoto = state.refPhotos.length > 0;
-  const locked = hasLockedCatRef(state);
-  const isEditingLocked = Boolean(state.editingCat);
-  const hasRightWalkMirror = countBatchFilled(state, 2) >= 4;
+  const [traits, customStyle] = [$('inp-cat-traits').value, $('inp-custom-style').value];
+  const [hasPhoto, locked, isEditingLocked] = [studioStore.refPhotos.length > 0, hasLockedCatRef(studioStore), Boolean(studioStore.editingCat)];
+  const hasRightWalkMirror = countBatchFilled(studioStore, 2) >= 4;
 
   for (let b = 0; b < BATCH_META.length; b++) {
-    if (force || !state.batchPromptEdited[b]) {
-      state.batchPromptDrafts[b] = buildBatchPrompt({
-        batchIndex: b, proportionId: state.proportionId, styleId: state.styleId,
-        customStyle, styleRefCat: state.styleRefCat, traits, hasPhoto,
+    if (force || !studioStore.batchPromptEdited[b]) {
+      studioStore.batchPromptDrafts[b] = buildBatchPrompt({
+        batchIndex: b, proportionId: studioStore.proportionId, styleId: studioStore.styleId,
+        customStyle, styleRefCat: studioStore.styleRefCat, traits, hasPhoto,
         hasLockedRef: locked, hasMirrorGuide: b === 6 && hasRightWalkMirror,
-        isEditingLocked, refPhotos: state.refPhotos,
+        isEditingLocked, refPhotos: studioStore.refPhotos,
       });
-      if (force) state.batchPromptEdited[b] = false;
+      if (force) studioStore.batchPromptEdited[b] = false;
     }
   }
-  const curBatchText = state.batchPromptDrafts[state.activeBatch] || '';
+  const curBatchText = studioStore.batchPromptDrafts[studioStore.activeBatch] || '';
   $('txt-batch-prompt').value = curBatchText;
   $('batch-prompt-count').textContent = `当前指令 ${curBatchText.length} 字`;
-  $('btn-reset-batch-prompt').hidden = !state.batchPromptEdited[state.activeBatch];
-  if (force || !state.singlePromptEdited) {
+  $('btn-reset-batch-prompt').hidden = !studioStore.batchPromptEdited[studioStore.activeBatch];
+  if (force || !studioStore.singlePromptEdited) {
     const singleText = buildSinglePosePrompt({
-      proportionId: state.proportionId, styleId: state.styleId,
-      customStyle, styleRefCat: state.styleRefCat, traits, hasPhoto, refPhotos: state.refPhotos,
+      proportionId: studioStore.proportionId, styleId: studioStore.styleId,
+      customStyle, styleRefCat: studioStore.styleRefCat, traits, hasPhoto, refPhotos: studioStore.refPhotos,
     });
     $('txt-single-prompt').value = singleText;
     $('single-prompt-count').textContent = `当前指令 ${singleText.length} 字`;
     if (force) {
-      state.singlePromptEdited = false;
+      studioStore.singlePromptEdited = false;
       $('btn-reset-single-prompt').hidden = true;
     }
   }
 }
 
-const ctx = {
-  $, state, isWin: IS_WIN, kbdPaste: KBD_PASTE, unsupportedFileToast: UNSUPPORTED_FILE_TOAST,
-  agentActionLabels: { connect: '一键接入', repair: '更新位置', disconnect: '断开' },
-  api, postJson, patchSettings, syncState: () => syncState(), switchTab, showToast, setStatus,
-  flashButtonLabel, openDialog, syncAllPrompts, syncStageChrome, renderMotionPills,
-  openCatInRefiner: (pack, v) => openCatInRefiner(pack, v),
-  resetStudioToNewCat: () => resetStudioToNewCat(),
-  refreshAgentsStatus: () => refreshAgentsStatusPanel(ctx),
-};
-
 export async function syncState() {
-  const seq = ++state.syncSeq;
+  const seq = fleetStore.nextSyncSeq();
   try {
-    const data = await api('/api/state');
-    if (seq < state.syncSeq) return;
-    state.packs = Array.isArray(data.packs) ? data.packs : [];
-    state.settings = data.settings || {};
-    if (typeof data.version === 'string' && data.version.trim()) {
-      state.version = data.version.trim().replace(/^[vV]/, '');
-    } else if (typeof data.update?.currentVersion === 'string' && data.update.currentVersion.trim()) {
-      state.version = data.update.currentVersion.trim().replace(/^[vV]/, '');
-    }
-    if ('update' in data && !state.checkingUpdate) {
-      state.update = (data.update && typeof data.update === 'object') ? data.update : null;
-    }
+    const data = await workshopApi.getState();
+    if (seq < fleetStore.syncSeq) return;
+    fleetStore.applyServerState(data);
     $('live-dot').classList.add('is-online');
 
-    const s = state.settings;
+    const s = fleetStore.settings;
     const activeCats = normalizeActiveCats(s);
     const primaryCat = activeCats.find((c) => c.primary) || activeCats[0];
-    const activePack = state.packs.find((p) => p.id === primaryCat?.packId) || state.packs[0];
+    const activePack = fleetStore.packs.find((p) => p.id === primaryCat?.packId) || fleetStore.packs[0];
     const activeVar = activePack?.variants?.find((v) => v.id === primaryCat?.variantId) || activePack?.variants?.[0];
-    if (activeVar?.thumbUrl || activeVar?.assetUrl) {
-      $('brand-avatar').src = activeVar.thumbUrl || activeVar.assetUrl;
-    }
+    if (activeVar?.thumbUrl || activeVar?.assetUrl) $('brand-avatar').src = activeVar.thumbUrl || activeVar.assetUrl;
     $('btn-toggle-pet').textContent = s.petHidden ? '显示' : '隐藏';
     $('btn-toggle-pet').classList.toggle('is-active', Boolean(s.petHidden));
 
-    if (!state.menuEl) renderGalleryPanel(ctx);
+    if (!fleetStore.menuEl) renderGalleryPanel(galleryDeps);
     reconcileStyleRefCatWithPacks();
-    renderSettingsPanel(ctx);
-    renderUpdateStatePanel(ctx);
+    renderSettingsPanel(settingsDeps);
+    renderUpdateStatePanel(settingsDeps);
   } catch {
-    if (seq >= state.syncSeq) $('live-dot').classList.remove('is-online');
+    if (seq >= fleetStore.syncSeq) $('live-dot').classList.remove('is-online');
   }
 }
 
 function listStyleRefCandidates() {
-  const ordered = [...state.packs].sort((a, b) => {
-    const aTpl = Boolean(a.isTemplate || a.id === 'dahei');
-    const bTpl = Boolean(b.isTemplate || b.id === 'dahei');
-    if (aTpl !== bTpl) return aTpl ? 1 : -1;
-    return (a.id || '').localeCompare(b.id || '');
+  const ordered = [...fleetStore.packs].sort((a, b) => {
+    const [aTpl, bTpl] = [Boolean(a.isTemplate || a.id === 'dahei'), Boolean(b.isTemplate || b.id === 'dahei')];
+    return aTpl !== bTpl ? (aTpl ? 1 : -1) : (a.id || '').localeCompare(b.id || '');
   });
   const out = [];
   for (const pack of ordered) {
     for (const v of pack.variants || []) {
-      if (state.editingCat && state.editingCat.packId === pack.id && state.editingCat.variantId === v.id) continue;
+      if (studioStore.editingCat && studioStore.editingCat.packId === pack.id && studioStore.editingCat.variantId === v.id) continue;
       const thumbUrl = v.thumbUrl || v.assetUrl || '';
       if (!thumbUrl) continue;
       out.push({
@@ -397,60 +283,37 @@ function listStyleRefCandidates() {
       });
     }
   }
-  const hasExplicitActive = Array.isArray(state.settings?.activeCats) && state.settings.activeCats.length > 0;
-  const hasLegacyActive = Boolean(state.settings?.packId && state.settings?.variantId);
-  const activeCats = (hasExplicitActive || hasLegacyActive) ? normalizeActiveCats(state.settings) : [];
+  const hasActive = (Array.isArray(fleetStore.settings?.activeCats) && fleetStore.settings.activeCats.length > 0)
+    || Boolean(fleetStore.settings?.packId && fleetStore.settings?.variantId);
+  const activeCats = hasActive ? normalizeActiveCats(fleetStore.settings) : [];
   const primaryCat = activeCats.find((c) => c.primary) || activeCats[0];
   const primaryKey = primaryCat ? `${primaryCat.packId}/${primaryCat.variantId}` : '';
   const deskKeys = new Set(activeCats.map((c) => `${c.packId}/${c.variantId}`));
-  out.sort((a, b) => {
-    const aRank = a.key === primaryKey ? 2 : (deskKeys.has(a.key) ? 1 : 0);
-    const bRank = b.key === primaryKey ? 2 : (deskKeys.has(b.key) ? 1 : 0);
-    return bRank - aRank;
-  });
-  return out;
+  const rank = (c) => (c.key === primaryKey ? 2 : (deskKeys.has(c.key) ? 1 : 0));
+  return out.sort((a, b) => rank(b) - rank(a));
 }
 
 function reconcileStyleRefCatWithPacks() {
-  if (!state.styleRefCat) return;
-  const matched = listStyleRefCandidates().find((c) => c.key === state.styleRefCat.key);
+  if (!studioStore.styleRefCat) return;
+  const matched = listStyleRefCandidates().find((c) => c.key === studioStore.styleRefCat.key);
   if (!matched) {
-    state.styleRefCat = null;
-    renderProportionSeg();
-    renderStyleChips();
-    syncStylePreview();
-    syncAllPrompts(false);
+    setStyleRefCat(null, false);
     return;
   }
-  if (matched.name !== state.styleRefCat.name || matched.thumbUrl !== state.styleRefCat.thumbUrl) {
-    state.styleRefCat = matched;
+  if (matched.name !== studioStore.styleRefCat.name || matched.thumbUrl !== studioStore.styleRefCat.thumbUrl) {
+    studioStore.styleRefCat = matched;
     renderProportionSeg();
     syncStylePreview();
   }
-}
-
-const ensureStyleRefCatLoaded = (refCat = state.styleRefCat) => ensureStyleRefCatLoadedPanel(state, refCat);
-const ensureProportionDemoLoaded = (proportionId = state.proportionId) => ensureProportionDemoLoadedPanel(state, proportionId);
-const ensureStyleDemoLoaded = (styleId = state.styleId) => ensureStyleDemoLoadedPanel(state, styleId);
-const ensureDemoThumbLoaded = (styleId = state.styleId) => ensureDemoThumbLoadedPanel(state, styleId);
-
-function setProportion(proportionId) {
-  if (state.styleRefCat) return;
-  const next = getProportionPreset(proportionId).id;
-  state.proportionId = next;
-  renderProportionSeg();
-  syncAllPrompts(true);
-  ensureProportionDemoLoaded(next);
 }
 
 function renderProportionSeg() {
-  const wrap = $('seg-proportion');
-  const noteEl = $('proportion-lock-note');
+  const [wrap, noteEl] = [$('seg-proportion'), $('proportion-lock-note')];
   if (!wrap) return;
   wrap.innerHTML = '';
-  const activeId = getProportionPreset(state.proportionId).id;
-  state.proportionId = activeId;
-  const lockedByRefCat = Boolean(state.styleRefCat);
+  const activeId = getProportionPreset(studioStore.proportionId).id;
+  studioStore.proportionId = activeId;
+  const lockedByRefCat = Boolean(studioStore.styleRefCat);
   wrap.classList.toggle('is-locked', lockedByRefCat);
   wrap.setAttribute('aria-disabled', String(lockedByRefCat));
 
@@ -460,46 +323,47 @@ function renderProportionSeg() {
       type: 'button', id: `btn-proportion-${preset.id}`, 'data-proportion': preset.id,
       className: `proportion-btn${active ? ' is-active' : ''}`,
       role: 'radio', 'aria-checked': String(active), disabled: lockedByRefCat,
-      onclick: () => setProportion(preset.id),
+      onclick: () => {
+        if (studioStore.styleRefCat) return;
+        studioStore.proportionId = getProportionPreset(preset.id).id;
+        renderProportionSeg();
+        syncAllPrompts(true);
+        studioStore.ensureProportionDemoLoaded(studioStore.proportionId);
+      },
     }, buildProportionIcon(preset.id), h('span', {}, preset.label)));
   }
   if (noteEl) {
-    noteEl.textContent = lockedByRefCat ? `随「${state.styleRefCat.name}」比例` : '';
+    noteEl.textContent = lockedByRefCat ? `随「${studioStore.styleRefCat.name}」比例` : '';
     noteEl.hidden = !lockedByRefCat;
   }
 }
 
-function setStyleRefCat(candidate = null) {
-  state.styleRefCat = candidate ? { ...candidate } : null;
+function setStyleRefCat(candidate = null, forcePrompts = true) {
+  studioStore.styleRefCat = candidate ? { ...candidate } : null;
   renderProportionSeg();
   renderStyleChips();
   syncStylePreview();
-  syncAllPrompts(true);
+  syncAllPrompts(forcePrompts);
 }
 
 function openStyleRefPopover(btnEl) {
-  const alreadyOpen = state.menuEl?.id === 'style-ref-popover';
-  closeFloatingMenu(ctx);
+  const alreadyOpen = fleetStore.menuEl?.id === 'style-ref-popover';
+  closeFloatingMenu(fleetStore);
   if (alreadyOpen || !btnEl) return;
 
   btnEl.classList.add('is-open');
   btnEl.setAttribute('aria-expanded', 'true');
   const candidates = listStyleRefCandidates();
   const pop = h('div', { id: 'style-ref-popover', className: 'style-ref-popover', role: 'listbox', 'aria-label': '选择参考猫咪画风' });
-
   if (candidates.length === 0) {
     pop.appendChild(h('div', { className: 'style-ref-empty' }, '暂无可参考的猫咪'));
   } else {
     for (const c of candidates) {
-      const checked = Boolean(state.styleRefCat && state.styleRefCat.key === c.key);
+      const checked = Boolean(studioStore.styleRefCat && studioStore.styleRefCat.key === c.key);
       pop.appendChild(h('button', {
         type: 'button', className: `style-ref-opt${checked ? ' is-checked' : ''}`,
         role: 'option', 'aria-selected': String(checked), 'data-ref-cat-key': c.key,
-        onclick: (e) => {
-          e.stopPropagation();
-          closeFloatingMenu(ctx);
-          setStyleRefCat(checked ? null : c);
-        },
+        onclick: (e) => { e.stopPropagation(); closeFloatingMenu(fleetStore); setStyleRefCat(checked ? null : c); },
       },
         h('span', { className: 'style-ref-check', 'aria-hidden': 'true' }, checked ? '✓' : ''),
         h('span', { className: 'style-ref-thumb' }, h('img', { src: c.thumbUrl, alt: '' })),
@@ -509,10 +373,9 @@ function openStyleRefPopover(btnEl) {
     }
   }
   document.body.appendChild(pop);
-  state.menuEl = pop;
+  fleetStore.openMenu(pop, () => { btnEl.classList.remove('is-open'); btnEl.setAttribute('aria-expanded', 'false'); });
   const r = btnEl.getBoundingClientRect();
-  const pw = pop.offsetWidth || 226;
-  const ph = Math.min(272, Math.max(48, candidates.length * 40 + 12));
+  const [pw, ph] = [pop.offsetWidth || 226, Math.min(272, Math.max(48, candidates.length * 40 + 12))];
   pop.style.left = `${Math.min(window.innerWidth - pw - 12, Math.max(12, r.right - pw))}px`;
   pop.style.top = `${r.bottom + ph + 12 <= window.innerHeight ? r.bottom + 6 : Math.max(12, r.top - ph - 6)}px`;
 }
@@ -521,19 +384,18 @@ function renderStyleChips() {
   const wrap = $('style-chips');
   if (!wrap) return;
   wrap.innerHTML = '';
-  const activeId = getStylePreset(state.styleId).id;
-  state.styleId = activeId;
+  const activeId = getStylePreset(studioStore.styleId).id;
+  studioStore.styleId = activeId;
   for (const preset of STYLE_PRESETS) {
-    const active = !state.styleRefCat && preset.id === activeId;
+    const active = !studioStore.styleRefCat && preset.id === activeId;
     wrap.appendChild(h('button', {
-      type: 'button', 'data-style-id': preset.id,
-      className: `style-chip${active ? ' is-active' : ''}`,
+      type: 'button', 'data-style-id': preset.id, className: `style-chip${active ? ' is-active' : ''}`,
       role: 'radio', 'aria-checked': String(active), title: `${preset.label} · ${preset.tag}`,
       onclick: () => {
-        closeFloatingMenu(ctx);
-        const hadRefCat = Boolean(state.styleRefCat);
-        state.styleRefCat = null;
-        state.styleId = preset.id;
+        closeFloatingMenu(fleetStore);
+        const hadRefCat = Boolean(studioStore.styleRefCat);
+        studioStore.styleRefCat = null;
+        studioStore.styleId = preset.id;
         if (hadRefCat) renderProportionSeg();
         renderStyleChips();
         syncStylePreview();
@@ -542,117 +404,79 @@ function renderStyleChips() {
       },
     }, preset.label));
   }
-  const refCat = state.styleRefCat;
+  const refCat = studioStore.styleRefCat;
   const refBtn = h('button', {
-    type: 'button', id: 'btn-style-ref-cat',
-    className: `style-chip style-ref-btn${refCat ? ' is-active' : ''}`,
+    type: 'button', id: 'btn-style-ref-cat', className: `style-chip style-ref-btn${refCat ? ' is-active' : ''}`,
     'aria-haspopup': 'listbox', 'aria-expanded': 'false',
     title: refCat ? `沿用「${refCat.name}」画风与比例` : '沿用当前猫咪画风',
-    onclick: (e) => {
-      e.stopPropagation();
-      openStyleRefPopover(refBtn);
-    },
-  },
-    h('span', { id: 'lbl-style-ref-cat' }, refCat ? refCat.name : '沿用当前'),
-    !refCat && h('span', { className: 'style-ref-caret', 'aria-hidden': 'true' }, '▾')
-  );
+    onclick: (e) => { e.stopPropagation(); openStyleRefPopover(refBtn); },
+  }, h('span', { id: 'lbl-style-ref-cat' }, refCat ? refCat.name : '沿用当前'), !refCat && h('span', { className: 'style-ref-caret', 'aria-hidden': 'true' }, '▾'));
   const clearBtn = h('button', {
-    type: 'button', id: 'btn-clear-style-ref', className: 'style-ref-clear',
-    title: '取消沿用', 'aria-label': '取消沿用', hidden: !refCat,
-    onclick: (e) => {
-      e.stopPropagation();
-      closeFloatingMenu(ctx);
-      setStyleRefCat(null);
-    },
+    type: 'button', id: 'btn-clear-style-ref', className: 'style-ref-clear', title: '取消沿用', 'aria-label': '取消沿用', hidden: !refCat,
+    onclick: (e) => { e.stopPropagation(); closeFloatingMenu(fleetStore); setStyleRefCat(null); },
   }, '×');
   wrap.appendChild(h('div', { id: 'style-ref-slot', className: `style-ref-slot${refCat ? ' is-active' : ''}` }, refBtn, clearBtn));
 }
 
 function syncStylePreview() {
-  const refCat = state.styleRefCat;
-  const preset = getStylePreset(state.styleId);
-  state.styleId = preset.id;
-  const [refSlot, refBtn, refLbl, refClear] = [
-    $('style-ref-slot'), $('btn-style-ref-cat'), $('lbl-style-ref-cat'), $('btn-clear-style-ref'),
-  ];
+  const refCat = studioStore.styleRefCat;
+  const preset = getStylePreset(studioStore.styleId);
+  studioStore.styleId = preset.id;
+  if ($('custom-style-wrap')) $('custom-style-wrap').hidden = Boolean(refCat) || preset.id !== 'custom';
+  $('style-ref-slot')?.classList.toggle('is-active', Boolean(refCat));
+  $('btn-style-ref-cat')?.classList.toggle('is-active', Boolean(refCat));
+  if ($('lbl-style-ref-cat')) $('lbl-style-ref-cat').textContent = refCat ? refCat.name : '沿用当前';
+  if ($('btn-clear-style-ref')) $('btn-clear-style-ref').hidden = !refCat;
+  const refresh = () => { syncStageChromePanel(stageDeps); redrawStageImmediatePanel(stageDeps); };
+  refresh();
   if (refCat) {
-    if ($('custom-style-wrap')) $('custom-style-wrap').hidden = true;
-    if (refSlot) refSlot.classList.add('is-active');
-    if (refBtn) refBtn.classList.add('is-active');
-    if (refLbl) refLbl.textContent = refCat.name;
-    if (refClear) refClear.hidden = false;
-    syncStageChrome();
-    redrawStageImmediatePanel(ctx);
     const expectedKey = styleRefCacheKey(refCat);
-    ensureStyleRefCatLoaded(refCat).then(() => {
-      if (state.styleRefCat && styleRefCacheKey(state.styleRefCat) === expectedKey) {
-        syncStageChrome();
-        redrawStageImmediatePanel(ctx);
-      }
+    studioStore.ensureStyleRefCatLoaded(refCat).then(() => {
+      if (studioStore.styleRefCat && styleRefCacheKey(studioStore.styleRefCat) === expectedKey) refresh();
     });
-    return;
+  } else {
+    studioStore.ensureStyleDemoLoaded(preset.id).then(() => {
+      if (!studioStore.styleRefCat && getStylePreset(studioStore.styleId).id === preset.id) refresh();
+    });
   }
-  if ($('custom-style-wrap')) $('custom-style-wrap').hidden = preset.id !== 'custom';
-  if (refSlot) refSlot.classList.remove('is-active');
-  if (refBtn) refBtn.classList.remove('is-active');
-  if (refLbl) refLbl.textContent = '沿用当前';
-  if (refClear) refClear.hidden = true;
-  syncStageChrome();
-  redrawStageImmediatePanel(ctx);
-  ensureStyleDemoLoaded(preset.id).then(() => {
-    if (!state.styleRefCat && getStylePreset(state.styleId).id === preset.id) {
-      syncStageChrome();
-      redrawStageImmediatePanel(ctx);
-    }
-  });
 }
 
-const renderRefPhotoSlot = () => renderRefPhotoSlotPanel(ctx);
-export const setRefPhotoTag = (index, tag, opts) => setRefPhotoTagPanel(ctx, index, tag, opts);
-export const clearAllRefPhotos = () => clearAllRefPhotosPanel(ctx);
-export const handleRefPhotoFiles = (rawFiles) => handleRefPhotoFilesPanel(ctx, rawFiles);
-const autoNormalizeFilledPoses = () => autoNormalizeFilledPosesPanel(ctx);
-export const pickStageSprite = (now, t, W = 260) => pickStageSpritePanel(state, now, t, W);
-export const renderStageFrame = (canvasCtx, W, H, now, darkMq = null) => renderStageFramePanel(ctx, canvasCtx, W, H, now, darkMq);
+export const pickLockedReferenceFrames = (batchIndex = studioStore.activeBatch) => (
+  selectLockedFramesForBatch(batchIndex, (key) => studioStore.getCellByKey(key)?.img || null)
+);
 
-export function pickLockedReferenceFrames(batchIndex = state.activeBatch) {
-  return selectLockedFramesForBatch(batchIndex, (key) => getCellByKeyFromState(state, key)?.img || null);
-}
-
-export const buildCurrentReferenceDataUrl = async (forBatchIndex = state.activeBatch, { singleMode = false, cellKey = '' } = {}) => {
-  const isSingle = Boolean(singleMode || state.createMode === 'single');
+export const buildCurrentReferenceDataUrl = async (forBatchIndex = studioStore.activeBatch, { singleMode = false, cellKey = '' } = {}) => {
+  const isSingle = Boolean(singleMode || studioStore.createMode === 'single');
   const effBatch = isSingle ? 0 : forBatchIndex;
-  const isEditingLocked = isSingle ? false : Boolean(state.editingCat);
+  const isEditingLocked = isSingle ? false : Boolean(studioStore.editingCat);
   const lockedFrames = isSingle ? [] : pickLockedReferenceFrames(effBatch);
-  const hasLocked = (effBatch > 0 || isEditingLocked) && lockedFrames.length >= 1;
-  const effProp = getProportionPreset(state.proportionId).id;
-  const needSplitRef = !hasLocked && !state.styleRefCat;
+  const needSplitRef = !((effBatch > 0 || isEditingLocked) && lockedFrames.length >= 1) && !studioStore.styleRefCat;
+  const effProp = getProportionPreset(studioStore.proportionId).id;
   const [demoImg, proportionImg, swatchImg] = await Promise.all([
-    ensureDemoThumbLoaded(state.styleId),
-    needSplitRef ? ensureProportionDemoLoaded(effProp) : Promise.resolve(null),
-    needSplitRef ? ensureStyleSwatchLoadedPanel(state, state.styleId) : Promise.resolve(null),
+    studioStore.ensureDemoThumbLoaded(studioStore.styleId),
+    needSplitRef ? studioStore.ensureProportionDemoLoaded(effProp) : Promise.resolve(null),
+    needSplitRef ? studioStore.ensureStyleSwatchLoaded(studioStore.styleId) : Promise.resolve(null),
   ]);
   const mirrorGuideFrames = effBatch === 6
     ? ['walk_right_0', 'walk_right_1', 'walk_right_2', 'walk_right_3', 'walk_right_4', 'walk_right_5', 'walk_right_6', 'walk_right_7']
-      .map((k) => state.cells[POSE_INDEX_BY_KEY[k]]?.img || null)
+      .map((k) => studioStore.cells[POSE_INDEX_BY_KEY[k]]?.img || null)
     : [];
   return composeReferencePngDataUrl({
     batchIndex: effBatch, cellKey, proportionId: effProp, proportionImg,
-    styleRefCat: state.styleRefCat, demoImg, swatchImg,
-    userPhotos: state.refPhotos, userPhotoImg: state.refPhotos[0]?.img || null,
+    styleRefCat: studioStore.styleRefCat, demoImg, swatchImg,
+    userPhotos: studioStore.refPhotos, userPhotoImg: studioStore.refPhotos[0]?.img || null,
     lockedFrames, mirrorGuideFrames, isEditingLocked,
   });
 };
 
-async function downloadBatchReferencePng(forBatchIndex = state.activeBatch, { singleMode = false } = {}) {
-  const isSingle = Boolean(singleMode || state.createMode === 'single');
+async function downloadBatchReferencePng(forBatchIndex = studioStore.activeBatch, { singleMode = false } = {}) {
+  const isSingle = Boolean(singleMode || studioStore.createMode === 'single');
   const effBatch = isSingle ? 0 : forBatchIndex;
   const meta = BATCH_META[effBatch] || BATCH_META[0];
   const dataUrl = await buildCurrentReferenceDataUrl(effBatch, { singleMode: isSingle });
   const name = ($('inp-cat-name').value.trim() || '猫咪').replace(/[\\/:*?"<>|]/g, '');
-  const isLocked = !isSingle && (effBatch > 0 || Boolean(state.editingCat)) && hasLockedCatRef(state);
-  const suffix = isLocked ? `角色锁定图-${meta.shortTitle}` : `${meta.shortTitle}参考图`;
-  const a = h('a', { href: dataUrl, download: `${name}-${suffix}.png` });
+  const isLocked = !isSingle && (effBatch > 0 || Boolean(studioStore.editingCat)) && hasLockedCatRef(studioStore);
+  const a = h('a', { href: dataUrl, download: `${name}-${isLocked ? `角色锁定图-${meta.shortTitle}` : `${meta.shortTitle}参考图`}.png` });
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -661,133 +485,110 @@ async function downloadBatchReferencePng(forBatchIndex = state.activeBatch, { si
 
 async function openCatInRefiner(pack, variant) {
   const isSingle = isSingleImageVariant(variant);
-  state.editingCat = {
+  studioStore.editingCat = {
     packId: pack.id, packName: pack.name || '我的猫咪', variantId: variant.id,
     name: variant.name || '猫咪', isTemplate: Boolean(pack.isTemplate), isSingleImage: isSingle,
   };
+  studioStore.eraserActive = false;
+  studioStore.cellUndoMap.clear();
   switchTab('create');
-  if (state.styleRefCat && state.styleRefCat.packId === pack.id && state.styleRefCat.variantId === variant.id) {
-    state.styleRefCat = null;
-    renderProportionSeg();
-    renderStyleChips();
-    syncStylePreview();
-  }
+  if (studioStore.styleRefCat?.packId === pack.id && studioStore.styleRefCat?.variantId === variant.id) setStyleRefCat(null, false);
   $('inp-cat-name').value = variant.name || '';
-  if (variant.color && /^#[0-9a-fA-F]{6}$/.test(variant.color)) {
+  if (/^#[0-9a-fA-F]{6}$/.test(variant.color || '')) {
     $('inp-cat-color').value = variant.color;
-    state.colorTouched = true;
+    studioStore.colorTouched = true;
   }
   $('editing-banner').hidden = false;
   $('editing-label').textContent = `正在编辑：${variant.name}`;
 
   if (isSingle) {
-    await Promise.all(POSE_SLOTS.map((slot) => setCellDataUrlPanel(ctx, slot.index, '')));
-    state.lastNormalizedSig = '';
-    state.selectedCell = -1;
+    await Promise.all(POSE_SLOTS.map((slot) => setCellDataUrlPanel(studioDeps, slot.index, '')));
+    studioStore.lastNormalizedSig = '';
+    studioStore.selectedCell = -1;
     $('cell-refiner').hidden = true;
-    state.singleCat = makeEmptyCell();
-    setCreateMode('single');
-    setStatus('single-status-msg', '正在载入该猫咪单图…');
-    try {
-      const res = await api(`/api/workshop/cat-poses?packId=${encodeURIComponent(pack.id)}&variantId=${encodeURIComponent(variant.id)}`);
-      const keyMap = extractKeyedPoseMap(res);
-      if (res.color && /^#[0-9a-fA-F]{6}$/.test(res.color)) $('inp-cat-color').value = res.color;
+  }
+  studioStore.singleCat = makeEmptyCell();
+  setCreateMode(isSingle ? 'single' : 'batches');
+  const statusId = isSingle ? 'single-status-msg' : 'batch-status-msg';
+  setStatus(statusId, isSingle ? '正在载入该猫咪单图…' : '正在载入该猫咪已就位的核心与扩展动作…');
+
+  try {
+    const res = await workshopApi.getCatPoses(pack.id, variant.id);
+    studioStore.walkWarning = res.walkWarning || '';
+    const keyMap = extractKeyedPoseMap(res);
+    if (/^#[0-9a-fA-F]{6}$/.test(res.color || '')) $('inp-cat-color').value = res.color;
+    if (isSingle) {
       const singleUrl = toDataUrl(keyMap.idle_open || res.imageBase64 || res.dataUrl || variant.assetUrl || variant.thumbUrl || '');
+      const rawAnchor = res.anchors?.idle_open || res.anchor || (res.footY ? { footY: res.footY, footL: res.footL, footR: res.footR } : null);
+      const anchor = rawAnchor ? normalizeFootAnchor(rawAnchor, true) : null;
       if (singleUrl) {
         const img = await loadImage(singleUrl, true);
         const bounds = detectAlphaBounds(img);
-        state.singleCat = bounds.empty ? makeEmptyCell() : { rawDataUrl: singleUrl, dataUrl: singleUrl, img, bounds };
+        studioStore.singleCat = bounds.empty ? makeEmptyCell() : { rawDataUrl: singleUrl, dataUrl: singleUrl, img, bounds, anchor };
       }
-      state.previewMode = 'idle';
+      studioStore.previewMode = 'idle';
       syncAllPrompts(true);
-      renderStudioStatePanel(ctx);
-      redrawStageImmediatePanel(ctx);
-      triggerStageBouncePanel(state);
-      setStatus('single-status-msg', `已载入「${variant.name}」`, 'ok');
-    } catch (err) {
-      setStatus('single-status-msg', err.message, 'err');
+      renderStudioStatePanel(studioDeps);
+      redrawStageImmediatePanel(stageDeps);
+      triggerStageBouncePanel(studioStore);
+      setStatus(statusId, `已载入「${variant.name}」`, 'ok');
+      return;
     }
-    return;
-  }
-
-  state.singleCat = makeEmptyCell();
-  setCreateMode('batches');
-  setStatus('batch-status-msg', '正在载入该猫咪已就位的核心与扩展动作…');
-  try {
-    const res = await api(`/api/workshop/cat-poses?packId=${encodeURIComponent(pack.id)}&variantId=${encodeURIComponent(variant.id)}`);
-    const keyMap = extractKeyedPoseMap(res);
-    if (res.color && /^#[0-9a-fA-F]{6}$/.test(res.color)) $('inp-cat-color').value = res.color;
-    await Promise.all(POSE_SLOTS.map((slot) => setCellDataUrlPanel(ctx, slot.index, keyMap[slot.key] || '')));
-    state.lastNormalizedSig = computeFilledFramesSignature(state);
-    state.activeBatch = [0, 1, 2].find((b) => countBatchFilled(state, b) < getBatchSlots(b).length) ?? 0;
-    state.activeExtBatch = EXT_BATCHES.map((b) => b.index).find((b) => countBatchFilled(state, b) > 0) ?? 3;
-    buildExtPoseGridDomPanel(ctx);
-    const firstFilled = state.cells.findIndex((c) => Boolean(c.img));
-    selectPoseCellPanel(ctx, firstFilled >= 0 ? firstFilled : 0, false);
-    state.previewMode = 'idle';
+    await Promise.all(POSE_SLOTS.map((slot) => (
+      setCellDataUrlPanel(studioDeps, slot.index, keyMap[slot.key] || '', { anchor: extractRawAnchor(res?.anchors?.[slot.key]) })
+    )));
+    studioStore.lastNormalizedSig = computeFilledFramesSignature(studioStore);
+    studioStore.activeBatch = [0, 1, 2].find((b) => countBatchFilled(studioStore, b) < getBatchSlots(b).length) ?? 0;
+    studioStore.activeExtBatch = EXT_BATCHES.map((b) => b.index).find((b) => countBatchFilled(studioStore, b) > 0) ?? 3;
+    buildExtPoseGridDomPanel(studioDeps);
+    const firstFilled = studioStore.cells.findIndex((c) => Boolean(c.img));
+    selectPoseCellPanel(studioDeps, firstFilled >= 0 ? firstFilled : 0, false);
+    studioStore.previewMode = 'idle';
     syncAllPrompts(true);
-    renderStudioStatePanel(ctx);
-    triggerStageBouncePanel(state);
-    const [coreN, coreTotal, extN] = [countCoreFilled(state), POSE_SLOTS.filter((s) => s.isCore).length, countExtFilled(state)];
-    setStatus('batch-status-msg', `已载入「${variant.name}」（核心 ${coreN}/${coreTotal}${extN ? ` · 扩展 ${extN} 格` : ''}），可随时补画核心批次或扩展动作`, 'ok');
+    renderStudioStatePanel(studioDeps);
+    triggerStageBouncePanel(studioStore);
+    const [coreN, coreTotal, extN] = [countCoreFilled(studioStore), POSE_SLOTS.filter((s) => s.isCore).length, countExtFilled(studioStore)];
+    setStatus(statusId, `已载入「${variant.name}」（核心 ${coreN}/${coreTotal}${extN ? ` · 扩展 ${extN} 格` : ''}），可随时补画核心批次或扩展动作`, 'ok');
   } catch (err) {
-    setStatus('batch-status-msg', err.message, 'err');
+    setStatus(statusId, err.message, 'err');
   }
 }
 
 function resetStudioToNewCat() {
-  state.editingCat = null;
+  studioStore.resetForNewCat();
   $('editing-banner').hidden = true;
-  state.styleRefCat = null;
-  state.proportionId = DEFAULT_PROPORTION_ID;
   $('inp-cat-name').value = '';
   $('inp-cat-traits').value = '';
   $('inp-cat-color').value = '#5A6B5C';
-  state.colorTouched = false;
-  state.refPhotos = [];
-  state.activeRefPhotoIndex = 0;
-  state.refTagBarOpen = false;
-  renderRefPhotoSlot();
-  state.cells = Array.from({ length: POSE_SLOTS.length }, makeEmptyCell);
-  state.singleCat = makeEmptyCell();
-  state.lastNormalizedSig = '';
-  state.selectedCell = -1;
-  state.activeBatch = 0;
-  state.activeExtBatch = 3;
-  state.batchPromptEdited = Array(BATCH_META.length).fill(false);
-  state.singlePromptEdited = false;
-  $('cell-refiner').hidden = true;
-  $('batch-status-msg').hidden = true;
-  $('batch-messy-card').hidden = true;
-  $('single-status-msg').hidden = true;
-  $('single-messy-card').hidden = true;
-  buildCorePoseGridDomPanel(ctx);
-  buildExtPoseGridDomPanel(ctx);
+  renderRefPhotoSlotPanel(refPhotoDeps);
+  ['cell-refiner', 'batch-status-msg', 'batch-messy-card', 'single-status-msg', 'single-messy-card'].forEach((id) => { $(id).hidden = true; });
+  buildCorePoseGridDomPanel(studioDeps);
+  buildExtPoseGridDomPanel(studioDeps);
   renderProportionSeg();
   renderStyleChips();
   syncStylePreview();
   syncAllPrompts(true);
-  renderStudioStatePanel(ctx);
+  setCreateMode('batches');
 }
 
 function setCreateMode(mode) {
-  state.createMode = mode === 'single' ? 'single' : 'batches';
-  const isBatch = state.createMode === 'batches';
-  if (isBatch && state.editingCat?.isSingleImage && !state.cells[0]?.img) {
-    const srcUrl = state.singleCat.rawDataUrl || state.singleCat.dataUrl;
-    if (srcUrl && state.singleCat.img) {
-      Object.assign(state.cells[0], {
-        rawDataUrl: srcUrl, dataUrl: state.singleCat.dataUrl || srcUrl,
-        img: state.singleCat.img, bounds: state.singleCat.bounds,
+  studioStore.createMode = mode === 'single' ? 'single' : 'batches';
+  const isBatch = studioStore.createMode === 'batches';
+  if (isBatch && studioStore.editingCat?.isSingleImage && !studioStore.cells[0]?.img) {
+    const srcUrl = studioStore.singleCat.rawDataUrl || studioStore.singleCat.dataUrl;
+    if (srcUrl && studioStore.singleCat.img) {
+      Object.assign(studioStore.cells[0], {
+        rawDataUrl: srcUrl, dataUrl: studioStore.singleCat.dataUrl || srcUrl,
+        img: studioStore.singleCat.img, bounds: studioStore.singleCat.bounds, anchor: studioStore.singleCat.anchor || null,
       });
-      updatePoseCellDomPanel(ctx, 0);
-      state.activeBatch = 0;
-      selectPoseCellPanel(ctx, 0, false);
+      updatePoseCellDomPanel(studioDeps, 0);
+      studioStore.activeBatch = 0;
+      selectPoseCellPanel(studioDeps, 0, false);
       syncAllPrompts(true);
     } else if (srcUrl) {
-      setCellDataUrlPanel(ctx, 0, srcUrl).then(() => {
-        renderStudioStatePanel(ctx);
-        redrawStageImmediatePanel(ctx);
+      setCellDataUrlPanel(studioDeps, 0, srcUrl, { anchor: studioStore.singleCat.anchor || null }).then(() => {
+        renderStudioStatePanel(studioDeps);
+        redrawStageImmediatePanel(stageDeps);
       });
     }
   }
@@ -798,8 +599,8 @@ function setCreateMode(mode) {
   $('pane-batches-left').hidden = !isBatch;
   $('pane-single-left').hidden = isBatch;
   $('poses-panel').hidden = !isBatch;
-  renderStudioStatePanel(ctx);
-  redrawStageImmediatePanel(ctx);
+  renderStudioStatePanel(studioDeps);
+  redrawStageImmediatePanel(stageDeps);
 }
 
 async function previewSingleCatDataUrl(rawDataUrl) {
@@ -808,18 +609,17 @@ async function previewSingleCatDataUrl(rawDataUrl) {
   $('single-status-msg').hidden = true;
   $('single-loading').hidden = false;
   try {
-    const res = await postJson('/api/workshop/preview-cat', { imageBase64: rawDataUrl });
+    const res = await workshopApi.previewSingleCat(rawDataUrl);
     if (!res?.previewUrl) throw new Error('未能生成猫咪透明预览，请换一张纯色底全身图再试');
     const finalUrl = toDataUrl(res.previewUrl);
-    const autoColor = res.dominantColor;
-    if (!state.colorTouched && autoColor && /^#[0-9a-fA-F]{6}$/.test(autoColor)) {
-      $('inp-cat-color').value = autoColor;
-    }
+    if (!studioStore.colorTouched && /^#[0-9a-fA-F]{6}$/.test(res.dominantColor || '')) $('inp-cat-color').value = res.dominantColor;
     const img = await loadImage(finalUrl);
-    state.singleCat = { rawDataUrl: finalUrl, dataUrl: finalUrl, img, bounds: detectAlphaBounds(img) };
-    if (!state.colorTouched) $('inp-cat-color').value = sampleDominantCatColor(img, $('inp-cat-color').value);
-    updateCommitBarAndStageHintPanel(ctx);
-    triggerStageBouncePanel(state);
+    const rawAnchor = res.anchor || (res.footY ? { footY: res.footY, footL: res.footL, footR: res.footR } : null);
+    const anchor = rawAnchor ? normalizeFootAnchor(rawAnchor, true) : null;
+    studioStore.singleCat = { rawDataUrl: finalUrl, dataUrl: finalUrl, img, bounds: detectAlphaBounds(img), anchor };
+    if (!studioStore.colorTouched) $('inp-cat-color').value = sampleDominantCatColor(img, $('inp-cat-color').value);
+    updateCommitBarAndStageHintPanel(studioDeps);
+    triggerStageBouncePanel(studioStore);
   } catch (err) {
     if (err.code === 'messy_photo' || err.status === 422) $('single-messy-card').hidden = false;
     else setStatus('single-status-msg', err.message, 'err');
@@ -830,10 +630,7 @@ async function previewSingleCatDataUrl(rawDataUrl) {
 
 const handleSingleFile = async (file) => {
   if (!file) return;
-  if (!isSupportedImageFile(file)) {
-    showToast(UNSUPPORTED_FILE_TOAST);
-    return;
-  }
+  if (!isSupportedImageFile(file)) return void showToast(UNSUPPORTED_FILE_TOAST);
   try {
     await previewSingleCatDataUrl(await readFileAsDataURL(file, 2048));
   } catch (err) {
@@ -844,62 +641,47 @@ const handleSingleFile = async (file) => {
 };
 
 async function commitMainAction() {
-  const name = $('inp-cat-name').value.trim() || (state.editingCat?.name || '新猫咪');
+  const name = $('inp-cat-name').value.trim() || (studioStore.editingCat?.name || '新猫咪');
   const color = $('inp-cat-color').value || '#5A6B5C';
   const btn = $('btn-commit-main');
   btn.disabled = true;
   btn.textContent = '正在同步到桌面…';
   try {
-    const edit = state.editingCat && !state.editingCat.isTemplate ? state.editingCat : null;
-    if (state.createMode === 'single') {
-      const singleUrl = state.singleCat.dataUrl || state.singleCat.rawDataUrl;
+    const edit = studioStore.editingCat && !studioStore.editingCat.isTemplate ? studioStore.editingCat : null;
+    const packBase = { packId: edit ? edit.packId : 'my-cats', packName: edit ? edit.packName : '我的猫咪' };
+    if (studioStore.createMode === 'single') {
+      const singleUrl = studioStore.singleCat.dataUrl || studioStore.singleCat.rawDataUrl;
       if (!singleUrl) return;
-      await postJson('/api/workshop/import-cat', {
-        name, packId: edit ? edit.packId : 'my-cats', packName: edit ? edit.packName : '我的猫咪',
-        ...(edit ? { variantId: edit.variantId } : {}), color, imageBase64: singleUrl, activate: true,
-      });
-      await syncState();
-      showToast(edit ? `已保存「${name}」并同步更新到桌面` : `「${name}」已跳上桌面陪伴你`);
-      switchTab('gallery');
-      return;
+      await workshopApi.importSingleCat({ ...packBase, ...(edit ? { variantId: edit.variantId } : {}), name, color, imageBase64: singleUrl, activate: true });
+    } else {
+      let filledSlots = POSE_SLOTS.filter((s) => Boolean(getCellSourceUrl(studioStore.cells[s.index])));
+      if (filledSlots.length < 1) return;
+      if (studioStore.normalizingPromise || computeFilledFramesSignature(studioStore) !== studioStore.lastNormalizedSig) {
+        btn.textContent = '正在复核统一动作大小…';
+        await autoNormalizeFilledPosesPanel(studioDeps);
+        btn.textContent = '正在同步到桌面…';
+        filledSlots = POSE_SLOTS.filter((s) => Boolean(getCellSourceUrl(studioStore.cells[s.index])));
+      }
+      const frames = Object.fromEntries(filledSlots.map((s) => [s.key, getCellSourceUrl(studioStore.cells[s.index])]));
+      await workshopApi.commitBatches({ ...packBase, variantId: edit ? edit.variantId : '', name, color, activate: true, replaceAllPoses: true, frames });
     }
-    let filledSlots = POSE_SLOTS.filter((s) => Boolean(getCellSourceUrl(state.cells[s.index])));
-    if (filledSlots.length < 1) return;
-    if (state.normalizingPromise || computeFilledFramesSignature(state) !== state.lastNormalizedSig) {
-      btn.textContent = '正在复核统一动作大小…';
-      await autoNormalizeFilledPoses();
-      btn.textContent = '正在同步到桌面…';
-      filledSlots = POSE_SLOTS.filter((s) => Boolean(getCellSourceUrl(state.cells[s.index])));
-    }
-    const framesObj = Object.fromEntries(filledSlots.map((s) => [s.key, getCellSourceUrl(state.cells[s.index])]));
-    await postJson('/api/workshop/commit-batches', {
-      packId: edit ? edit.packId : 'my-cats', packName: edit ? edit.packName : '我的猫咪',
-      variantId: edit ? edit.variantId : '', name, color, activate: true,
-      replaceAllPoses: true, frames: framesObj,
-    });
+    studioStore.eraserActive = false;
+    studioStore.cellUndoMap.clear();
     await syncState();
     showToast(edit ? `已保存「${name}」并同步更新到桌面` : `「${name}」已跳上桌面陪伴你`);
     switchTab('gallery');
   } catch (err) {
-    setStatus(state.createMode === 'single' ? 'single-status-msg' : 'batch-status-msg', err.message, 'err');
+    setStatus(studioStore.createMode === 'single' ? 'single-status-msg' : 'batch-status-msg', err.message, 'err');
   } finally {
     btn.disabled = false;
-    updateCommitBarAndStageHintPanel(ctx);
+    updateCommitBarAndStageHintPanel(studioDeps);
   }
 }
 
 function bindDropzone(el, inputEl, onFile) {
   el.onclick = () => inputEl.click();
-  el.onkeydown = (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      inputEl.click();
-    }
-  };
-  el.ondragover = (e) => {
-    e.preventDefault();
-    el.classList.add('is-dragover');
-  };
+  el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputEl.click(); } };
+  el.ondragover = (e) => { e.preventDefault(); el.classList.add('is-dragover'); };
   el.ondragleave = () => el.classList.remove('is-dragover');
   el.ondrop = (e) => {
     e.preventDefault();
@@ -909,11 +691,7 @@ function bindDropzone(el, inputEl, onFile) {
     if (f) onFile(f);
     else if (allFiles.length > 0) showToast(UNSUPPORTED_FILE_TOAST);
   };
-  inputEl.onchange = (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (f) onFile(f);
-  };
+  inputEl.onchange = (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onFile(f); };
 }
 
 function bindPromptRelay({ copyBtn, copyLbl, copyDefault, getToast, messyBtn, toggleBtn, drawerId, txtId, countId, resetBtn, onEdit, onReset }) {
@@ -933,127 +711,120 @@ function bindPromptRelay({ copyBtn, copyLbl, copyDefault, getToast, messyBtn, to
     $(countId).textContent = `当前指令 ${$(txtId).value.length} 字`;
     $(resetBtn).hidden = false;
   };
-  $(resetBtn).onclick = () => {
-    onReset();
-    syncAllPrompts(false);
-  };
+  $(resetBtn).onclick = () => { onReset(); syncAllPrompts(false); };
 }
 
 export function initWorkshop() {
-  initAppearancePanel(ctx);
+  fleetStore.reset();
+  studioStore.clearAssetCaches();
+  studioStore.resetForNewCat();
+  studioStore.styleId = 'cartoon';
+  initAppearancePanel(settingsDeps);
   $('lbl-single-drop-main').textContent = `拖入或按 ${KBD_PASTE} 粘贴单张全身图`;
   $('lbl-click-lock').textContent = IS_WIN ? '鼠标穿透锁定（Alt+Shift+W）' : '鼠标穿透锁定（⌥⇧W）';
   if ($('btn-update-download') && !$('btn-update-download').textContent) $('btn-update-download').textContent = '前往下载新版';
   if ($('btn-update-dismiss') && !$('btn-update-dismiss').textContent) $('btn-update-dismiss').textContent = '暂不提醒';
 
-  renderRefPhotoSlot();
+  renderRefPhotoSlotPanel(refPhotoDeps);
   renderProportionSeg();
   renderStyleChips();
   syncStylePreview();
-  buildCorePoseGridDomPanel(ctx);
-  buildExtPoseGridDomPanel(ctx);
+  buildCorePoseGridDomPanel(studioDeps);
+  buildExtPoseGridDomPanel(studioDeps);
   syncAllPrompts(true);
-  renderStudioStatePanel(ctx);
-  renderUpdateStatePanel(ctx);
-  startLiveStageLoopPanel(ctx);
+  renderStudioStatePanel(studioDeps);
+  renderUpdateStatePanel(settingsDeps);
+  startLiveStageLoopPanel(stageDeps);
+  bindStageEventsPanel(stageDeps);
 
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
-  $('btn-toggle-pet').onclick = () => patchSettings({ petHidden: !state.settings.petHidden });
-  $('btn-goto-create').onclick = () => {
-    resetStudioToNewCat();
-    switchTab('create');
-  };
-  $('btn-restore-dahei').onclick = async () => {
-    await postJson('/api/workshop/pack/restore-dahei');
-    await syncState();
-    showToast('已恢复默认「大黑」');
-  };
+  $('btn-toggle-pet').onclick = () => patchSettings({ petHidden: !fleetStore.settings.petHidden });
+  $('btn-goto-create').onclick = () => { resetStudioToNewCat(); switchTab('create'); };
+  $('btn-restore-dahei').onclick = async () => { await workshopApi.restoreDahei(); await syncState(); showToast('已恢复默认「大黑」'); };
   $('btn-mode-batches').onclick = () => setCreateMode('batches');
   $('btn-mode-single').onclick = () => setCreateMode('single');
   $('btn-exit-edit').onclick = resetStudioToNewCat;
-
   ['inp-cat-traits', 'inp-custom-style'].forEach((id) => { $(id).oninput = () => syncAllPrompts(false); });
-  $('inp-cat-color').oninput = () => { state.colorTouched = true; };
+  $('inp-cat-color').oninput = () => { studioStore.colorTouched = true; };
 
-  bindRefPhotoSlotPanel(ctx);
-  $('btn-download-ref').onclick = () => downloadBatchReferencePng(state.activeBatch, { singleMode: false });
+  bindRefPhotoSlotPanel(refPhotoDeps);
+  $('btn-download-ref').onclick = () => downloadBatchReferencePng(studioStore.activeBatch, { singleMode: false });
   $('btn-single-dl-ref').onclick = () => downloadBatchReferencePng(0, { singleMode: true });
-  bindDropzone($('batch-dropzone'), $('inp-batch-image'), (f) => handleBatchFilePanel(ctx, f));
+  bindDropzone($('batch-dropzone'), $('inp-batch-image'), (f) => handleBatchFilePanel(studioDeps, f));
   bindDropzone($('single-dropzone'), $('inp-single-image'), handleSingleFile);
 
   bindPromptRelay({
     copyBtn: 'btn-copy-batch-prompt', copyLbl: 'lbl-copy-batch-prompt', copyDefault: '复制指令',
-    getToast: () => `「${BATCH_META[state.activeBatch]?.shortTitle || '本批'}」指令已复制`,
+    getToast: () => `「${BATCH_META[studioStore.activeBatch]?.shortTitle || '本批'}」指令已复制`,
     messyBtn: 'btn-batch-messy-copy', toggleBtn: 'btn-toggle-batch-prompt',
     drawerId: 'batch-prompt-drawer', txtId: 'txt-batch-prompt', countId: 'batch-prompt-count', resetBtn: 'btn-reset-batch-prompt',
-    onEdit: (v) => {
-      state.batchPromptEdited[state.activeBatch] = true;
-      state.batchPromptDrafts[state.activeBatch] = v;
-    },
-    onReset: () => { state.batchPromptEdited[state.activeBatch] = false; },
+    onEdit: (v) => { studioStore.batchPromptEdited[studioStore.activeBatch] = true; studioStore.batchPromptDrafts[studioStore.activeBatch] = v; },
+    onReset: () => { studioStore.batchPromptEdited[studioStore.activeBatch] = false; },
   });
   bindPromptRelay({
     copyBtn: 'btn-copy-single-prompt', copyLbl: 'lbl-copy-single-prompt', copyDefault: '复制指令',
     getToast: () => '单图指令已复制', messyBtn: 'btn-single-messy-copy', toggleBtn: 'btn-toggle-single-prompt',
     drawerId: 'single-prompt-drawer', txtId: 'txt-single-prompt', countId: 'single-prompt-count', resetBtn: 'btn-reset-single-prompt',
-    onEdit: () => { state.singlePromptEdited = true; },
-    onReset: () => { state.singlePromptEdited = false; },
+    onEdit: () => { studioStore.singlePromptEdited = true; },
+    onReset: () => { studioStore.singlePromptEdited = false; },
   });
 
-  const pedestal = $('live-stage-pedestal');
-  pedestal.onclick = () => triggerStageBouncePanel(state);
-  pedestal.addEventListener('pointermove', (e) => {
-    const cvRect = $('live-cat-canvas').getBoundingClientRect();
-    if (cvRect.width <= 0 || cvRect.height <= 0) return;
-    state.stagePointer = {
-      active: true,
-      x: Math.max(0, Math.min(260, ((e.clientX - cvRect.left) / cvRect.width) * 260)),
-      y: Math.max(0, Math.min(176, ((e.clientY - cvRect.top) / cvRect.height) * 176)),
-    };
-  });
-  pedestal.addEventListener('pointerleave', () => { state.stagePointer.active = false; });
-
-  $('btn-close-refiner').onclick = () => selectPoseCellPanel(ctx, -1, false);
+  $('btn-close-refiner').onclick = () => selectPoseCellPanel(studioDeps, -1, false);
   $('btn-cell-replace').onclick = () => $('inp-cell-replace').click();
   $('inp-cell-replace').onchange = (e) => {
     const f = e.target.files?.[0];
     e.target.value = '';
-    if (f && state.selectedCell >= 0) replaceSingleCellWithFilePanel(ctx, state.selectedCell, f);
+    if (f && studioStore.selectedCell >= 0) replaceSingleCellWithFilePanel(studioDeps, studioStore.selectedCell, f);
   };
   $('btn-cell-paste').onclick = async () => {
-    if (state.selectedCell < 0) return;
+    if (studioStore.selectedCell < 0) return;
     try {
       if (navigator.clipboard?.read) {
         for (const it of await navigator.clipboard.read()) {
           const mime = it.types.find((t) => t.startsWith('image/'));
-          if (mime) {
-            return await replaceSingleCellWithFilePanel(ctx, state.selectedCell, new File([await it.getType(mime)], 'paste.png', { type: mime }));
-          }
+          if (mime) return await replaceSingleCellWithFilePanel(studioDeps, studioStore.selectedCell, new File([await it.getType(mime)], 'paste.png', { type: mime }));
         }
       }
     } catch { /* fallback to shortcut */ }
-    state.singleCellPasteArmedUntil = Date.now() + 15000;
-    setStatus('refiner-status', `请直接按 ${KBD_PASTE}，将剪贴板单张图贴入「${POSE_SLOTS[state.selectedCell].full}」`, 'ok');
+    studioStore.singleCellPasteArmedUntil = Date.now() + 15000;
+    setStatus('refiner-status', `请直接按 ${KBD_PASTE}，将剪贴板单张图贴入「${POSE_SLOTS[studioStore.selectedCell].full}」`, 'ok');
   };
+  if ($('btn-cell-flip')) $('btn-cell-flip').onclick = () => flipSelectedCellPanel(studioDeps);
+  if ($('btn-cell-erase-bg')) $('btn-cell-erase-bg').onclick = () => toggleCellEraserModePanel(studioDeps);
+  if ($('btn-cell-undo')) $('btn-cell-undo').onclick = () => undoSelectedCellPanel(studioDeps);
+  if ($('cell-refiner-canvas')) {
+    $('cell-refiner-canvas').onclick = (e) => {
+      const cell = studioStore.cells[studioStore.selectedCell];
+      if (!cell?.img || !studioStore.eraserActive) return;
+      const cv = $('cell-refiner-canvas');
+      const [w, h] = [cell.img.naturalWidth || cell.img.width || 192, cell.img.naturalHeight || cell.img.height || 208];
+      const rect = cv.getBoundingClientRect();
+      const rx = rect.width > 0 && e.clientX !== undefined ? (e.clientX - rect.left) / rect.width : (e.offsetX ?? 0) / Math.max(1, cv.width);
+      const ry = rect.height > 0 && e.clientY !== undefined ? (e.clientY - rect.top) / rect.height : (e.offsetY ?? 0) / Math.max(1, cv.height);
+      eraseCellBgAtCanvasPointPanel(studioDeps, Math.max(0, Math.min(w - 1, Math.floor(rx * w))), Math.max(0, Math.min(h - 1, Math.floor(ry * h))));
+    };
+  }
   $('btn-cell-copy-prompt').onclick = async () => {
-    if (state.selectedCell < 0) return;
-    const slotBatch = POSE_SLOTS[state.selectedCell]?.batch ?? 0;
-    const isEditingLocked = Boolean(state.editingCat);
+    if (studioStore.selectedCell < 0) return;
+    const slotBatch = POSE_SLOTS[studioStore.selectedCell]?.batch ?? 0;
+    const isEditingLocked = Boolean(studioStore.editingCat);
     const ok = await copyTextSafe(buildSingleCellPrompt({
-      cellIndex: state.selectedCell, proportionId: state.proportionId, styleId: state.styleId,
-      customStyle: $('inp-custom-style').value, styleRefCat: state.styleRefCat, traits: $('inp-cat-traits').value,
-      hasPhoto: state.refPhotos.length > 0, hasLockedRef: hasLockedCatRef(state) && (slotBatch > 0 || isEditingLocked),
-      isEditingLocked, refPhotos: state.refPhotos,
+      cellIndex: studioStore.selectedCell, proportionId: studioStore.proportionId, styleId: studioStore.styleId,
+      customStyle: $('inp-custom-style').value, styleRefCat: studioStore.styleRefCat, traits: $('inp-cat-traits').value,
+      hasPhoto: studioStore.refPhotos.length > 0, hasLockedRef: hasLockedCatRef(studioStore) && (slotBatch > 0 || isEditingLocked),
+      isEditingLocked, refPhotos: studioStore.refPhotos,
     }));
     if (ok) flashButtonLabel($('btn-cell-copy-prompt'), '已复制 ✓', '复制单格指令');
-    showToast(ok ? `已复制「${POSE_SLOTS[state.selectedCell].full}」单格指令` : '复制未成功');
+    showToast(ok ? `已复制「${POSE_SLOTS[studioStore.selectedCell].full}」单格指令` : '复制未成功');
   };
   $('btn-cell-clear').onclick = async () => {
-    if (state.selectedCell >= 0) {
-      await setCellDataUrlPanel(ctx, state.selectedCell, '');
-      if (countTotalFilled(state) < 1) state.lastNormalizedSig = '';
-      renderStudioStatePanel(ctx);
-      redrawStageImmediatePanel(ctx);
+    if (studioStore.selectedCell >= 0) {
+      studioStore.clearCellUndo(studioStore.selectedCell);
+      studioStore.eraserActive = false;
+      await setCellDataUrlPanel(studioDeps, studioStore.selectedCell, '');
+      if (countTotalFilled(studioStore) < 1) { studioStore.lastNormalizedSig = ''; studioStore.walkWarning = ''; }
+      renderStudioStatePanel(studioDeps);
+      redrawStageImmediatePanel(stageDeps);
       setStatus('refiner-status', '已清空当前动作格');
     }
   };
@@ -1063,25 +834,18 @@ export function initWorkshop() {
     const files = extractClipboardImageFiles(e.clipboardData);
     if (files.length === 0) return;
     e.preventDefault();
-    const refSlot = $('ref-photo-slot');
-    if (document.activeElement === $('ref-dropzone') || refSlot?.contains(document.activeElement)) {
-      return handleRefPhotoFiles(files);
-    }
+    if (document.activeElement === $('ref-dropzone') || $('ref-photo-slot')?.contains(document.activeElement)) return handleRefPhotoFiles(files);
     if ($('panel-create').hidden) switchTab('create');
-    if (state.createMode === 'batches' && state.selectedCell >= 0 && (Date.now() < state.singleCellPasteArmedUntil || $('cell-refiner').contains(document.activeElement))) {
-      state.singleCellPasteArmedUntil = 0;
-      return replaceSingleCellWithFilePanel(ctx, state.selectedCell, files[0]);
+    if (studioStore.createMode === 'batches' && studioStore.selectedCell >= 0 && (Date.now() < studioStore.singleCellPasteArmedUntil || $('cell-refiner').contains(document.activeElement))) {
+      studioStore.singleCellPasteArmedUntil = 0;
+      return replaceSingleCellWithFilePanel(studioDeps, studioStore.selectedCell, files[0]);
     }
-    return state.createMode === 'single' ? handleSingleFile(files[0]) : handleBatchFilePanel(ctx, files[0]);
+    return studioStore.createMode === 'single' ? handleSingleFile(files[0]) : handleBatchFilePanel(studioDeps, files[0]);
   });
 
-  bindSettingsEventsPanel(ctx);
-  document.addEventListener('click', (e) => {
-    if (state.menuEl && !state.menuEl.contains(e.target)) closeFloatingMenu(ctx);
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeFloatingMenu(ctx);
-  });
+  bindSettingsEventsPanel(settingsDeps);
+  document.addEventListener('click', (e) => { if (fleetStore.menuEl && !fleetStore.menuEl.contains(e.target)) closeFloatingMenu(fleetStore); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeFloatingMenu(fleetStore); });
   const initHash = location.hash.replace(/^#/, '');
   if (['gallery', 'create', 'settings'].includes(initHash)) switchTab(initHash);
   syncState();

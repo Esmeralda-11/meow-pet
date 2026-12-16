@@ -446,7 +446,10 @@ textarea:-webkit-autofill:focus {
 .cell-refiner { padding: 10px 11px; border-radius: 10px; background: var(--well); border: 1px solid var(--line-strong); display: flex; flex-direction: column; gap: 7px; }
 .refiner-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .refiner-title { font-size: 12px; font-weight: 650; color: var(--ink); }
-.refiner-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.refiner-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.refiner-row .btn.is-active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-line); font-weight: 620; }
+.refiner-stage { padding: 8px; border-radius: 8px; border: 1px solid var(--line-strong); background: repeating-conic-gradient(var(--check-a) 0% 25%, var(--check-b) 0% 50%) 50% / 12px 12px; display: grid; place-items: center; overflow: hidden; }
+.refiner-canvas { width: 138px; height: 150px; object-fit: contain; display: block; cursor: crosshair; }
 
 /* 3. 设置与 AI 助手联动折叠面板 */
 .settings-wrap { max-width: 720px; width: 100%; margin: 0 auto; }

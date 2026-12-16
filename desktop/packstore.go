@@ -1007,3 +1007,41 @@ func (ps *PackStore) RestoreDahei() []PetPack {
 	ps.ensureInitialDaheiSeededUnlocked(true)
 	return ps.reloadPacksUnlocked()
 }
+
+// EnrichCatPosesAnchors 为动作帧回显响应统一计算每帧脚底接触锚点、单图快捷字段与步态告警。
+func EnrichCatPosesAnchors(res *CatPosesResponse) {
+	if res == nil || len(res.Frames) == 0 {
+		return
+	}
+	anchors := make(map[string]FootAnchor, len(res.Frames))
+	poseImgs := make(map[string]*image.NRGBA, len(res.Frames))
+	for key, raw := range res.Frames {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		cellImg, err := decodeNRGBAFromBase64(raw)
+		if err != nil || cellImg == nil {
+			anchors[key] = ComputeImageFootAnchor(nil)
+			continue
+		}
+		poseImgs[key] = cellImg
+		anchors[key] = ComputeImageFootAnchor(cellImg)
+	}
+	res.Anchors = anchors
+	res.WalkWarning = DetectWalkWarningFromMap(poseImgs)
+	if idleAnchor, ok := anchors["idle_open"]; ok {
+		res.FootY = idleAnchor.FootY
+		res.FootL = idleAnchor.FootL
+		res.FootR = idleAnchor.FootR
+	}
+}
+
+// ReadCatPosesWithAnchors 读取猫咪动作帧并补齐统一脚底锚点与步态崩塌告警。
+func (ps *PackStore) ReadCatPosesWithAnchors(packID, variantID string) (CatPosesResponse, error) {
+	res, err := ps.ReadCatPoses(packID, variantID)
+	if err != nil {
+		return res, err
+	}
+	EnrichCatPosesAnchors(&res)
+	return res, nil
+}

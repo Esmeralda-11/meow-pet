@@ -2,9 +2,43 @@ package main
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"strings"
+
+	xdraw "golang.org/x/image/draw"
 )
+
+var defaultFootAnchor = FootAnchor{FootY: 0.96, FootL: 0.24, FootR: 0.76}
+
+type cellFootScratch struct {
+	hPass, coreMask  []bool
+	rowHist, colHist []int
+}
+
+type cellFootMetrics struct {
+	hasFoot                  bool
+	opaque, firstLy, maxLocY int
+	footY, footL, footR      float64
+}
+
+func resetBools(s []bool, n int) []bool {
+	if cap(s) < n {
+		return make([]bool, n)
+	}
+	s = s[:n]
+	clear(s)
+	return s
+}
+
+func resetInts(s []int, n int) []int {
+	if cap(s) < n {
+		return make([]int, n)
+	}
+	s = s[:n]
+	clear(s)
+	return s
+}
 
 func quantileIndexFromHist(hist []int, total int, p float64) int {
 	if len(hist) == 0 || total <= 0 {
@@ -13,12 +47,246 @@ func quantileIndexFromHist(hist []int, total int, p float64) int {
 	target := clampInt(int(math.Ceil(float64(total)*p)), 1, total)
 	acc := 0
 	for i, c := range hist {
-		acc += c
-		if acc >= target {
+		if acc += c; acc >= target {
 			return i
 		}
 	}
 	return len(hist) - 1
+}
+
+// measureCellFootMetrics 对单格图像执行统一的去尾巴形态学腐蚀、分位带宽估计与未腐蚀脚爪底边扫描。
+func measureCellFootMetrics(img *image.NRGBA, x0, y0, cellW, cellH, denomH int, sc *cellFootScratch) cellFootMetrics {
+	res := cellFootMetrics{firstLy: -1, maxLocY: -1}
+	if img == nil || cellW <= 0 || cellH <= 0 {
+		return res
+	}
+	if denomH <= 0 {
+		denomH = cellH
+	}
+	var local cellFootScratch
+	if sc == nil {
+		sc = &local
+	}
+	n := cellW * cellH
+	sc.hPass = resetBools(sc.hPass, n)
+	sc.coreMask = resetBools(sc.coreMask, n)
+	sc.rowHist = resetInts(sc.rowHist, cellH)
+	sc.colHist = resetInts(sc.colHist, cellW)
+
+	er := maxInt(2, minInt(cellW, cellH)/32)
+	winLen := 2*er + 1
+	for ly := 0; ly < cellH; ly++ {
+		rowBase, run := (y0+ly)*img.Stride+x0*4, 0
+		for lx := 0; lx < cellW; lx++ {
+			alpha := img.Pix[rowBase+lx*4+3]
+			if alpha > 20 {
+				res.opaque++
+				if res.firstLy < 0 {
+					res.firstLy = ly
+				}
+			}
+			if alpha > 24 {
+				res.maxLocY = ly
+			}
+			if alpha >= 128 {
+				run++
+			} else {
+				run = 0
+			}
+			if lx >= er && run >= winLen {
+				sc.hPass[ly*cellW+(lx-er)] = true
+			}
+		}
+	}
+
+	coreCnt := 0
+	for lx := 0; lx < cellW; lx++ {
+		run := 0
+		for ly := 0; ly < cellH; ly++ {
+			if sc.hPass[ly*cellW+lx] {
+				run++
+			} else {
+				run = 0
+			}
+			if ly >= er && run >= winLen {
+				sc.coreMask[(ly-er)*cellW+lx] = true
+				coreCnt++
+			}
+		}
+	}
+
+	useCore, activeTotal := coreCnt >= 8, 0
+	for ly := 0; ly < cellH; ly++ {
+		base, rowBase := ly*cellW, (y0+ly)*img.Stride+x0*4
+		for lx := 0; lx < cellW; lx++ {
+			if (useCore && sc.coreMask[base+lx]) || (!useCore && res.opaque > 0 && img.Pix[rowBase+lx*4+3] > 20) {
+				sc.rowHist[ly]++
+				activeTotal++
+			}
+		}
+	}
+	if activeTotal <= 0 {
+		return res
+	}
+
+	yTop := quantileIndexFromHist(sc.rowHist, activeTotal, 0.02)
+	y98 := quantileIndexFromHist(sc.rowHist, activeTotal, 0.98)
+	bandH := maxInt(2, int(math.Ceil(float64(maxInt(1, y98-yTop+1))*0.15)))
+	bandTotal := 0
+	accumulateBand := func(yLo, yHi int) {
+		for ly := yLo; ly <= yHi && ly < cellH; ly++ {
+			base, rowBase := ly*cellW, (y0+ly)*img.Stride+x0*4
+			for lx := 0; lx < cellW; lx++ {
+				if (useCore && sc.coreMask[base+lx]) || (!useCore && img.Pix[rowBase+lx*4+3] > 20) {
+					sc.colHist[lx]++
+					bandTotal++
+				}
+			}
+		}
+	}
+	accumulateBand(maxInt(0, y98+1-bandH), y98)
+	if bandTotal < 4 {
+		clear(sc.colHist)
+		bandTotal = 0
+		accumulateBand(0, cellH-1)
+	}
+
+	pawBottomY, fl, fr := y98, 0.28, 0.72
+	if bandTotal > 0 {
+		x05 := quantileIndexFromHist(sc.colHist, bandTotal, 0.05)
+		x95 := quantileIndexFromHist(sc.colHist, bandTotal, 0.95)
+		fl = clampFloat(float64(x05)/float64(cellW), 0.02, 0.90)
+		fr = clampFloat(float64(x95+1)/float64(cellW), fl+0.06, 0.98)
+		xLo, xHi := clampInt(x05, 0, cellW-1), clampInt(maxInt(x05, x95), 0, cellW-1)
+		for ly := cellH - 1; ly >= 0; ly-- {
+			rowBase, found := (y0+ly)*img.Stride+x0*4, false
+			for lx := xLo; lx <= xHi; lx++ {
+				if img.Pix[rowBase+lx*4+3] > 32 {
+					pawBottomY, found = ly, true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+	}
+
+	res.hasFoot, res.footL, res.footR = true, fl, fr
+	res.footY = clampFloat(float64(pawBottomY+1)/float64(denomH), 0.50, 1.00)
+	return res
+}
+
+func roundAnchor4(v float64) float64 { return math.Round(v*10000) / 10000 }
+
+// ComputeImageFootAnchor 计算单帧图像的唯一权威脚底接触锚点，与 SpriteAtlas.computeBounds 共用同一算法。
+func ComputeImageFootAnchor(im *image.NRGBA) FootAnchor {
+	if im == nil || im.Bounds().Dx() <= 0 || im.Bounds().Dy() <= 0 {
+		return defaultFootAnchor
+	}
+	w, h := im.Bounds().Dx(), im.Bounds().Dy()
+	m := measureCellFootMetrics(im, 0, 0, w, h, h, nil)
+	if !m.hasFoot {
+		return defaultFootAnchor
+	}
+	return FootAnchor{FootY: roundAnchor4(m.footY), FootL: roundAnchor4(m.footL), FootR: roundAnchor4(m.footR)}
+}
+
+// DetectWalkGaitWarning 对单方向步态帧序列（4~8 帧）采样下半身腿部区检测冻结 ("frozen") 或无换腿 ("no_swap")。
+func DetectWalkGaitWarning(frames []*image.NRGBA) string {
+	valid := make([]*image.NRGBA, 0, len(frames))
+	for _, im := range frames {
+		if im != nil && im.Bounds().Dx() >= 8 && im.Bounds().Dy() >= 8 && countCellOpaquePixels(im) >= 5 {
+			valid = append(valid, im)
+		}
+	}
+	if len(valid) < 4 {
+		return ""
+	}
+	const sw, sh = 48, 24
+	samples := make([][]uint8, 0, len(valid))
+	for _, im := range valid {
+		b := im.Bounds()
+		y0 := b.Min.Y + int(math.Floor(float64(b.Dy())*0.54))
+		y1 := clampInt(b.Min.Y+int(math.Floor(float64(b.Dy())*0.98)), y0+1, b.Max.Y)
+		grid := image.NewNRGBA(image.Rect(0, 0, sw, sh))
+		xdraw.BiLinear.Scale(grid, grid.Bounds(), im, image.Rect(b.Min.X, y0, b.Max.X, y1), xdraw.Src, nil)
+		active := 0
+		for k := 0; k < sw*sh; k++ {
+			if grid.Pix[k*4+3] > 30 {
+				active++
+			}
+		}
+		if active < 18 {
+			return ""
+		}
+		samples = append(samples, grid.Pix)
+	}
+
+	legDiff := func(i, j int) float64 {
+		a, b, tot, unionCnt := samples[i], samples[j], 0.0, 0
+		for k := 0; k < sw*sh; k++ {
+			o := k * 4
+			aA, bA := int(a[o+3]), int(b[o+3])
+			if aA > 30 || bA > 30 {
+				unionCnt++
+				d := absInt(int(a[o])-int(b[o])) + absInt(int(a[o+1])-int(b[o+1])) + absInt(int(a[o+2])-int(b[o+2])) + absInt(aA-bA)
+				tot += float64(d) / (4.0 * 255.0)
+			}
+		}
+		if unionCnt == 0 {
+			return 0
+		}
+		return tot / float64(unionCnt)
+	}
+
+	maxDiff := 0.0
+	for i := 0; i < len(samples); i++ {
+		for j := i + 1; j < len(samples); j++ {
+			if d := legDiff(i, j); d > maxDiff {
+				maxDiff = d
+			}
+		}
+	}
+	if maxDiff < 0.04 {
+		return "frozen"
+	}
+	half := len(samples) / 2
+	if legDiff(0, half) < 0.042 && legDiff(1, (1+half)%len(samples)) < 0.042 {
+		return "no_swap"
+	}
+	return ""
+}
+
+// DetectWalkWarningFromMap 按索引顺序收集 walk_right_0..7 与 walk_left_0..7 并汇总步态告警（frozen 优先于 no_swap）。
+func DetectWalkWarningFromMap(poseMap map[string]*image.NRGBA) string {
+	if len(poseMap) == 0 {
+		return ""
+	}
+	checkDir := func(prefix string) string {
+		var dirFrames []*image.NRGBA
+		for i := 0; i < 8; i++ {
+			im := poseMap[fmt.Sprintf("%s_%d", prefix, i)]
+			if im == nil && i == 0 {
+				im = poseMap[prefix]
+			}
+			if im != nil && im.Bounds().Dx() >= 8 && im.Bounds().Dy() >= 8 && countCellOpaquePixels(im) >= 5 {
+				dirFrames = append(dirFrames, im)
+			}
+		}
+		if len(dirFrames) < 4 {
+			return ""
+		}
+		return DetectWalkGaitWarning(dirFrames)
+	}
+	rw, lw := checkDir("walk_right"), checkDir("walk_left")
+	if rw == "frozen" || lw == "frozen" {
+		return "frozen"
+	}
+	if rw == "no_swap" || lw == "no_swap" {
+		return "no_swap"
+	}
+	return ""
 }
 
 func (a *SpriteAtlas) cellsHaveVisualDiff(r1, c1, r2, c2 int) bool {
@@ -81,10 +349,12 @@ func (a *SpriteAtlas) computeBounds() {
 	}
 
 	maxCellPixels := maxInt(1, a.CellW*a.CellH)
-	hPass := make([]bool, maxCellPixels)
-	coreMask := make([]bool, maxCellPixels)
-	rowHist := make([]int, maxInt(1, a.CellH))
-	colHist := make([]int, maxInt(1, a.CellW))
+	sc := &cellFootScratch{
+		hPass:    make([]bool, maxCellPixels),
+		coreMask: make([]bool, maxCellPixels),
+		rowHist:  make([]int, maxInt(1, a.CellH)),
+		colHist:  make([]int, maxInt(1, a.CellW)),
+	}
 
 	for r := 0; r < a.Rows; r++ {
 		a.rowValidCols[r] = a.rowValidCols[r][:0]
@@ -100,158 +370,28 @@ func (a *SpriteAtlas) computeBounds() {
 				continue
 			}
 
-			firstY, maxLocalY, opaque := -1, -1, 0
-			er := maxInt(2, minInt(cellW, cellH)/32)
-			winLen := 2*er + 1
-			clear(hPass[:cellW*cellH])
-			clear(coreMask[:cellW*cellH])
-
-			for ly := 0; ly < cellH; ly++ {
-				rowOff := (b.Min.Y + y0 + ly) * a.sheet.Stride
-				run := 0
-				for lx := 0; lx < cellW; lx++ {
-					alpha := a.sheet.Pix[rowOff+(b.Min.X+x0+lx)*4+3]
-					if alpha > 20 {
-						opaque++
-						if firstY < 0 {
-							firstY = y0 + ly
-						}
-					}
-					if alpha > 24 {
-						maxLocalY = ly
-					}
-					if alpha >= 128 {
-						run++
-					} else {
-						run = 0
-					}
-					if lx >= er && run >= winLen {
-						hPass[ly*cellW+(lx-er)] = true
-					}
-				}
-			}
-
-			coreCnt := 0
-			for lx := 0; lx < cellW; lx++ {
-				run := 0
-				for ly := 0; ly < cellH; ly++ {
-					if hPass[ly*cellW+lx] {
-						run++
-					} else {
-						run = 0
-					}
-					if ly >= er && run >= winLen {
-						coreMask[(ly-er)*cellW+lx] = true
-						coreCnt++
-					}
-				}
-			}
-
+			m := measureCellFootMetrics(a.sheet, x0, y0, cellW, cellH, a.CellH, sc)
 			idx := r*a.Cols + c
 			a.cellNonEmpty[idx] = false
-			if opaque >= 20 {
+			if m.opaque >= 20 {
 				a.cellNonEmpty[idx] = true
 				a.rowValidCols[r] = append(a.rowValidCols[r], c)
 			}
-			if firstY >= 0 {
-				a.topYRatios[idx] = float64(firstY-y0) / float64(cellH)
+			if m.firstLy >= 0 {
+				a.topYRatios[idx] = float64(m.firstLy) / float64(cellH)
 			}
-			if maxLocalY >= 0 && a.CellH > 0 {
-				rawBottom[idx] = float64(maxLocalY+1) / float64(a.CellH)
+			if m.maxLocY >= 0 && a.CellH > 0 {
+				rawBottom[idx] = float64(m.maxLocY+1) / float64(a.CellH)
 			}
-
-			// 去尾巴核心掩码测量（若核心为空则回退整格非透明像素）
-			useCore := coreCnt >= 8
-			clear(rowHist[:cellH])
-			activeTotal := 0
-			if useCore {
-				for ly := 0; ly < cellH; ly++ {
-					base := ly * cellW
-					for lx := 0; lx < cellW; lx++ {
-						if coreMask[base+lx] {
-							rowHist[ly]++
-							activeTotal++
-						}
-					}
-				}
-			} else if opaque > 0 {
-				for ly := 0; ly < cellH; ly++ {
-					rowOff := (b.Min.Y + y0 + ly) * a.sheet.Stride
-					for lx := 0; lx < cellW; lx++ {
-						if a.sheet.Pix[rowOff+(b.Min.X+x0+lx)*4+3] > 20 {
-							rowHist[ly]++
-							activeTotal++
-						}
-					}
-				}
-			}
-
-			if activeTotal > 0 {
-				yTop := quantileIndexFromHist(rowHist[:cellH], activeTotal, 0.02)
-				y98 := quantileIndexFromHist(rowHist[:cellH], activeTotal, 0.98)
-				coreSpan := maxInt(1, y98-yTop+1)
-				bandH := maxInt(2, int(math.Ceil(float64(coreSpan)*0.15)))
-				bandStart := maxInt(0, y98+1-bandH)
-
-				clear(colHist[:cellW])
-				bandTotal := 0
-				accumulateBand := func(yLo, yHi int) {
-					for ly := yLo; ly <= yHi && ly < cellH; ly++ {
-						if useCore {
-							base := ly * cellW
-							for lx := 0; lx < cellW; lx++ {
-								if coreMask[base+lx] {
-									colHist[lx]++
-									bandTotal++
-								}
-							}
-						} else {
-							rowOff := (b.Min.Y + y0 + ly) * a.sheet.Stride
-							for lx := 0; lx < cellW; lx++ {
-								if a.sheet.Pix[rowOff+(b.Min.X+x0+lx)*4+3] > 20 {
-									colHist[lx]++
-									bandTotal++
-								}
-							}
-						}
-					}
-				}
-				accumulateBand(bandStart, y98)
-				if bandTotal < 4 {
-					clear(colHist[:cellW])
-					bandTotal = 0
-					accumulateBand(0, cellH-1)
-				}
-				pawBottomY := y98
-				if bandTotal > 0 {
-					x05 := quantileIndexFromHist(colHist[:cellW], bandTotal, 0.05)
-					x95 := quantileIndexFromHist(colHist[:cellW], bandTotal, 0.95)
-					fl := clampFloat(float64(x05)/float64(cellW), 0.02, 0.90)
-					fr := clampFloat(float64(x95+1)/float64(cellW), fl+0.06, 0.98)
-					a.footLeftRatios[idx] = fl
-					a.footRightRatios[idx] = fr
-
-					xLo, xHi := clampInt(x05, 0, cellW-1), clampInt(maxInt(x05, x95), 0, cellW-1)
-					for ly := cellH - 1; ly >= 0; ly-- {
-						rowOff := (b.Min.Y + y0 + ly) * a.sheet.Stride
-						found := false
-						for lx := xLo; lx <= xHi; lx++ {
-							if a.sheet.Pix[rowOff+(b.Min.X+x0+lx)*4+3] > 32 {
-								pawBottomY, found = ly, true
-								break
-							}
-						}
-						if found {
-							break
-						}
-					}
-				}
+			if m.hasFoot {
+				a.footLeftRatios[idx] = m.footL
+				a.footRightRatios[idx] = m.footR
 				if a.CellH > 0 {
-					a.footYRatios[idx] = clampFloat(float64(pawBottomY+1)/float64(a.CellH), 0.50, 1.00)
+					a.footYRatios[idx] = m.footY
 				}
 			}
 
-			if r == 4 && opaque >= 24 {
+			if r == 4 && m.opaque >= 24 {
 				if c == 6 {
 					a.HasHoldSwayLeft = true
 				} else if c == 7 {

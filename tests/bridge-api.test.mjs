@@ -382,6 +382,8 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.equal(slice8.status, 200);
     assert.equal(slice8.json?.ok, true);
     assert.equal(slice8.json?.batchIndex, 8);
+    assert.equal(typeof slice8.json?.walkWarning, 'string');
+    assert.equal(typeof slice8.json?.anchors, 'object');
     assert.deepEqual(
       slice8.json?.cells?.map((c) => ({ slot: c.slot, key: c.key, label: c.label })),
       [
@@ -391,15 +393,23 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
         { slot: '右下', key: 'jump_land', label: '稳健落地' }
       ]
     );
+    for (const c of slice8.json.cells) {
+      assert.ok(typeof c.footY === 'number' && c.footY >= 0.5 && c.footY <= 1.0, `batch-slice cell ${c.key} footY 异常`);
+      assert.ok(typeof c.footL === 'number' && typeof c.footR === 'number' && c.footL < c.footR, `batch-slice cell ${c.key} footL/footR 异常`);
+      assert.deepEqual(slice8.json.anchors[c.key], { footY: c.footY, footL: c.footL, footR: c.footR });
+    }
 
     const singleCatB64 = makeWhiteGridPngBase64(220, 240, [[70, 66, 150, 196]]);
     const normSingle = await rawRequest(port, 'POST', '/api/workshop/normalize-poses', {
-      frames: { idle_open: singleCatB64 }
+      frames: { idle_open: singleCatB64, walk_right: singleCatB64, walk_right_1: singleCatB64, walk_right_2: singleCatB64, walk_right_3: singleCatB64 }
     });
     assert.equal(normSingle.status, 200);
     assert.equal(normSingle.json?.ok, true);
     assert.ok(typeof normSingle.json?.frames?.idle_open === 'string' && normSingle.json.frames.idle_open.startsWith('data:image/png;base64,'));
     assert.ok(typeof normSingle.json?.scales?.idle_open === 'number');
+    assert.ok(typeof normSingle.json?.anchors?.idle_open?.footY === 'number');
+    assert.deepEqual(normSingle.json?.anchors?.walk_right, normSingle.json?.anchors?.walk_right_0);
+    assert.equal(normSingle.json?.walkWarning, 'frozen');
 
     const cutRes = await rawRequest(port, 'POST', '/api/workshop/cutout', {
       imageBase64: singleCatB64,
@@ -414,6 +424,10 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.equal(prevRes.json?.width, 192);
     assert.equal(prevRes.json?.height, 208);
     assert.ok(typeof prevRes.json?.previewUrl === 'string' && prevRes.json.previewUrl.startsWith('data:image/png;base64,'));
+    assert.equal(prevRes.json?.walkWarning, '');
+    assert.ok(typeof prevRes.json?.footY === 'number' && prevRes.json.footY >= 0.5 && prevRes.json.footY <= 1.0);
+    assert.ok(typeof prevRes.json?.footL === 'number' && typeof prevRes.json?.footR === 'number' && prevRes.json.footL < prevRes.json.footR);
+    assert.deepEqual(prevRes.json?.anchor, { footY: prevRes.json.footY, footL: prevRes.json.footL, footR: prevRes.json.footR });
 
     const impSingle = await rawRequest(port, 'POST', '/api/workshop/import-cat', {
       name: '单图对齐猫',
@@ -464,8 +478,13 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
 
     const posesRes = await rawRequest(port, 'GET', '/api/workshop/cat-poses?packId=stage2-it-pack&variantId=full-jump');
     assert.equal(posesRes.status, 200);
+    assert.equal(posesRes.json?.walkWarning, 'frozen');
+    assert.ok(typeof posesRes.json?.footY === 'number' && posesRes.json.footY === posesRes.json?.anchors?.idle_open?.footY);
+    assert.equal(posesRes.json?.footL, posesRes.json?.anchors?.idle_open?.footL);
+    assert.equal(posesRes.json?.footR, posesRes.json?.anchors?.idle_open?.footR);
     for (const k of ['jump_rise', 'jump_apex', 'jump_fall', 'jump_land']) {
       assert.ok(typeof posesRes.json?.frames?.[k] === 'string' && posesRes.json.frames[k].startsWith('data:image/png;base64,'), `cat-poses 缺少 ${k}`);
+      assert.ok(typeof posesRes.json?.anchors?.[k]?.footY === 'number', `cat-poses 缺少 ${k} 锚点`);
     }
 
     await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'stage2-it-pack' });

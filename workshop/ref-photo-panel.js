@@ -1,61 +1,57 @@
-// 多图猫照参考投放位无状态纯函数模块：1-4 张真照预览、角度标签与主色采样
+// 多图猫照参考投放位面板模块：1-4 张真照预览、角度标签与主色采样（窄依赖：{ studio, ui }）
 
 import {
   MAX_REF_PHOTOS, PHOTO_TAG_OPTIONS, h, isSupportedImageFile, loadImage, readFileAsDataURL, sampleDominantCatColor,
 } from './prompt-kit.js';
 
 const PHOTO_TAG_BY_ID = Object.fromEntries(PHOTO_TAG_OPTIONS.map((t) => [t.id, t]));
-const resolveDom = (ctx) => ctx?.$ || ((id) => document.getElementById(id));
-const hideAndClear = (el) => {
-  if (!el) return;
-  el.hidden = true;
-  el.innerHTML = '';
-};
+const resolveDom = (deps) => deps?.ui?.$ || ((id) => document.getElementById(id));
+const hideAndClear = (el) => { if (el) { el.hidden = true; el.innerHTML = ''; } };
 
-export function syncBatchSidePhotoHintPanel(ctx) {
-  const $ = resolveDom(ctx);
-  const { state } = ctx;
+export function syncBatchSidePhotoHintPanel(deps) {
+  const $ = resolveDom(deps);
+  const { studio } = deps;
   const hintEl = $('batch-photo-hint');
   if (!hintEl) return;
-  let hint = '';
-  if (state.activeBatch === 2 && !state.refPhotos.some((p) => p.tag === 'right')) {
-    hint = '建议补充右侧猫照';
-  } else if (state.activeBatch === 6 && !state.refPhotos.some((p) => p.tag === 'left')) {
-    hint = '建议补充左侧猫照';
-  }
+  const hint = studio.activeBatch === 2 && !studio.refPhotos.some((p) => p.tag === 'right')
+    ? '建议补充右侧猫照'
+    : (studio.activeBatch === 6 && !studio.refPhotos.some((p) => p.tag === 'left') ? '建议补充左侧猫照' : '');
   hintEl.textContent = hint;
   hintEl.hidden = !hint;
 }
 
-function renderRefTagChips(ctx, tagBar, visible) {
-  const { state } = ctx;
+function notifyPhotosMutated(deps) {
+  renderRefPhotoSlotPanel(deps);
+  syncBatchSidePhotoHintPanel(deps);
+  deps.onPromptsSync?.(true);
+}
+
+function renderRefTagChips(deps, tagBar, visible) {
+  const { studio } = deps;
   if (!tagBar) return;
   tagBar.innerHTML = '';
-  if (!visible || state.refPhotos.length === 0) {
+  if (!visible || studio.refPhotos.length === 0) {
     tagBar.hidden = true;
     return;
   }
   tagBar.hidden = false;
-  const activePhoto = state.refPhotos[state.activeRefPhotoIndex] || state.refPhotos[0];
+  const activePhoto = studio.refPhotos[studio.activeRefPhotoIndex] || studio.refPhotos[0];
   for (const opt of PHOTO_TAG_OPTIONS) {
     const isSel = activePhoto?.tag === opt.id;
     tagBar.appendChild(h('button', {
       type: 'button', id: `btn-ref-tag-${opt.id}`, 'data-ref-tag': opt.id,
       className: `photo-tag-chip${isSel ? ' is-active' : ''}`, 'aria-pressed': String(isSel),
       title: isSel ? `再次点击取消「${opt.label}」标签` : `标记为「${opt.label}」真照`,
-      onclick: (e) => {
-        e.stopPropagation();
-        setRefPhotoTagPanel(ctx, state.activeRefPhotoIndex, opt.id, { toggle: true });
-      },
+      onclick: (e) => { e.stopPropagation(); setRefPhotoTagPanel(deps, studio.activeRefPhotoIndex, opt.id, { toggle: true }); },
     }, opt.label));
   }
 }
 
-export function renderRefPhotoSlotPanel(ctx) {
-  const $ = resolveDom(ctx);
-  const { state } = ctx;
-  const count = state.refPhotos.length;
-  if (state.activeRefPhotoIndex >= count) state.activeRefPhotoIndex = Math.max(0, count - 1);
+export function renderRefPhotoSlotPanel(deps) {
+  const $ = resolveDom(deps);
+  const { studio } = deps;
+  const count = studio.refPhotos.length;
+  if (studio.activeRefPhotoIndex >= count) studio.activeRefPhotoIndex = Math.max(0, count - 1);
 
   const [dropEl, imgEl, emptyEl, clearBtn, multiGrid, cornerTools, tagToggleBtn, tagBar] = [
     $('ref-dropzone'), $('img-ref-preview'), $('ref-empty-copy'), $('btn-clear-ref'),
@@ -64,7 +60,7 @@ export function renderRefPhotoSlotPanel(ctx) {
   if (!dropEl || !imgEl || !emptyEl) return;
 
   if (count === 0) {
-    state.refTagBarOpen = false;
+    studio.refTagBarOpen = false;
     dropEl.hidden = false;
     imgEl.hidden = true;
     imgEl.removeAttribute('src');
@@ -77,7 +73,7 @@ export function renderRefPhotoSlotPanel(ctx) {
   }
 
   if (count === 1) {
-    const p0 = state.refPhotos[0];
+    const p0 = studio.refPhotos[0];
     const tagMeta = PHOTO_TAG_BY_ID[p0.tag];
     dropEl.hidden = false;
     imgEl.src = p0.dataUrl;
@@ -90,7 +86,7 @@ export function renderRefPhotoSlotPanel(ctx) {
       tagToggleBtn.textContent = tagMeta ? tagMeta.label : '角度';
       tagToggleBtn.classList.toggle('is-tagged', Boolean(tagMeta));
     }
-    renderRefTagChips(ctx, tagBar, Boolean(state.refTagBarOpen));
+    renderRefTagChips(deps, tagBar, Boolean(studio.refTagBarOpen));
     return;
   }
 
@@ -101,27 +97,21 @@ export function renderRefPhotoSlotPanel(ctx) {
   if (multiGrid) {
     multiGrid.hidden = false;
     multiGrid.innerHTML = '';
-    state.refPhotos.forEach((ph, idx) => {
-      const active = idx === state.activeRefPhotoIndex;
+    studio.refPhotos.forEach((ph, idx) => {
+      const active = idx === studio.activeRefPhotoIndex;
       const tagMeta = PHOTO_TAG_BY_ID[ph.tag];
       multiGrid.appendChild(h('div', {
         id: `ref-mini-cell-${idx}`, className: `photo-mini-cell${active ? ' is-active' : ''}`,
         role: 'button', tabindex: '0',
         title: `第 ${idx + 1} 张猫照${tagMeta ? `（${tagMeta.label}）` : ''} · 点击可切换角度标签`,
-        onclick: () => {
-          state.activeRefPhotoIndex = idx;
-          renderRefPhotoSlotPanel(ctx);
-        },
+        onclick: () => { studio.activeRefPhotoIndex = idx; renderRefPhotoSlotPanel(deps); },
       },
         h('img', { className: 'photo-mini-img', src: ph.dataUrl, alt: `猫照 ${idx + 1}` }),
         tagMeta && h('span', { className: 'photo-mini-tag' }, tagMeta.short),
         h('button', {
           type: 'button', id: `btn-ref-del-${idx}`, className: 'photo-mini-del',
           title: `移除第 ${idx + 1} 张猫照`, 'aria-label': `移除第 ${idx + 1} 张猫照`,
-          onclick: (e) => {
-            e.stopPropagation();
-            removeRefPhotoAtPanel(ctx, idx);
-          },
+          onclick: (e) => { e.stopPropagation(); removeRefPhotoAtPanel(deps, idx); },
         }, '×')
       ));
     });
@@ -133,78 +123,67 @@ export function renderRefPhotoSlotPanel(ctx) {
       }, '+'));
     }
   }
-  renderRefTagChips(ctx, tagBar, true);
+  renderRefTagChips(deps, tagBar, true);
 }
 
-export function setRefPhotoTagPanel(ctx, index, tag, { toggle = false } = {}) {
-  const { state, syncAllPrompts } = ctx;
-  const item = state.refPhotos[index];
+export function setRefPhotoTagPanel(deps, index, tag, { toggle = false } = {}) {
+  const { studio } = deps;
+  const item = studio.refPhotos[index];
   if (!item) return;
   const cleanTag = PHOTO_TAG_BY_ID[tag] ? tag : '';
   item.tag = (toggle && item.tag === cleanTag) ? '' : cleanTag;
-  if (state.refPhotos.length === 1) state.refTagBarOpen = false;
-  renderRefPhotoSlotPanel(ctx);
-  syncBatchSidePhotoHintPanel(ctx);
-  syncAllPrompts?.(true);
+  if (studio.refPhotos.length === 1) studio.refTagBarOpen = false;
+  notifyPhotosMutated(deps);
 }
 
-export function removeRefPhotoAtPanel(ctx, index) {
-  const { state, syncAllPrompts } = ctx;
-  if (index < 0 || index >= state.refPhotos.length) return;
-  state.refPhotos.splice(index, 1);
-  if (state.activeRefPhotoIndex >= state.refPhotos.length) {
-    state.activeRefPhotoIndex = Math.max(0, state.refPhotos.length - 1);
-  }
-  renderRefPhotoSlotPanel(ctx);
-  syncBatchSidePhotoHintPanel(ctx);
-  syncAllPrompts?.(true);
+export function removeRefPhotoAtPanel(deps, index) {
+  const { studio } = deps;
+  if (index < 0 || index >= studio.refPhotos.length) return;
+  studio.refPhotos.splice(index, 1);
+  if (studio.activeRefPhotoIndex >= studio.refPhotos.length) studio.activeRefPhotoIndex = Math.max(0, studio.refPhotos.length - 1);
+  notifyPhotosMutated(deps);
 }
 
-export function clearAllRefPhotosPanel(ctx) {
-  const { state, syncAllPrompts } = ctx;
-  state.refPhotos = [];
-  state.activeRefPhotoIndex = 0;
-  state.refTagBarOpen = false;
-  renderRefPhotoSlotPanel(ctx);
-  syncBatchSidePhotoHintPanel(ctx);
-  syncAllPrompts?.(true);
+export function clearAllRefPhotosPanel(deps) {
+  Object.assign(deps.studio, { refPhotos: [], activeRefPhotoIndex: 0, refTagBarOpen: false });
+  notifyPhotosMutated(deps);
 }
 
-export async function handleRefPhotoFilesPanel(ctx, rawFiles) {
-  const $ = resolveDom(ctx);
-  const { state, showToast, syncAllPrompts, unsupportedFileToast } = ctx;
+export async function handleRefPhotoFilesPanel(deps, rawFiles) {
+  const $ = resolveDom(deps);
+  const { studio, ui } = deps;
   const allFiles = Array.from(rawFiles || []).filter(Boolean);
   const files = allFiles.filter((f) => isSupportedImageFile(f));
   if (files.length === 0) {
-    if (allFiles.length > 0) showToast(unsupportedFileToast);
+    if (allFiles.length > 0) ui?.showToast?.(ui.unsupportedFileToast);
     return;
   }
 
   let addedOrReplaced = false;
   try {
-    const remaining = MAX_REF_PHOTOS - state.refPhotos.length;
+    const remaining = MAX_REF_PHOTOS - studio.refPhotos.length;
     if (remaining <= 0) {
       const f = files[0];
       const dataUrl = await readFileAsDataURL(f, 1024);
       const img = await loadImage(dataUrl);
-      const targetIdx = Math.max(0, Math.min(MAX_REF_PHOTOS - 1, state.activeRefPhotoIndex));
-      state.refPhotoSeq = (state.refPhotoSeq || 0) + 1;
-      state.refPhotos[targetIdx] = { ...state.refPhotos[targetIdx], id: `ref-${state.refPhotoSeq}`, dataUrl, img, name: f.name || '' };
+      const targetIdx = Math.max(0, Math.min(MAX_REF_PHOTOS - 1, studio.activeRefPhotoIndex));
+      studio.refPhotoSeq = (studio.refPhotoSeq || 0) + 1;
+      studio.refPhotos[targetIdx] = { ...studio.refPhotos[targetIdx], id: `ref-${studio.refPhotoSeq}`, dataUrl, img, name: f.name || '' };
       addedOrReplaced = true;
-      if (files.length > 1) showToast(`最多支持 ${MAX_REF_PHOTOS} 张猫照参考，已替换当前选中猫照`);
+      if (files.length > 1) ui?.showToast?.(`最多支持 ${MAX_REF_PHOTOS} 张猫照参考，已替换当前选中猫照`);
     } else {
       const accepted = files.slice(0, remaining);
-      if (files.length > remaining) showToast(`最多支持放入 ${MAX_REF_PHOTOS} 张自家猫照`);
+      if (files.length > remaining) ui?.showToast?.(`最多支持放入 ${MAX_REF_PHOTOS} 张自家猫照`);
       for (const file of accepted) {
         const dataUrl = await readFileAsDataURL(file, 1024);
         const img = await loadImage(dataUrl);
-        const wasEmpty = state.refPhotos.length === 0;
-        state.refPhotoSeq = (state.refPhotoSeq || 0) + 1;
-        state.refPhotos.push({ id: `ref-${state.refPhotoSeq}`, dataUrl, img, tag: '', name: file.name || '' });
+        const wasEmpty = studio.refPhotos.length === 0;
+        studio.refPhotoSeq = (studio.refPhotoSeq || 0) + 1;
+        studio.refPhotos.push({ id: `ref-${studio.refPhotoSeq}`, dataUrl, img, tag: '', name: file.name || '' });
         addedOrReplaced = true;
-        state.activeRefPhotoIndex = state.refPhotos.length - 1;
+        studio.activeRefPhotoIndex = studio.refPhotos.length - 1;
         if (wasEmpty) {
-          if (!state.colorTouched && $('inp-cat-color')) $('inp-cat-color').value = sampleDominantCatColor(img, '#5A6B5C');
+          if (!studio.colorTouched && $('inp-cat-color')) $('inp-cat-color').value = sampleDominantCatColor(img, '#5A6B5C');
           if ($('inp-cat-name') && !$('inp-cat-name').value.trim()) {
             const clean = (file.name || '').replace(/\.[^.]+$/, '').replace(/[-_0-9]+$/g, '').trim().slice(0, 10);
             if (clean && !/^(img|image|photo|screenshot|wechat|dsc)/i.test(clean)) $('inp-cat-name').value = clean;
@@ -213,65 +192,34 @@ export async function handleRefPhotoFilesPanel(ctx, rawFiles) {
       }
     }
   } catch (err) {
-    showToast(err?.message || '无法读取该猫照，请先转为 JPG 或 PNG 再试');
+    ui?.showToast?.(err?.message || '无法读取该猫照，请先转为 JPG 或 PNG 再试');
   }
-  if (!addedOrReplaced) return;
-  renderRefPhotoSlotPanel(ctx);
-  syncBatchSidePhotoHintPanel(ctx);
-  syncAllPrompts?.(true);
+  if (addedOrReplaced) notifyPhotosMutated(deps);
 }
 
-export function bindRefPhotoSlotPanel(ctx) {
-  const $ = resolveDom(ctx);
-  const { state } = ctx;
-  const [slotWrap, dropEl, multiGrid, inputEl] = [
-    $('ref-photo-slot'), $('ref-dropzone'), $('ref-multi-grid'), $('inp-ref-photo'),
-  ];
+export function bindRefPhotoSlotPanel(deps) {
+  const $ = resolveDom(deps);
+  const { studio } = deps;
+  const [slotWrap, dropEl, multiGrid, inputEl] = [$('ref-photo-slot'), $('ref-dropzone'), $('ref-multi-grid'), $('inp-ref-photo')];
   if (!dropEl || !inputEl) return;
   dropEl.onclick = () => inputEl.click();
-  dropEl.onkeydown = (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      inputEl.click();
-    }
-  };
+  dropEl.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputEl.click(); } };
   for (const target of [dropEl, multiGrid, slotWrap].filter(Boolean)) {
-    target.ondragover = (e) => {
-      e.preventDefault();
-      target.classList.add('is-dragover');
-    };
+    target.ondragover = (e) => { e.preventDefault(); target.classList.add('is-dragover'); };
     target.ondragleave = () => target.classList.remove('is-dragover');
     target.ondrop = async (e) => {
       e.preventDefault();
       e.stopPropagation?.();
       target.classList.remove('is-dragover');
-      await handleRefPhotoFilesPanel(ctx, e.dataTransfer?.files || []);
+      await handleRefPhotoFilesPanel(deps, e.dataTransfer?.files || []);
     };
   }
   inputEl.onchange = async (e) => {
     const picked = Array.from(e.target.files || []);
     e.target.value = '';
-    await handleRefPhotoFilesPanel(ctx, picked);
+    await handleRefPhotoFilesPanel(deps, picked);
   };
-  const tagToggle = $('btn-ref-tag-toggle');
-  if (tagToggle) {
-    tagToggle.onclick = (e) => {
-      e.stopPropagation();
-      state.refTagBarOpen = !state.refTagBarOpen;
-      renderRefPhotoSlotPanel(ctx);
-    };
-  }
-  const addMore = $('btn-ref-add-more');
-  if (addMore) {
-    addMore.onclick = (e) => {
-      e.stopPropagation();
-      inputEl.click();
-    };
-  }
-  if ($('btn-clear-ref')) {
-    $('btn-clear-ref').onclick = (e) => {
-      e.stopPropagation();
-      clearAllRefPhotosPanel(ctx);
-    };
-  }
+  if ($('btn-ref-tag-toggle')) $('btn-ref-tag-toggle').onclick = (e) => { e.stopPropagation(); studio.refTagBarOpen = !studio.refTagBarOpen; renderRefPhotoSlotPanel(deps); };
+  if ($('btn-ref-add-more')) $('btn-ref-add-more').onclick = (e) => { e.stopPropagation(); inputEl.click(); };
+  if ($('btn-clear-ref')) $('btn-clear-ref').onclick = (e) => { e.stopPropagation(); clearAllRefPhotosPanel(deps); };
 }

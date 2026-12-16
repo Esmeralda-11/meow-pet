@@ -20,11 +20,6 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		defer releaseSlot()
 
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return true
-		}
 		var in struct {
 			ImageBase64  string   `json:"imageBase64"`
 			PNGBase64    string   `json:"pngBase64"`
@@ -35,8 +30,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			Rows         int      `json:"rows"`
 			Keys         []string `json:"keys"`
 		}
-		if json.Unmarshal(raw, &in) != nil {
-			writeJSONError(w, http.StatusBadRequest, "参数无效")
+		if !b.decodeReq(w, r, &in) {
 			return true
 		}
 		im, err := decodeNRGBAFromBase64(firstNonEmpty(in.ImageBase64, in.PNGBase64, in.ImageDataURL, in.DataURL))
@@ -63,36 +57,33 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		specs, batchIdx := BatchPoseSpecsSliceForIndex(normBatchIdx, len(cells))
 		outCells := make([]BatchSliceCell, len(cells))
+		anchors := make(map[string]FootAnchor, len(cells))
+		poseImgs := make(map[string]*image.NRGBA, len(cells))
 		for i := 0; i < len(cells); i++ {
 			durl, err := encodePNGDataURL(cells[i])
 			if err != nil {
 				writeJSONError(w, http.StatusInternalServerError, err.Error())
 				return true
 			}
-			key := fmt.Sprintf("cell_%d", i)
-			slotName, label := fmt.Sprintf("格%d", i+1), fmt.Sprintf("动作 %d", i+1)
+			key, slotName, label := fmt.Sprintf("cell_%d", i), fmt.Sprintf("格%d", i+1), fmt.Sprintf("动作 %d", i+1)
 			if i < len(specs) {
 				key, slotName, label = specs[i].Key, specs[i].Slot, specs[i].Label
 			}
 			if i < len(in.Keys) && strings.TrimSpace(in.Keys[i]) != "" {
 				key = CanonicalPoseKey(in.Keys[i])
 			}
+			anchor := ComputeImageFootAnchor(cells[i])
+			ck := firstNonEmpty(CanonicalPoseKey(key), key)
+			anchors[ck], poseImgs[ck] = anchor, cells[i]
 			outCells[i] = BatchSliceCell{
-				Slot:          slotName,
-				Key:           key,
-				Label:         label,
-				PreviewBase64: durl,
+				Slot: slotName, Key: key, Label: label, PreviewBase64: durl,
+				FootY: anchor.FootY, FootL: anchor.FootL, FootR: anchor.FootR,
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":            true,
-			"batchIndex":    batchIdx,
-			"cols":          cols,
-			"rows":          rows,
-			"hadAlpha":      hadAlpha,
-			"bgStripped":    stripped,
-			"dominantColor": domHex,
-			"cells":         outCells,
+			"ok": true, "batchIndex": batchIdx, "cols": cols, "rows": rows,
+			"hadAlpha": hadAlpha, "bgStripped": stripped, "dominantColor": domHex,
+			"cells": outCells, "anchors": anchors, "walkWarning": DetectWalkWarningFromMap(poseImgs),
 		})
 		return true
 
@@ -104,23 +95,14 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		defer releaseSlot()
 
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return true
-		}
 		var in struct {
 			Frames map[string]string `json:"frames"`
 			Poses  []CommitPoseEntry `json:"poses"`
 		}
-		if err := json.Unmarshal(raw, &in); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "参数无效: "+err.Error())
+		if !b.decodeReq(w, r, &in) {
 			return true
 		}
-		type rawPosePair struct {
-			key    string
-			rawImg string
-		}
+		type rawPosePair struct{ key, rawImg string }
 		var pairs []rawPosePair
 		seenRawKey := make(map[string]bool, len(in.Frames)+len(in.Poses))
 		if len(in.Frames) > 0 {
@@ -130,29 +112,25 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			}
 			sort.Strings(frameKeys)
 			for _, k := range frameKeys {
-				key := strings.TrimSpace(k)
-				rawImg := strings.TrimSpace(in.Frames[k])
-				if key == "" || rawImg == "" || seenRawKey[key] {
-					continue
+				key, rawImg := strings.TrimSpace(k), strings.TrimSpace(in.Frames[k])
+				if key != "" && rawImg != "" && !seenRawKey[key] {
+					seenRawKey[key] = true
+					pairs = append(pairs, rawPosePair{key: key, rawImg: rawImg})
 				}
-				seenRawKey[key] = true
-				pairs = append(pairs, rawPosePair{key: key, rawImg: rawImg})
 			}
 		}
 		for i, item := range in.Poses {
-			rawImg := strings.TrimSpace(item.ImageBase64)
+			rawImg, key := strings.TrimSpace(item.ImageBase64), strings.TrimSpace(item.Key)
 			if rawImg == "" {
 				continue
 			}
-			key := strings.TrimSpace(item.Key)
 			if key == "" && i < len(AllBatchPoseSpecs) {
 				key = AllBatchPoseSpecs[i].Key
 			}
-			if key == "" || seenRawKey[key] {
-				continue
+			if key != "" && !seenRawKey[key] {
+				seenRawKey[key] = true
+				pairs = append(pairs, rawPosePair{key: key, rawImg: rawImg})
 			}
-			seenRawKey[key] = true
-			pairs = append(pairs, rawPosePair{key: key, rawImg: rawImg})
 		}
 		if len(pairs) == 0 {
 			writeJSONError(w, http.StatusBadRequest, "请至少传入 1 张动作帧")
@@ -181,24 +159,28 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		normImgs, scales := NormalizeAcrossPoses(poseMap)
 		outFrames := make(map[string]string, len(orderedKeys))
 		outScales := make(map[string]float64, len(orderedKeys))
+		outAnchors := make(map[string]FootAnchor, len(orderedKeys))
+		canonImgs := make(map[string]*image.NRGBA, len(orderedKeys))
 		for _, key := range orderedKeys {
 			durl, err := encodePNGDataURL(normImgs[key])
 			if err != nil {
 				writeJSONError(w, http.StatusInternalServerError, err.Error())
 				return true
 			}
-			sc := math.Round(scales[key]*10000.0) / 10000.0
-			outFrames[key] = durl
-			outScales[key] = sc
-			if ck := CanonicalPoseKey(key); ck != key && outFrames[ck] == "" {
-				outFrames[ck] = durl
-				outScales[ck] = sc
+			sc, anc := math.Round(scales[key]*10000.0)/10000.0, ComputeImageFootAnchor(normImgs[key])
+			outFrames[key], outScales[key], outAnchors[key] = durl, sc, anc
+			if ck := CanonicalPoseKey(key); ck != "" {
+				if ck == key || canonImgs[ck] == nil {
+					canonImgs[ck] = normImgs[key]
+				}
+				if ck != key && outFrames[ck] == "" {
+					outFrames[ck], outScales[ck], outAnchors[ck] = durl, sc, anc
+				}
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":     true,
-			"frames": outFrames,
-			"scales": outScales,
+			"ok": true, "frames": outFrames, "scales": outScales,
+			"anchors": outAnchors, "walkWarning": DetectWalkWarningFromMap(canonImgs),
 		})
 		return true
 
@@ -210,14 +192,8 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		defer releaseSlot()
 
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return true
-		}
 		var req CommitBatchesRequest
-		if err := json.Unmarshal(raw, &req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "提交参数无效: "+err.Error())
+		if !b.decodeReq(w, r, &req) {
 			return true
 		}
 		pack, variant, err := b.controller.Store().CommitBatchesCat(req)
@@ -231,7 +207,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 	case r.Method == http.MethodGet && p == "/api/workshop/cat-poses":
 		packID := strings.TrimSpace(r.URL.Query().Get("packId"))
 		variantID := strings.TrimSpace(r.URL.Query().Get("variantId"))
-		res, err := b.controller.Store().ReadCatPoses(packID, variantID)
+		res, err := b.controller.Store().ReadCatPosesWithAnchors(packID, variantID)
 		if err != nil {
 			writeWorkshopError(w, err)
 			return true
@@ -247,19 +223,13 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		defer releaseSlot()
 
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return true
-		}
 		var in struct {
 			ImageBase64  string `json:"imageBase64"`
 			PNGBase64    string `json:"pngBase64"`
 			ImageDataURL string `json:"imageDataUrl"`
 			DataURL      string `json:"dataUrl"`
 		}
-		if json.Unmarshal(raw, &in) != nil {
-			writeJSONError(w, http.StatusBadRequest, "参数无效")
+		if !b.decodeReq(w, r, &in) {
 			return true
 		}
 		im, err := decodeNRGBAFromBase64(firstNonEmpty(in.ImageBase64, in.PNGBase64, in.ImageDataURL, in.DataURL))
@@ -287,28 +257,18 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return true
 		}
-		sc := math.Round(scales["idle_open"]*10000.0) / 10000.0
+		sc, anchor := math.Round(scales["idle_open"]*10000.0)/10000.0, ComputeImageFootAnchor(aligned)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":            true,
-			"hadAlpha":      hadAlpha,
-			"bgStripped":    stripped,
-			"dominantColor": domHex,
-			"previewUrl":    durl,
-			"width":         aligned.Bounds().Dx(),
-			"height":        aligned.Bounds().Dy(),
-			"scaleApplied":  sc,
+			"ok": true, "hadAlpha": hadAlpha, "bgStripped": stripped, "dominantColor": domHex,
+			"previewUrl": durl, "width": aligned.Bounds().Dx(), "height": aligned.Bounds().Dy(),
+			"scaleApplied": sc, "anchor": anchor,
+			"footY": anchor.FootY, "footL": anchor.FootL, "footR": anchor.FootR, "walkWarning": "",
 		})
 		return true
 
 	case r.Method == http.MethodPost && p == "/api/workshop/import-cat":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return true
-		}
 		var req ImportSingleCatRequest
-		if err := json.Unmarshal(raw, &req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "导入参数无效: "+err.Error())
+		if !b.decodeReq(w, r, &req) {
 			return true
 		}
 		pack, variant, err := b.controller.Store().ImportSingleCat(req)
@@ -327,11 +287,6 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		defer releaseSlot()
 
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return true
-		}
 		var in struct {
 			ImageBase64   string `json:"imageBase64"`
 			PNGBase64     string `json:"pngBase64"`
@@ -339,8 +294,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			DataURL       string `json:"dataUrl"`
 			NormalizeCell bool   `json:"normalizeCell"`
 		}
-		if json.Unmarshal(raw, &in) != nil {
-			writeJSONError(w, http.StatusBadRequest, "参数无效")
+		if !b.decodeReq(w, r, &in) {
 			return true
 		}
 		im, err := decodeNRGBAFromBase64(firstNonEmpty(in.ImageBase64, in.PNGBase64, in.ImageDataURL, in.DataURL))
@@ -365,22 +319,13 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"dataUrl": durl,
-			"width":   outImg.Bounds().Dx(),
-			"height":  outImg.Bounds().Dy(),
+			"ok": true, "dataUrl": durl, "width": outImg.Bounds().Dx(), "height": outImg.Bounds().Dy(),
 		})
 		return true
 
 	case r.Method == http.MethodPost && p == "/api/workshop/import":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return true
-		}
 		var req ImportSpriteRequest
-		if err := json.Unmarshal(raw, &req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "导入参数无效: "+err.Error())
+		if !b.decodeReq(w, r, &req) {
 			return true
 		}
 		pack, variant, err := b.controller.Store().ImportSpriteSheet(req)

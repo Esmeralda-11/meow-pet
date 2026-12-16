@@ -271,8 +271,14 @@
                   <input id="inp-cell-replace" type="file" accept="image/*,.jpg,.jpeg,.jfif,.png,.webp,.gif,.heic,.heif,.avif,.bmp" hidden />
                   <button type="button" id="btn-cell-replace" class="btn btn-xs">替换</button>
                   <button type="button" id="btn-cell-paste" class="btn btn-xs" title="将剪贴板里的单张动作图贴入当前格">粘贴</button>
+                  <button type="button" id="btn-cell-flip" class="btn btn-xs">翻转</button>
+                  <button type="button" id="btn-cell-erase-bg" class="btn btn-xs" aria-pressed="false">补去残底</button>
+                  <button type="button" id="btn-cell-undo" class="btn btn-xs" hidden disabled>撤销</button>
                   <button type="button" id="btn-cell-copy-prompt" class="btn btn-xs">复制单格指令</button>
                   <button type="button" id="btn-cell-clear" class="btn btn-danger btn-xs">清空</button>
+                </div>
+                <div id="cell-refiner-stage" class="refiner-stage" hidden>
+                  <canvas id="cell-refiner-canvas" class="refiner-canvas" width="192" height="208"></canvas>
                 </div>
                 <p id="refiner-status" class="status-msg" hidden></p>
               </div>

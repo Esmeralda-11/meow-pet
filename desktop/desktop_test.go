@@ -1644,9 +1644,10 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 		t.Fatalf("expected updated temporary dir notice in workshop/index.html")
 	}
 	appJS := recReq(http.MethodGet, "/workshop/app.js", "").Body.String()
+	agentsJS := recReq(http.MethodGet, "/workshop/agents-panel.js", "").Body.String()
 	kitJS := recReq(http.MethodGet, "/workshop/prompt-kit.js", "").Body.String()
-	if !strings.Contains(appJS, "更新位置") || !strings.Contains(kitJS, "位置已变动") ||
-		strings.Contains(appJS, "修复路径") || strings.Contains(kitJS, "路径需修复") {
+	if !strings.Contains(agentsJS, "更新位置") || !strings.Contains(kitJS, "位置已变动") ||
+		strings.Contains(appJS, "修复路径") || strings.Contains(agentsJS, "修复路径") || strings.Contains(kitJS, "路径需修复") {
 		t.Fatalf("expected updated friendly labels (位置已变动 / 更新位置) and zero legacy labels in workshop JS")
 	}
 }

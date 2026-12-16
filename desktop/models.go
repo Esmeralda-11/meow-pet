@@ -647,11 +647,21 @@ func IsKnownPoseKey(key string) bool {
 	return false
 }
 
+type FootAnchor struct {
+	FootY       float64 `json:"footY"`
+	FootL       float64 `json:"footL"`
+	FootR       float64 `json:"footR"`
+	WalkWarning string  `json:"walkWarning,omitempty"`
+}
+
 type BatchSliceCell struct {
-	Slot          string `json:"slot"`
-	Key           string `json:"key"`
-	Label         string `json:"label"`
-	PreviewBase64 string `json:"previewBase64"`
+	Slot          string  `json:"slot"`
+	Key           string  `json:"key"`
+	Label         string  `json:"label"`
+	PreviewBase64 string  `json:"previewBase64"`
+	FootY         float64 `json:"footY"`
+	FootL         float64 `json:"footL"`
+	FootR         float64 `json:"footR"`
 }
 
 type CommitPoseEntry struct {
@@ -702,14 +712,19 @@ type CommitBatchesRequest struct {
 }
 
 type CatPosesResponse struct {
-	OK        bool              `json:"ok"`
-	PackID    string            `json:"packId"`
-	VariantID string            `json:"variantId"`
-	Name      string            `json:"name"`
-	Color     string            `json:"color"`
-	Layout    string            `json:"layout"`
-	Frames    map[string]string `json:"frames"`
-	Poses     []string          `json:"poses"`
+	OK          bool                  `json:"ok"`
+	PackID      string                `json:"packId"`
+	VariantID   string                `json:"variantId"`
+	Name        string                `json:"name"`
+	Color       string                `json:"color"`
+	Layout      string                `json:"layout"`
+	Frames      map[string]string     `json:"frames"`
+	Poses       []string              `json:"poses"`
+	Anchors     map[string]FootAnchor `json:"anchors,omitempty"`
+	WalkWarning string                `json:"walkWarning"`
+	FootY       float64               `json:"footY,omitempty"`
+	FootL       float64               `json:"footL,omitempty"`
+	FootR       float64               `json:"footR,omitempty"`
 }
 
 type TrayMenuItem struct {
