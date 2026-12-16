@@ -272,8 +272,8 @@ func TestNormalizePoseCellAndTrayMenu(t *testing.T) {
 	if len(items) != 9 {
 		t.Fatalf("expected 9 refined menu items, got %d: %+v", len(items), items)
 	}
-	if items[0].Title != "切换猫咪" || len(items[0].Submenu) == 0 {
-		t.Fatalf("expected item 1 to be 切换猫咪 with nested submenu, got %+v", items[0])
+	if items[0].Title != "在场猫咪（1 只）" || len(items[0].Submenu) == 0 {
+		t.Fatalf("expected item 1 to be 在场猫咪（1 只） with nested submenu, got %+v", items[0])
 	}
 	if items[1].Title != "打开猫咪工坊…" || items[1].Action != "open_workshop" {
 		t.Fatalf("expected item 2 to be 打开猫咪工坊…, got %+v", items[1])
@@ -282,7 +282,7 @@ func TestNormalizePoseCellAndTrayMenu(t *testing.T) {
 		items[3].Title != "自由走动" || !items[3].Checked ||
 		items[4].Title != "跳上窗口顶边" || !items[4].Checked ||
 		items[5].Title != "隐藏桌面猫咪" ||
-		items[6].Title != "回到桌角" ||
+		items[6].Title != "全部回到桌角" ||
 		!items[7].Sep ||
 		items[8].Title != "退出 MeowPet" {
 		t.Fatalf("unexpected items 3..9: %+v", items[2:])

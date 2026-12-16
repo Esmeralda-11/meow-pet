@@ -750,61 +750,6 @@ func ResolveActiveCatName(snap AppStateSnapshot) string {
 	return "大黑"
 }
 
-func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
-	st := snap.Settings
-	var catSub []TrayMenuItem
-	for pi, p := range snap.Packs {
-		if pi > 0 {
-			catSub = append(catSub, TrayMenuItem{Sep: true})
-		}
-		grpTitle := trimStr(p.SlotLabel)
-		if grpTitle == "" {
-			grpTitle = trimStr(p.Name)
-		}
-		if grpTitle == "" {
-			grpTitle = p.ID
-		}
-		catSub = append(catSub, TrayMenuItem{Title: grpTitle, Disabled: true})
-		for _, v := range p.Variants {
-			catSub = append(catSub, TrayMenuItem{
-				Title:   v.Name,
-				Action:  "cat:" + p.ID + "/" + v.ID,
-				Checked: p.ID == st.PackID && v.ID == st.VariantID,
-			})
-		}
-	}
-
-	hideTitle := "隐藏桌面猫咪"
-	if st.PetHidden {
-		hideTitle = "显示桌面猫咪"
-	}
-
-	items := make([]TrayMenuItem, 0, 10)
-	items = append(items,
-		TrayMenuItem{Title: "切换猫咪", Submenu: catSub},
-		TrayMenuItem{Title: "打开猫咪工坊…", Action: "open_workshop"},
-		TrayMenuItem{Sep: true},
-		TrayMenuItem{Title: "自由走动", Action: "toggle_roam", Checked: st.Roam == "free"},
-		TrayMenuItem{Title: "跳上窗口顶边", Action: "toggle_perch", Checked: st.PerchOnWindows},
-		TrayMenuItem{Title: hideTitle, Action: "toggle_hide"},
-		TrayMenuItem{Title: "回到桌角", Action: "reset_pos"},
-	)
-	if st.ClickThroughLocked {
-		items = append(items, TrayMenuItem{Title: "解除鼠标穿透锁定", Action: "unlock_click_through"})
-	}
-	if snap.Update != nil && snap.Update.HasUpdate && !snap.Update.Dismissed && trimStr(snap.Update.LatestVersion) != "" {
-		items = append(items, TrayMenuItem{
-			Title:  "发现新版本 v" + trimStr(snap.Update.LatestVersion) + "…",
-			Action: "open_update",
-		})
-	}
-	items = append(items,
-		TrayMenuItem{Sep: true},
-		TrayMenuItem{Title: "退出 MeowPet", Action: "quit"},
-	)
-	return items
-}
-
 func trimStr(s string) string {
 	i, j := 0, len(s)
 	for i < j && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {

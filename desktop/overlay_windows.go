@@ -41,6 +41,7 @@ type OverlayHost struct {
 	trayClickTimerActive    bool
 	pendingTrayClickPt      winPoint
 	trayDblClickIgnoreUntil float64
+	menuTargetKey           string
 	hotKeyRegistered        bool
 	hotKeyErr               string
 
@@ -437,7 +438,7 @@ func ctrlWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		} else if wParam == timerTrayClickID {
 			pt := o.pendingTrayClickPt
 			o.killTrayClickTimer()
-			o.showContextMenu(pt.X, pt.Y)
+			o.showContextMenu(pt.X, pt.Y, "")
 		}
 		return 0
 	case wmAppSync:
@@ -858,5 +859,8 @@ func (o *OverlayHost) onCatRightClick(w *winCatWindow) {
 	if !w.hitTestOpaque(lx, ly) {
 		return
 	}
-	o.showContextMenu(pt.X, pt.Y)
+	if w.member != nil && w.member.Actor != nil {
+		w.member.Actor.LastInteractAt = nowSeconds()
+	}
+	o.showContextMenu(pt.X, pt.Y, w.key)
 }

@@ -46,6 +46,7 @@ KNOWN_NEW_FILES=(
   "desktop/win32_api_windows.go" "desktop/display_windows.go" "desktop/render_windows.go"
   "desktop/window_pool_windows.go" "desktop/window_pool_windows_test.go"
   "desktop/hud_windows.go" "desktop/hud_test.go"
+  "desktop/menu.go" "desktop/menu_test.go"
   "workshop/gallery-panel.js" "workshop/agents-panel.js"
   "workshop/stage-panel.js" "workshop/settings-panel.js"
   "workshop/stage-probe.js" "workshop/ref-photo-panel.js" "workshop/studio-panel.js"
@@ -131,6 +132,13 @@ if (( STAGE_NUM >= 4 )); then
     fail "M4 起 Windows 控制宿主严禁使用 HWND_MESSAGE: $hit"
     GATE4_BAD=1
   done < <(grep -rn 'HWND_MESSAGE' desktop/*.go 2>/dev/null || true)
+fi
+if (( STAGE_NUM >= 5 )); then
+  while IFS= read -r hit; do
+    [[ -z "$hit" ]] && continue
+    fail "M5 起禁止旧单选托盘标题 '切换猫咪' 回流至非测试源码: $hit"
+    GATE4_BAD=1
+  done < <(grep -rn '切换猫咪' desktop --include='*.go' --exclude='*_test.go' 2>/dev/null || true)
 fi
 (( GATE4_BAD == 0 )) && pass "4/8 分阶段死符号禁回流门禁通过 ($STAGE)"
 

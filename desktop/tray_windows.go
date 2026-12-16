@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -30,15 +31,7 @@ const (
 	tpmNoNotify    = 0x0080
 	tpmReturnCmd   = 0x0100
 
-	cmdToggleHide         = 1001
-	cmdResetCorner        = 1003
-	cmdToggleRoam         = 1004
-	cmdOpenWorkshop       = 1005
-	cmdQuit               = 1006
-	cmdTogglePerch        = 1009
-	cmdUnlockClickThrough = 1010
-	cmdOpenUpdate         = 1011
-	cmdSelectCatBase      = 2000
+	cmdDynamicMenuBase = 2000
 )
 
 type notifyIconDataW struct {
@@ -201,7 +194,7 @@ func (o *OverlayHost) onTrayMessage(lParam uintptr) {
 		o.killTrayClickTimer()
 		o.trayDblClickIgnoreUntil = 0
 		if pt, ok := getCursorScreenPos(); ok {
-			o.showContextMenu(pt.X, pt.Y)
+			o.showContextMenu(pt.X, pt.Y, "")
 		}
 	case wmLButtonUp:
 		if o.ctrlHwnd == 0 {
@@ -222,7 +215,7 @@ func (o *OverlayHost) onTrayMessage(lParam uintptr) {
 		if r, _, _ := procSetTimer.Call(o.ctrlHwnd, timerTrayClickID, uintptr(delay), 0); r != 0 {
 			o.trayClickTimerActive = true
 		} else {
-			o.showContextMenu(o.pendingTrayClickPt.X, o.pendingTrayClickPt.Y)
+			o.showContextMenu(o.pendingTrayClickPt.X, o.pendingTrayClickPt.Y, "")
 		}
 	case wmLButtonDblClk:
 		o.killTrayClickTimer()
@@ -231,17 +224,53 @@ func (o *OverlayHost) onTrayMessage(lParam uintptr) {
 	}
 }
 
-type catChoice struct {
-	packID    string
-	variantID string
+func appendWinTrayMenuItems(hMenu uintptr, items []TrayMenuItem, actions *[]string) {
+	for _, it := range items {
+		if it.Sep {
+			appendMenuSep(hMenu)
+			continue
+		}
+		if len(it.Submenu) > 0 {
+			hSub, _, _ := procCreatePopupMenu.Call()
+			if hSub == 0 {
+				continue
+			}
+			appendWinTrayMenuItems(hSub, it.Submenu, actions)
+			flags := uintptr(mfPopup)
+			if it.Disabled {
+				flags |= mfGrayed | mfDisabled
+			}
+			appendMenuItem(hMenu, flags, hSub, it.Title)
+			continue
+		}
+		flags := uintptr(mfString)
+		if it.Checked {
+			flags |= mfChecked
+		}
+		cmdID := uintptr(0)
+		if it.Disabled || trimStr(it.Action) == "" {
+			flags |= mfGrayed | mfDisabled
+		} else {
+			cmdID = uintptr(cmdDynamicMenuBase + len(*actions))
+			*actions = append(*actions, it.Action)
+		}
+		appendMenuItem(hMenu, flags, cmdID, it.Title)
+	}
 }
 
-func (o *OverlayHost) showContextMenu(screenX, screenY int32) {
+func (o *OverlayHost) showContextMenu(screenX, screenY int32, targetCatKey string) {
 	if o.ctrlHwnd == 0 {
 		return
 	}
+	target := normalizeCatKey(targetCatKey)
+	o.menuTargetKey = target
 	snap := o.ctrl.StateSnapshot()
-	st := snap.Settings
+	var items []TrayMenuItem
+	if target == "" {
+		items = BuildTrayMenuItems(snap)
+	} else {
+		items = BuildCatContextMenuItems(snap, target)
+	}
 
 	hMenu, _, _ := procCreatePopupMenu.Call()
 	if hMenu == 0 {
@@ -249,71 +278,63 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32) {
 	}
 	defer procDestroyMenu.Call(hMenu)
 
-	hCatMenu, _, _ := procCreatePopupMenu.Call()
-	var choices []catChoice
-	for pi, p := range snap.Packs {
-		if pi > 0 {
-			appendMenuSep(hCatMenu)
-		}
-		appendMenuItem(hCatMenu, mfString|mfGrayed|mfDisabled, 0, firstNonEmpty(p.SlotLabel, p.Name, p.ID))
-		for _, v := range p.Variants {
-			cmdID := uintptr(cmdSelectCatBase + len(choices))
-			choices = append(choices, catChoice{packID: p.ID, variantID: v.ID})
-			appendCheckedItem(hCatMenu, cmdID, v.Name, p.ID == st.PackID && v.ID == st.VariantID, true)
-		}
-	}
-	appendSubMenu(hMenu, hCatMenu, "切换猫咪")
-
-	appendMenuItem(hMenu, mfString, cmdOpenWorkshop, "打开猫咪工坊…")
-	appendMenuSep(hMenu)
-	appendCheckedItem(hMenu, cmdToggleRoam, "自由走动", st.Roam == "free", true)
-	appendCheckedItem(hMenu, cmdTogglePerch, "跳上窗口顶边", st.PerchOnWindows, true)
-	hideTitle := "隐藏桌面猫咪"
-	if st.PetHidden {
-		hideTitle = "显示桌面猫咪"
-	}
-	appendMenuItem(hMenu, mfString, cmdToggleHide, hideTitle)
-	appendMenuItem(hMenu, mfString, cmdResetCorner, "回到桌角")
-	if st.ClickThroughLocked {
-		appendMenuItem(hMenu, mfString, cmdUnlockClickThrough, "解除鼠标穿透锁定")
-	}
-	if snap.Update != nil && snap.Update.HasUpdate && !snap.Update.Dismissed && trimStr(snap.Update.LatestVersion) != "" {
-		appendMenuItem(hMenu, mfString, cmdOpenUpdate, "发现新版本 v"+trimStr(snap.Update.LatestVersion)+"…")
-	}
-	appendMenuSep(hMenu)
-	appendMenuItem(hMenu, mfString, cmdQuit, "退出 MeowPet")
+	actions := make([]string, 0, 16)
+	appendWinTrayMenuItems(hMenu, items, &actions)
 
 	procSetForegroundWindow.Call(o.ctrlHwnd)
 	cmd, _, _ := procTrackPopupMenu.Call(hMenu, tpmReturnCmd|tpmRightButton|tpmNoNotify, uintptr(screenX), uintptr(screenY), 0, o.ctrlHwnd, 0)
 	procPostMessageW.Call(o.ctrlHwnd, wmNull, 0, 0)
-	if cmd != 0 {
-		o.handleMenuCommand(cmd, snap, choices)
+	if idx := int(cmd) - cmdDynamicMenuBase; cmd != 0 && idx >= 0 && idx < len(actions) {
+		o.executeMenuAction(actions[idx])
 	}
 }
 
-func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choices []catChoice) {
-	st := snap.Settings
-	switch cmd {
-	case cmdToggleHide:
-		next := !st.PetHidden
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &next})
-	case cmdResetCorner:
-		o.ctrl.ResetCornerPosition()
-	case cmdUnlockClickThrough:
-		unlock := false
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &unlock})
-	case cmdTogglePerch:
-		next := !st.PerchOnWindows
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PerchOnWindows: &next})
-	case cmdToggleRoam:
-		next := "free"
-		if st.Roam == "free" {
-			next = "off"
+func (o *OverlayHost) resetSingleCatToCorner(targetKey string) {
+	if o == nil || o.fleet == nil || targetKey == "" {
+		return
+	}
+	m := o.fleet.Member(targetKey)
+	if m == nil || m.Actor == nil {
+		return
+	}
+	if o.pool != nil && o.pool.dragging != nil && o.pool.dragging.key == targetKey {
+		m.Actor.Pressing = false
+		procReleaseCapture.Call()
+		o.pool.dragging = nil
+	}
+	mon := o.monitorForDisplayID(m.EffectiveDisplayID)
+	dpi := sanitizeDPIScale(mon.DPIScale)
+	if o.pool != nil {
+		if w := o.pool.byKey[targetKey]; w != nil {
+			w.dpi, w.dispID, w.hMonitor = dpi, mon.ID, mon.HMonitor
 		}
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{Roam: &next})
-	case cmdOpenWorkshop:
+	}
+	wl, wt, wr, wb := physRectToLogical(mon.Work.Left, mon.Work.Top, mon.Work.Right, mon.Work.Bottom, dpi)
+	m.Actor.SetWorkArea(wl, wt, wr, wb)
+	m.ManualWindowPerch = false
+	m.Actor.ResetToBottomRight()
+	nowT := time.Now()
+	o.fleet.MarkAnchorDirty(nowT)
+	if !o.isHidden {
+		o.ensureTimer(16)
+		o.renderScene(o.ctrl.RenderState(), nowT, true)
+	}
+}
+
+func (o *OverlayHost) executeMenuAction(action string) {
+	if ApplyMenuSettingsAction(o.ctrl, action, o.menuTargetKey) {
+		return
+	}
+	if tk, ok := resolveMenuTargetKey(action, "reset_cat", o.menuTargetKey); ok {
+		o.resetSingleCatToCorner(tk)
+		return
+	}
+	switch action {
+	case "reset_pos", "reset_all_pos":
+		o.ctrl.ResetCornerPosition()
+	case "open_workshop":
 		o.openWorkshopURL()
-	case cmdOpenUpdate:
+	case "open_update":
 		u := o.ctrl.SafeUpdateDownloadURL()
 		if strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) != "1" {
 			go func(target string) {
@@ -322,19 +343,8 @@ func (o *OverlayHost) handleMenuCommand(cmd uintptr, snap AppStateSnapshot, choi
 				}
 			}(u)
 		}
-	case cmdQuit:
+	case "quit":
 		o.ctrl.QuitApplication()
-	default:
-		if int(cmd) >= cmdSelectCatBase {
-			idx := int(cmd) - cmdSelectCatBase
-			if idx >= 0 && idx < len(choices) {
-				ch := choices[idx]
-				show := false
-				_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{
-					PackID: &ch.packID, VariantID: &ch.variantID, PetHidden: &show,
-				})
-			}
-		}
 	}
 }
 
@@ -344,22 +354,6 @@ func appendMenuItem(menu, flags, id uintptr, title string) {
 }
 
 func appendMenuSep(menu uintptr) { procAppendMenuW.Call(menu, mfSeparator, 0, 0) }
-
-func appendSubMenu(parent, child uintptr, title string) {
-	ptr, _ := syscall.UTF16PtrFromString(title)
-	procAppendMenuW.Call(parent, mfPopup, child, uintptr(unsafe.Pointer(ptr)))
-}
-
-func appendCheckedItem(menu, id uintptr, title string, checked, enabled bool) {
-	flags := uintptr(mfString)
-	if checked {
-		flags |= mfChecked
-	}
-	if !enabled {
-		flags |= mfGrayed | mfDisabled
-	}
-	appendMenuItem(menu, flags, id, title)
-}
 
 func copyUTF16(dst []uint16, s string) {
 	u, _ := syscall.UTF16FromString(s)

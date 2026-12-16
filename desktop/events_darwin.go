@@ -154,6 +154,8 @@ func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, now
 			if m.Actor != nil {
 				m.Actor.LastInteractAt = nowSec
 			}
+		} else {
+			o.menuTargetWinID, o.menuTargetKey = 0, ""
 		}
 		o.popupMenu(false)
 	}
@@ -176,72 +178,64 @@ func (o *OverlayHost) activateHostOrFallback(rev uint64) {
 	}
 }
 
+func (o *OverlayHost) resetSingleCatToCorner(targetKey string) {
+	if o == nil || o.fleet == nil || targetKey == "" {
+		return
+	}
+	m := o.fleet.Member(targetKey)
+	if m == nil || m.Actor == nil {
+		return
+	}
+	if o.draggingWinID != 0 && o.winToKey[o.draggingWinID] == targetKey {
+		m.Actor.Pressing = false
+		o.draggingWinID = 0
+	}
+	o.refreshScreens()
+	if disp, ok := findDisplayByID(o.displays, m.EffectiveDisplayID); ok {
+		m.Actor.SetWorkArea(disp.Left, disp.Top, disp.Right, disp.Bottom)
+	}
+	m.ManualWindowPerch = false
+	m.Actor.ResetToBottomRight()
+	o.fleet.MarkAnchorDirty(time.Now())
+	o.ensureTimer(16)
+	o.renderFleet(true)
+}
+
 func (o *OverlayHost) executeMenuAction(act string) {
-	st := o.ctrl.RenderState().Settings
-	switch {
-	case act == "toggle_hide":
-		v := !st.PetHidden
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &v})
-	case act == "toggle_lock":
-		v := !st.ClickThroughLocked
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &v})
-	case act == "unlock_click_through":
-		unlock := false
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &unlock})
-	case act == "reset_pos" || act == "reset_all_pos":
+	if ApplyMenuSettingsAction(o.ctrl, act, o.menuTargetKey) {
+		return
+	}
+	if tk, ok := resolveMenuTargetKey(act, "reset_cat", o.menuTargetKey); ok {
+		o.resetSingleCatToCorner(tk)
+		return
+	}
+	switch act {
+	case "reset_pos", "reset_all_pos":
 		o.ctrl.ResetCornerPosition()
-	case act == "reset_cat":
-		if m := o.fleet.Member(o.menuTargetKey); m != nil && m.Actor != nil {
-			m.ManualWindowPerch = false
-			m.Actor.ResetToBottomRight()
-			o.fleet.MarkAnchorDirty(time.Now())
-			o.renderFleet(true)
-		}
-	case act == "set_primary":
-		if parts := strings.SplitN(o.menuTargetKey, "/", 2); len(parts) == 2 {
-			next := upsertPrimaryCatPlacement(st.ActiveCats, parts[0], parts[1])
-			_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ActiveCats: &next})
-		}
-	case act == "remove_cat":
-		if len(st.ActiveCats) > 1 && o.menuTargetKey != "" {
-			kept := make([]ActiveCatPlacement, 0, len(st.ActiveCats)-1)
-			for _, ac := range st.ActiveCats {
-				if CatKey(ac.PackID, ac.VariantID) != o.menuTargetKey {
-					kept = append(kept, ac)
-				}
-			}
-			if len(kept) > 0 {
-				_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ActiveCats: &kept})
-			}
-		}
-	case act == "toggle_perch":
-		v := !st.PerchOnWindows
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PerchOnWindows: &v})
-	case act == "toggle_roam":
-		next := iff(st.Roam == "free", "off", "free")
-		_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{Roam: &next})
-	case act == "open_workshop":
+	case "open_workshop":
 		u := C.CString(fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort()))
 		C.meowDarwinOpenURL(u)
 		C.free(unsafe.Pointer(u))
-	case act == "open_update":
+	case "open_update":
 		if strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) != "1" {
 			u := C.CString(o.ctrl.SafeUpdateDownloadURL())
 			C.meowDarwinOpenURL(u)
 			C.free(unsafe.Pointer(u))
 		}
-	case act == "quit":
+	case "quit":
 		o.ctrl.QuitApplication()
-	case strings.HasPrefix(act, "cat:"):
-		if parts := strings.SplitN(strings.TrimPrefix(act, "cat:"), "/", 2); len(parts) == 2 {
-			p, v, show := parts[0], parts[1], false
-			_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{PackID: &p, VariantID: &v, PetHidden: &show})
-		}
 	}
 }
 
 func (o *OverlayHost) popupMenu(fromStatusItem bool) {
-	jb, _ := json.Marshal(BuildTrayMenuItems(o.ctrl.StateSnapshot()))
+	snap := o.ctrl.StateSnapshot()
+	var items []TrayMenuItem
+	if fromStatusItem || o.menuTargetKey == "" {
+		items = BuildTrayMenuItems(snap)
+	} else {
+		items = BuildCatContextMenuItems(snap, o.menuTargetKey)
+	}
+	jb, _ := json.Marshal(items)
 	cs := C.CString(string(jb))
 	C.meowDarwinShowContextMenu(cs, C.int(iff(fromStatusItem, 1, 0)))
 	C.free(unsafe.Pointer(cs))
