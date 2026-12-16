@@ -59,6 +59,13 @@ export async function ensureProportionDemoLoadedPanel(state, proportionId = stat
   ));
 }
 
+export async function ensureStyleSwatchLoadedPanel(state, styleId = state.styleId) {
+  const preset = getStylePreset(styleId);
+  return loadCachedAsset(state, state.styleSwatchImgs, '_styleSwatchLoadMap', preset.id, () => (
+    loadImage(preset.swatchUrl || '/workshop/style-demos/swatch-cartoon.png', true).catch(() => null)
+  ));
+}
+
 export async function ensureStyleDemoLoadedPanel(state, styleId = state.styleId) {
   const preset = getStylePreset(styleId);
   const img = await loadCachedAsset(state, state.styleDemoImgs, '_styleDemoLoadMap', preset.id, async () => (

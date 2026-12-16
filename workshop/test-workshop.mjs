@@ -898,9 +898,11 @@ test('全量提示词（8 批次 × 3 档头身比 × 8 套画风 + 单图速成
       styleId: 'watercolor',
       refPhotos: [{ tag: 'front' }, { tag: 'closeup' }],
     });
-    assert.equal(splitPrompt.includes('第1栏体型比例素模锁定全身头身比'), true, `${splitPropId} 应包含第1栏体型比例素模映射`);
-    assert.equal(splitPrompt.includes('第2栏画风材质参考仅学习线条笔触与眼部质感'), true, `${splitPropId} 应包含第2栏画风材质参考映射`);
-    assert.equal(splitPrompt.includes('综合第3栏正面真照与第4栏面部特写真照'), true, `${splitPropId} 应包含第3/4栏真照映射`);
+    assert.equal(splitPrompt.includes('左栏上方体型比例素模锁定全身头身比'), true, `${splitPropId} 应包含左栏上方体型比例素模映射`);
+    assert.equal(splitPrompt.includes('下方无猫画风材质球仅学习线条笔触与上色质感'), true, `${splitPropId} 应包含无猫画风材质球映射`);
+    assert.equal(splitPrompt.includes('综合中栏正面真照与右栏面部特写真照'), true, `${splitPropId} 应包含中/右栏超大真照映射`);
+    assert.equal(splitPrompt.includes('左右前腿整条前肢（从肩到爪）'), true, `${splitPropId} 应包含前肢毛色边界硬约束`);
+    assert.equal(splitPrompt.includes('严禁套用对称黑袖子、通天额头白条或凭空添痣'), true, `${splitPropId} 应包含防脑补模板约束`);
   }
 
   // 2. 眨眼不要笑（idle_blink）
@@ -1171,52 +1173,47 @@ test('头身比控件与 styleRefCat 协同、消歧参考图拼合（4 栏单�
     return { ctx, cv: ctx._canvas, texts, draws };
   };
 
-  // (a) 第 1 批（未锁定）+ balanced（默认灵动萌系）：同样走消歧拼合 4 栏 1680×440（proportion-balanced.png + 画风材质参考[上部62%头像方卡] + 正面/特写真照），彻底避免全身示范花纹干扰
+  // (a) 第 1 批（未锁定）+ balanced（默认灵动萌系）：左栏上下叠放素模+无猫材质球、右侧 2 张超大真照（1624×640），彻底消除大黑猫脸污染并放大真猫面积
   const refBalancedB1 = await inspectRef(() => buildCurrentReferenceDataUrl(0, { singleMode: false }));
-  assert.equal(refBalancedB1.cv.width, 1680, 'balanced 4 栏参考图必须扩展为水平单排 1680 宽度');
-  assert.equal(refBalancedB1.cv.height, 440, 'balanced 4 栏参考图高度保持 440，严禁拼成 2×2');
+  assert.equal(refBalancedB1.cv.width, 1644, '左辅助栏(340)+2张超大真照(600×2) 应为 1644 宽大画幅');
+  assert.equal(refBalancedB1.cv.height, 640, '大画幅参考图高度应为 640');
   assert.deepEqual(refBalancedB1.texts, ['体型比例素模', '画风材质参考', '正面真照（正坐）', '面部特写']);
   assert.equal(refBalancedB1.draws.length, 4);
   assert.equal(refBalancedB1.draws[0].img.src, '/workshop/style-demos/proportion-balanced.png');
-  assert.equal(refBalancedB1.draws[1].sy, 0);
-  assert.equal(refBalancedB1.draws[1].sh, Math.round(256 * 0.62));
-  assert.equal(refBalancedB1.draws[1].dw, refBalancedB1.draws[1].dh);
+  assert.equal(refBalancedB1.draws[1].img.src, '/workshop/style-demos/swatch-cartoon.png');
+  assert.equal(refBalancedB1.draws[2].dw > 500, true, '正面真照在大画幅右侧必须获得 >500px 宽度');
 
-  // (b) 第 1 批（未锁定）+ chibi：4 栏水平单排 1680×440（proportion-chibi.png + 画风材质参考[上部62%方卡] + 2 张真照）
+  // (b) 第 1 批（未锁定）+ chibi：左栏素模+无猫材质球、右侧 2 张超大真照（1644×640）
   propSeg.children[0].click(); // chibi
   await new Promise((r) => setTimeout(r, 15));
   const refChibiB1 = await inspectRef(() => buildCurrentReferenceDataUrl(0, { singleMode: false }));
-  assert.equal(refChibiB1.cv.width, 1680, 'chibi 4 栏参考图必须扩展为水平单排 1680 宽度');
-  assert.equal(refChibiB1.cv.height, 440, 'chibi 4 栏参考图高度保持 440，严禁拼成 2×2');
+  assert.equal(refChibiB1.cv.width, 1644);
+  assert.equal(refChibiB1.cv.height, 640);
   assert.deepEqual(refChibiB1.texts, ['体型比例素模', '画风材质参考', '正面真照（正坐）', '面部特写']);
   assert.equal(refChibiB1.draws.length, 4);
   assert.equal(refChibiB1.draws[0].img.src, '/workshop/style-demos/proportion-chibi.png');
-  assert.equal(refChibiB1.draws[1].sy, 0);
-  assert.equal(refChibiB1.draws[1].sh, Math.round(256 * 0.62));
-  assert.equal(refChibiB1.draws[1].dw, refChibiB1.draws[1].dh);
+  assert.equal(refChibiB1.draws[1].img.src, '/workshop/style-demos/swatch-cartoon.png');
 
-  // (c) 第 1 批（未锁定）+ natural：4 栏水平单排 1680×440（proportion-natural.png + 画风材质参考[上部62%方卡] + 2 张真照）
+  // (c) 第 1 批（未锁定）+ natural：左栏素模+无猫材质球、右侧 2 张超大真照（1644×640）
   propSeg.children[2].click(); // natural
   await new Promise((r) => setTimeout(r, 15));
   const refNaturalB1 = await inspectRef(() => buildCurrentReferenceDataUrl(0, { singleMode: false }));
-  assert.equal(refNaturalB1.cv.width, 1680, '4 栏参考图必须扩展为水平单排 1680 宽度');
-  assert.equal(refNaturalB1.cv.height, 440, '4 栏参考图高度保持 440，严禁拼成 2×2');
+  assert.equal(refNaturalB1.cv.width, 1644);
+  assert.equal(refNaturalB1.cv.height, 640);
   assert.deepEqual(refNaturalB1.texts, ['体型比例素模', '画风材质参考', '正面真照（正坐）', '面部特写']);
   assert.equal(refNaturalB1.draws.length, 4);
   assert.equal(refNaturalB1.draws[0].img.src, '/workshop/style-demos/proportion-natural.png');
-  const styleCropOp = refNaturalB1.draws[1];
-  assert.equal(styleCropOp.sy, 0, '画风材质参考必须从顶部开始裁切');
-  assert.equal(styleCropOp.sh, Math.round(256 * 0.62), '画风材质参考必须仅裁切上部约 62% 画面，不露腿长与全身比例');
-  assert.equal(styleCropOp.dw, styleCropOp.dh, '画风材质参考必须裁切为方卡');
+  assert.equal(refNaturalB1.draws[1].img.src, '/workshop/style-demos/swatch-cartoon.png');
 
-  // (d) 单图速成 + natural：同样启用消歧拼合（proportion-natural.png + 画风材质参考 + 真照）
+  // (d) 单图速成 + natural：同样启用无猫材质球大画幅拼合
   propSeg.children[2].click(); // natural
   await new Promise((r) => setTimeout(r, 15));
   const refNaturalSingle = await inspectRef(() => buildCurrentReferenceDataUrl(0, { singleMode: true }));
-  assert.equal(refNaturalSingle.cv.width, 1680);
-  assert.equal(refNaturalSingle.cv.height, 440);
+  assert.equal(refNaturalSingle.cv.width, 1644);
+  assert.equal(refNaturalSingle.cv.height, 640);
   assert.deepEqual(refNaturalSingle.texts, ['体型比例素模', '画风材质参考', '正面真照（正坐）', '面部特写']);
   assert.equal(refNaturalSingle.draws[0].img.src, '/workshop/style-demos/proportion-natural.png');
+  assert.equal(refNaturalSingle.draws[1].img.src, '/workshop/style-demos/swatch-cartoon.png');
 
   // (e) 勾选已有猫 styleRefCat 时，即使先前选了 chibi，也不插入素模栏，保持 3 栏「画风与比例示范」
   propSeg.children[0].click(); // chibi

@@ -63,6 +63,7 @@ export const STYLE_PRESETS = [
     tag: '柔和绒光',
     desc: '顺滑深色轮廓配丝绒柔光渐变与亮泽大眼，百搭耐看',
     demoUrl: '/workshop/style-demos/cartoon.png',
+    swatchUrl: '/workshop/style-demos/swatch-cartoon.png',
     shortStyle: '软萌精绘2D柔和绒光卡通角色立绘，清晰顺滑深色闭合外轮廓，内部为柔和绒毛渐变光影与通透亮泽大眼，轮廓与色块分明，缩至80px小尺寸依然清晰灵动',
   },
   {
@@ -71,6 +72,7 @@ export const STYLE_PRESETS = [
     tag: '清透治愈',
     desc: '细腻暖褐手绘线稿配轻盈通透淡彩与柔和笔触，清新不脏花',
     demoUrl: '/workshop/style-demos/watercolor.png',
+    swatchUrl: '/workshop/style-demos/swatch-watercolor.png',
     shortStyle: '清新治愈2D日系淡彩绘本角色立绘，细腻流畅暖褐手绘笔触闭合勾边，内部以明亮清透的浅淡彩与轻柔彩铅毛流轻染、大面积亮白透气留白，缩至80px小尺寸保持清浅通透质感，不写实、不脏花出界',
   },
   {
@@ -79,6 +81,7 @@ export const STYLE_PRESETS = [
     tag: '手工绒感',
     desc: '无黑线手工羊毛毡玩偶质感配亮黑玻璃珠眼，软糯暖呼呼',
     demoUrl: '/workshop/style-demos/felt.png',
+    swatchUrl: '/workshop/style-demos/swatch-felt.png',
     shortStyle: '无黑线2D平面手工戳针羊毛毡玩偶立绘（非微距摄影），厚实蓬松羊毛绒质感仅在身体内部，亮黑玻璃珠光泽眼，外轮廓利落平整实心闭合，缩至80px小尺寸依然能一眼看出羊毛毡绒感，无散落飞毛',
   },
   {
@@ -87,6 +90,7 @@ export const STYLE_PRESETS = [
     tag: '掌机颗粒',
     desc: '经典掌机硬朗像素精灵，大颗粒分明、小尺寸辨识度最高',
     demoUrl: '/workshop/style-demos/pixel.png',
+    swatchUrl: '/workshop/style-demos/swatch-pixel.png',
     shortStyle: '精致16位2D复古像素游戏精灵图，大颗粒硬朗方块像素与深色1像素清晰闭合外轮廓，无抗锯齿模糊，缩至80px小尺寸仍颗颗分明',
   },
   {
@@ -95,6 +99,7 @@ export const STYLE_PRESETS = [
     tag: '逼真毛发',
     desc: '细腻手绘层次绒毛与温暖立体光影，高度还原毛发质感',
     demoUrl: '/workshop/style-demos/realistic.png',
+    swatchUrl: '/workshop/style-demos/swatch-realistic.png',
     shortStyle: '细腻写实2D手绘宠物插画角色立绘，丰富层次暖色毛发笔触与立体自然光影，无黑色卡通粗描边，明暗对比清晰耐看，缩至80px小尺寸仍保留丝滑写实毛流质感，外边缘干净利落无杂毛与白边',
   },
   {
@@ -103,6 +108,7 @@ export const STYLE_PRESETS = [
     tag: '赛璐璐光',
     desc: '日系动画电影硬边明暗二分与星光宝石眼，灵动有神',
     demoUrl: '/workshop/style-demos/anime.png',
+    swatchUrl: '/workshop/style-demos/swatch-anime.png',
     shortStyle: '日系动画电影2D赛璐璐角色立绘，干净利落细线闭合勾边，硬边明暗二分色块光影与超大高光星光宝石眼，缩至80px小尺寸眼神与赛璐璐色块清晰利落',
   },
   {
@@ -111,6 +117,7 @@ export const STYLE_PRESETS = [
     tag: '油画棒感',
     desc: '粗犷鲜明的油画棒厚涂颗粒笔触，童趣手绘感十足',
     demoUrl: '/workshop/style-demos/crayon.png',
+    swatchUrl: '/workshop/style-demos/swatch-crayon.png',
     shortStyle: '温暖童趣2D油画棒蜡笔绘本角色立绘，粗犷鲜明的厚涂蜡笔颗粒笔触与明快冷暖叠色仅限身体内部，柔和深色闭合外轮廓，缩至80px小尺寸仍能看出鲜明油画棒肌理，无散落粉尘',
   },
   {
@@ -119,6 +126,7 @@ export const STYLE_PRESETS = [
     tag: '清雅写意',
     desc: '松烟浓淡晕染配宣纸留白与淡彩青玉眼，东方清雅气韵',
     demoUrl: '/workshop/style-demos/ink.png',
+    swatchUrl: '/workshop/style-demos/swatch-ink.png',
     shortStyle: '东方国风清雅工笔兼写意水墨2D角色立绘，流畅松烟浓淡墨韵与干笔韵律自然收边（无生硬粗黑死线），胸腹大片通透宣纸留白配淡雅浅赭石点彩与清雅青玉眼眸，缩至80px小尺寸水墨留白气韵分明，无墨点飞溅出界',
   },
   {
@@ -127,6 +135,7 @@ export const STYLE_PRESETS = [
     tag: '自由填写',
     desc: '输入任意画风词（如厚涂油画、针织毛线），要白边可直接写明',
     demoUrl: '/workshop/style-demos/cartoon.png',
+    swatchUrl: '/workshop/style-demos/swatch-cartoon.png',
     shortStyle: '',
   },
 ];
@@ -812,20 +821,21 @@ function buildReferenceLine({
 
   if (splitPropAndStyle) {
     if (!effHasPhoto) {
-      return `参考：左栏体型比例素模锁定全身头身比与胖瘦轮廓，右栏画风材质参考仅学习线条笔触与上色质感（勿照搬示范毛色），画${subject}，${dontCopy}`;
+      return `参考：左栏体型比例素模锁定全身头身比与胖瘦轮廓，右栏无猫画风材质球仅学习线条笔触与上色质感，画${subject}，${dontCopy}`;
     }
+    const antiTemplate = '逐部位还原真实额头毛色、嘴周下巴、胸腹白毛范围与左右前腿整条前肢（从肩到爪）及后腿毛色边界（严禁套用对称黑袖子、通天额头白条或凭空添痣）';
     if (pickedPhotos.length >= 2) {
       const [mid, right] = pickedPhotos;
       const midDesc = describePhotoTag(mid?.tag);
       const rightDesc = describePhotoTag(right?.tag);
       const bothCloseup = mid?.tag === 'closeup' && right?.tag === 'closeup';
-      const detail = bothCloseup ? '眼色与面部毛色斑块细节' : '全身正面花纹、面部毛色斑块、眼色与四爪毛色细节';
-      return `参考：第1栏体型比例素模锁定全身头身比，第2栏画风材质参考仅学习线条笔触与眼部质感（勿照搬示范毛色），综合第3栏${midDesc}与第4栏${rightDesc}还原猫咪${detail}，${dontCopy}`;
+      const detail = bothCloseup ? '眼色与面部毛色斑块细节（严禁凭空添痣或通天白条）' : antiTemplate;
+      return `参考：左栏上方体型比例素模锁定全身头身比、下方无猫画风材质球仅学习线条笔触与上色质感；综合中栏${midDesc}与右栏${rightDesc}，${detail}，${dontCopy}`;
     }
     const ph = pickedPhotos[0] || { tag: '' };
     const photoDesc = describePhotoTag(ph.tag);
-    const detail = describePhotoRestoreTarget(ph.tag);
-    return `参考：第1栏体型比例素模锁定全身头身比，第2栏画风材质参考仅学习线条笔触与眼部质感（勿照搬示范毛色），严格按第3栏${photoDesc}还原猫咪${detail}，${dontCopy}`;
+    const detail = ph.tag === 'closeup' ? '精准还原眼色与面部毛色斑块细节（严禁凭空添痣或通天白条）' : antiTemplate;
+    return `参考：左栏上方体型比例素模锁定全身头身比、下方无猫画风材质球仅学习线条笔触与上色质感；严格按右栏${photoDesc}，${detail}，${dontCopy}`;
   }
 
   if (!effHasPhoto) {
@@ -1409,6 +1419,46 @@ function renderReferenceColumns(cv, cols) {
   return cv.toDataURL('image/png');
 }
 
+function renderStackedSplitReference(cv, { propCol, swatchCol, photoCols }) {
+  const photos = photoCols.slice(0, 2);
+  const leftW = 340, photoW = 600, gap = 24, padX = 28;
+  cv.width = padX * 2 + leftW + photos.length * (gap + photoW);
+  cv.height = 640;
+  const font = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+  const ctx = cv.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.fillStyle = REF_CANVAS_BG;
+  ctx.fillRect(0, 0, cv.width, cv.height);
+
+  // 左侧辅助栏：上格奶白体型素模 + 下格无猫画风材质球，不抢占真照像素空间
+  ctx.fillStyle = REF_LABEL_COLOR;
+  ctx.font = `600 15px ${font}`;
+  ctx.fillText(propCol.label, padX + 8, 34);
+  if (propCol.img) {
+    drawContain(ctx, propCol.img, padX, 46, leftW, 258, 12);
+  } else if (propCol.fallbackProportionId) {
+    drawFallbackProportionMannequin(ctx, propCol.fallbackProportionId, padX, 46, leftW, 258);
+  }
+
+  ctx.fillStyle = REF_LABEL_COLOR;
+  ctx.fillText(swatchCol.label, padX + 8, 342);
+  if (swatchCol.cropUpperRatio) {
+    drawUpperStyleSquareCard(ctx, swatchCol.img, padX, 354, leftW, 258, 16, swatchCol.cropUpperRatio);
+  } else if (swatchCol.img) {
+    drawContain(ctx, swatchCol.img, padX, 354, leftW, 258, 18);
+  }
+
+  // 右侧超大真照区（每张 600×560，确保横屏猫照的前肢与面部毛色边界清晰可读）
+  photos.forEach((pCol, idx) => {
+    const px = padX + leftW + gap + idx * (photoW + gap);
+    ctx.fillStyle = REF_LABEL_COLOR;
+    ctx.fillText(pCol.label, px + 8, 34);
+    if (pCol.img) drawContain(ctx, pCol.img, px, 48, photoW, 566, 12);
+  });
+  return cv.toDataURL('image/png');
+}
+
 export function composeReferencePngDataUrl({
   batchIndex = 0,
   cellKey = '',
@@ -1417,6 +1467,7 @@ export function composeReferencePngDataUrl({
   proportionImg = null,
   styleRefCat = null,
   demoImg = null,
+  swatchImg = null,
   userPhotoImg = null,
   userPhotos = [],
   refPhotos = [],
@@ -1456,9 +1507,9 @@ export function composeReferencePngDataUrl({
     const styleCol = hasLocked
       ? { img: normLocked[0].img, label: normLocked[0].label }
       : {
-        img: demoImg,
+        img: !styleRefCat ? (swatchImg || demoImg) : demoImg,
         label: !styleRefCat ? '画风材质参考' : '画风与比例示范',
-        cropUpperRatio: !styleRefCat ? STYLE_UPPER_CROP_RATIO : 0,
+        cropUpperRatio: (!styleRefCat && !swatchImg) ? STYLE_UPPER_CROP_RATIO : 0,
       };
     const supp = pickedPhotos[0] || null;
     const photoCol = supp ? { img: supp.img, label: formatPhotoShortLabel(supp.tag) } : null;
@@ -1498,34 +1549,35 @@ export function composeReferencePngDataUrl({
 
   const propPreset = getProportionPreset(proportionId);
   const splitPropAndStyle = !styleRefCat;
-  const cols = [];
+  const photoCols = pickedPhotos.slice(0, 2).map((ph) => ({
+    img: ph.img,
+    label: formatPhotoShortLabel(ph.tag),
+    pad: 14,
+  }));
 
   if (splitPropAndStyle) {
-    cols.push({
+    const propCol = {
       img: proportionImg || null,
       fallbackProportionId: propPreset.id,
       label: '体型比例素模',
       pad: 20,
-    });
-    cols.push({
-      img: demoImg,
+    };
+    const swatchCol = {
+      img: swatchImg || demoImg,
       label: '画风材质参考',
       pad: 20,
-      cropUpperRatio: STYLE_UPPER_CROP_RATIO,
-    });
-  } else {
-    cols.push({
-      img: demoImg,
-      label: '画风与比例示范',
-      pad: 20,
-    });
+      cropUpperRatio: swatchImg ? 0 : STYLE_UPPER_CROP_RATIO,
+    };
+    if (photoCols.length > 0) {
+      return renderStackedSplitReference(cv, { propCol, swatchCol, photoCols });
+    }
+    return renderReferenceColumns(cv, [propCol, swatchCol]);
   }
 
-  for (const ph of pickedPhotos.slice(0, 2)) {
-    cols.push({ img: ph.img, label: formatPhotoShortLabel(ph.tag), pad: 14 });
-  }
-
-  return renderReferenceColumns(cv, cols);
+  return renderReferenceColumns(cv, [
+    { img: demoImg, label: '画风与比例示范', pad: 20 },
+    ...photoCols,
+  ]);
 }
 
 export async function copyTextSafe(text) {

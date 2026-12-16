@@ -248,15 +248,24 @@ export function renderGalleryPanel(ctx = {}) {
   if (restoreBtn) restoreBtn.hidden = hasDahei;
 
   for (const pack of ordered) {
+    const renameBtn = !pack.isTemplate && h('button', {
+      type: 'button',
+      className: 'shelf-rename-btn',
+      title: '修改分组名称',
+      'aria-label': `修改分组「${pack.slotLabel || pack.name || pack.id}」名称`,
+      onclick: async () => {
+        const next = await openDialog({ title: '修改分组名称', defaultValue: pack.name, okText: '保存' });
+        if (next && next !== pack.name) { await postJson('/api/workshop/pack/rename', { packId: pack.id, name: next }); syncState?.(); }
+      },
+    });
+    if (renameBtn) {
+      renameBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.6 2.4a1.6 1.6 0 0 1 2.2 2.2L5.6 12.8 2.4 13.6l.8-3.2 8.4-8Z"/></svg>';
+    }
     const head = h('div', { className: 'shelf-head' },
-      h('div', { className: 'shelf-title-wrap' }, h('h2', { className: 'shelf-title' }, pack.slotLabel || pack.name || pack.id)),
-      !pack.isTemplate && h('button', {
-        type: 'button', className: 'btn btn-ghost btn-xs',
-        onclick: async () => {
-          const next = await openDialog({ title: '修改分组名称', defaultValue: pack.name, okText: '保存' });
-          if (next && next !== pack.name) { await postJson('/api/workshop/pack/rename', { packId: pack.id, name: next }); syncState?.(); }
-        },
-      }, '改组名')
+      h('div', { className: 'shelf-title-wrap' },
+        h('h2', { className: 'shelf-title' }, pack.slotLabel || pack.name || pack.id),
+        renameBtn
+      )
     );
 
     const grid = h('div', { className: 'cat-grid' });

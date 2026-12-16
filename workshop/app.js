@@ -48,6 +48,7 @@ import {
   isPreviewModeUploadedPanel,
   ensureStyleRefCatLoadedPanel,
   ensureProportionDemoLoadedPanel,
+  ensureStyleSwatchLoadedPanel,
   ensureStyleDemoLoadedPanel,
   ensureDemoThumbLoadedPanel,
   getActiveStyleDemoImg,
@@ -173,7 +174,7 @@ export const state = {
   createMode: 'batches', editingCat: null,
   proportionId: DEFAULT_PROPORTION_ID, proportionDemoImgs: {},
   styleId: 'cartoon', colorTouched: false,
-  styleRefCat: null, styleRefCatImgs: {}, styleDemoImgs: {},
+  styleRefCat: null, styleRefCatImgs: {}, styleDemoImgs: {}, styleSwatchImgs: {},
   refPhotos: [], activeRefPhotoIndex: 0, refTagBarOpen: false, refPhotoSeq: 0,
   refPhotoUrl: '', refPhotoImg: null, demoThumbImg: null,
   activeBatch: 0, activeExtBatch: 3,
@@ -522,6 +523,7 @@ function reconcileStyleRefCatWithPacks() {
 
 export const ensureStyleRefCatLoaded = (refCat = state.styleRefCat) => ensureStyleRefCatLoadedPanel(state, refCat);
 export const ensureProportionDemoLoaded = (proportionId = state.proportionId) => ensureProportionDemoLoadedPanel(state, proportionId);
+export const ensureStyleSwatchLoaded = (styleId = state.styleId) => ensureStyleSwatchLoadedPanel(state, styleId);
 export const ensureStyleDemoLoaded = (styleId = state.styleId) => ensureStyleDemoLoadedPanel(state, styleId);
 export const ensureDemoThumbLoaded = (styleId = state.styleId) => ensureDemoThumbLoadedPanel(state, styleId);
 
@@ -729,10 +731,11 @@ export const buildCurrentReferenceDataUrl = async (forBatchIndex = state.activeB
   const lockedFrames = isSingle ? [] : pickLockedReferenceFrames(effBatch);
   const hasLocked = (effBatch > 0 || isEditingLocked) && lockedFrames.length >= 1;
   const effProp = getProportionPreset(state.proportionId).id;
-  const needPropImg = !hasLocked && !state.styleRefCat;
-  const [demoImg, proportionImg] = await Promise.all([
+  const needSplitRef = !hasLocked && !state.styleRefCat;
+  const [demoImg, proportionImg, swatchImg] = await Promise.all([
     ensureDemoThumbLoaded(state.styleId),
-    needPropImg ? ensureProportionDemoLoaded(effProp) : Promise.resolve(null),
+    needSplitRef ? ensureProportionDemoLoaded(effProp) : Promise.resolve(null),
+    needSplitRef ? ensureStyleSwatchLoaded(state.styleId) : Promise.resolve(null),
   ]);
   const mirrorGuideFrames = effBatch === 6
     ? ['walk_right_0', 'walk_right_1', 'walk_right_2', 'walk_right_3', 'walk_right_4', 'walk_right_5', 'walk_right_6', 'walk_right_7']
@@ -740,7 +743,7 @@ export const buildCurrentReferenceDataUrl = async (forBatchIndex = state.activeB
     : [];
   return composeReferencePngDataUrl({
     batchIndex: effBatch, cellKey, catName: $('inp-cat-name').value,
-    proportionId: effProp, proportionImg, styleRefCat: state.styleRefCat, demoImg,
+    proportionId: effProp, proportionImg, styleRefCat: state.styleRefCat, demoImg, swatchImg,
     userPhotos: state.refPhotos, userPhotoImg: state.refPhotos[0]?.img || state.refPhotoImg,
     lockedFrames, mirrorGuideFrames, isEditingLocked,
   });
