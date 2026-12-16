@@ -3,343 +3,31 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
-	"image"
-	"image/png"
 	"math"
 	"os"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
-
-	xdraw "golang.org/x/image/draw"
-	"golang.org/x/sys/windows"
 )
 
 var (
-	user32   = windows.NewLazySystemDLL("user32.dll")
-	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
-	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
-	shell32  = windows.NewLazySystemDLL("shell32.dll")
-	shcore   = windows.NewLazySystemDLL("shcore.dll")
-	advapi32 = windows.NewLazySystemDLL("advapi32.dll")
-	dwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
-
-	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
-	procSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
-	procGetDpiForWindow               = user32.NewProc("GetDpiForWindow")
-	procGetDpiForSystem               = user32.NewProc("GetDpiForSystem")
-	procSetProcessDpiAwareness        = shcore.NewProc("SetProcessDpiAwareness")
-	procGetDpiForMonitor              = shcore.NewProc("GetDpiForMonitor")
-	procGetDeviceCaps                 = gdi32.NewProc("GetDeviceCaps")
-
-	procRegisterClassExW         = user32.NewProc("RegisterClassExW")
-	procRegisterWindowMessageW   = user32.NewProc("RegisterWindowMessageW")
-	procCreateWindowExW          = user32.NewProc("CreateWindowExW")
-	procDestroyWindow            = user32.NewProc("DestroyWindow")
-	procDefWindowProcW           = user32.NewProc("DefWindowProcW")
-	procGetMessageW              = user32.NewProc("GetMessageW")
-	procTranslateMessage         = user32.NewProc("TranslateMessage")
-	procDispatchMessageW         = user32.NewProc("DispatchMessageW")
-	procPostMessageW             = user32.NewProc("PostMessageW")
-	procPostQuitMessage          = user32.NewProc("PostQuitMessage")
-	procShowWindow               = user32.NewProc("ShowWindow")
-	procUpdateLayeredWindow      = user32.NewProc("UpdateLayeredWindow")
-	procGetWindowLongPtrW        = user32.NewProc("GetWindowLongPtrW")
-	procSetWindowLongPtrW        = user32.NewProc("SetWindowLongPtrW")
-	procSystemParametersInfoW    = user32.NewProc("SystemParametersInfoW")
-	procGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
-	procMonitorFromPoint         = user32.NewProc("MonitorFromPoint")
-	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
-	procSetTimer                 = user32.NewProc("SetTimer")
-	procKillTimer                = user32.NewProc("KillTimer")
-	procSetCapture               = user32.NewProc("SetCapture")
-	procReleaseCapture           = user32.NewProc("ReleaseCapture")
-	procGetCursorPos             = user32.NewProc("GetCursorPos")
-	procGetDoubleClickTime       = user32.NewProc("GetDoubleClickTime")
-	procRegisterHotKey           = user32.NewProc("RegisterHotKey")
-	procUnregisterHotKey         = user32.NewProc("UnregisterHotKey")
-	procLoadCursorW              = user32.NewProc("LoadCursorW")
-	procLoadIconW                = user32.NewProc("LoadIconW")
-	procCreateIconFromResourceEx = user32.NewProc("CreateIconFromResourceEx")
-	procDestroyIcon              = user32.NewProc("DestroyIcon")
-	procCreatePopupMenu          = user32.NewProc("CreatePopupMenu")
-	procAppendMenuW              = user32.NewProc("AppendMenuW")
-	procTrackPopupMenu           = user32.NewProc("TrackPopupMenu")
-	procDestroyMenu              = user32.NewProc("DestroyMenu")
-	procSetForegroundWindow      = user32.NewProc("SetForegroundWindow")
-	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
-	procGetWindowRect            = user32.NewProc("GetWindowRect")
-	procIsWindow                 = user32.NewProc("IsWindow")
-	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
-	procIsIconic                 = user32.NewProc("IsIconic")
-	procIsZoomed                 = user32.NewProc("IsZoomed")
-	procGetClassNameW            = user32.NewProc("GetClassNameW")
-	procGetDC                    = user32.NewProc("GetDC")
-	procReleaseDC                = user32.NewProc("ReleaseDC")
-	procDrawTextW                = user32.NewProc("DrawTextW")
-
-	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
-	procDeleteDC           = gdi32.NewProc("DeleteDC")
-	procCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
-	procSelectObject       = gdi32.NewProc("SelectObject")
-	procDeleteObject       = gdi32.NewProc("DeleteObject")
-	procCreateFontW        = gdi32.NewProc("CreateFontW")
-	procGetTextFaceW       = gdi32.NewProc("GetTextFaceW")
-	procSetBkMode          = gdi32.NewProc("SetBkMode")
-	procSetTextColor       = gdi32.NewProc("SetTextColor")
-
-	procGetModuleHandleW      = kernel32.NewProc("GetModuleHandleW")
-	procShellNotifyIconW      = shell32.NewProc("Shell_NotifyIconW")
-	procShellExecuteW         = shell32.NewProc("ShellExecuteW")
-	procRegGetValueW          = advapi32.NewProc("RegGetValueW")
-	procDwmGetWindowAttribute = dwmapi.NewProc("DwmGetWindowAttribute")
-)
-
-const (
-	wsPopup          = 0x80000000
-	wsExTopmost      = 0x00000008
-	wsExTransparent  = 0x00000020
-	wsExToolWindow   = 0x00000080
-	wsExLayered      = 0x00080000
-	wsExNoActivate   = 0x08000000
-	swHide           = 0
-	swShowNormal     = 1
-	swShowNoActivate = 4
-
-	gwlExStyle = ^uintptr(19)
-
-	wmNull           = 0x0000
-	wmDestroy        = 0x0002
-	wmSettingChange  = 0x001A
-	wmDisplayChange  = 0x007E
-	wmNcHitTest      = 0x0084
-	wmTimer          = 0x0113
-	wmMouseMove      = 0x0200
-	wmLButtonDown    = 0x0201
-	wmLButtonUp      = 0x0202
-	wmLButtonDblClk  = 0x0203
-	wmRButtonUp      = 0x0205
-	wmCaptureChanged = 0x0215
-	wmDpiChanged     = 0x02E0
-	wmHotKey         = 0x0312
-	wmAppSync        = 0x8001
-	wmAppQuit        = 0x8002
-	wmAppResetPos    = 0x8003
-	wmTrayCallback   = 0x8010
-
-	htTransparent = ^uintptr(0)
-	htClient      = uintptr(1)
-
-	spiGetWorkArea          = 0x0030
-	smCxSmIcon              = 49
-	smXVirtualScreen        = 76
-	smYVirtualScreen        = 77
-	smCXVirtualScreen       = 78
-	smCYVirtualScreen       = 79
-	monitorDefaultToNearest = 2
-	mdtEffectiveDpi         = 0
-	ulwAlpha                = 0x00000002
-	dibRGBColors            = 0
-	biRGB                   = 0
-
-	dwmwaExtendedFrameBounds = 9
-	dwmwaCloaked             = 14
-
-	dtLeft        = 0x00000000
-	dtCenter      = 0x00000001
-	dtVCenter     = 0x00000004
-	dtWordBreak   = 0x00000010
-	dtSingleLine  = 0x00000020
-	dtCalcRect    = 0x00000400
-	dtNoPrefix    = 0x00000800
-	dtEditControl = 0x00002000
-	dtEndEllipsis = 0x00008000
-
-	hkeyCurrentUser = uintptr(0x80000001)
-	rrfRtRegDword   = uintptr(0x00000010)
-
-	modAlt           = 0x0001
-	modShift         = 0x0004
-	modNoRepeat      = 0x4000
-	vkW              = 0x57
-	hotKeyID         = 1
-	timerTickID      = 1
-	timerTrayClickID = 2
-
-	maxOverlayCanvasSide = 2800
-)
-
-type wndClassExW struct {
-	cbSize        uint32
-	style         uint32
-	lpfnWndProc   uintptr
-	cbClsExtra    int32
-	cbWndExtra    int32
-	hInstance     uintptr
-	hIcon         uintptr
-	hCursor       uintptr
-	hbrBackground uintptr
-	lpszMenuName  *uint16
-	lpszClassName *uint16
-	hIconSm       uintptr
-}
-
-type winPoint struct{ X, Y int32 }
-type winSize struct{ CX, CY int32 }
-type winRect struct{ Left, Top, Right, Bottom int32 }
-
-type monitorInfo struct {
-	cbSize    uint32
-	rcMonitor winRect
-	rcWork    winRect
-	dwFlags   uint32
-}
-
-type winMsg struct {
-	hwnd    uintptr
-	message uint32
-	wParam  uintptr
-	lParam  uintptr
-	time    uint32
-	pt      winPoint
-}
-
-type bitmapInfoHeader struct {
-	biSize          uint32
-	biWidth         int32
-	biHeight        int32
-	biPlanes        uint16
-	biBitCount      uint16
-	biCompression   uint32
-	biSizeImage     uint32
-	biXPelsPerMeter int32
-	biYPelsPerMeter int32
-	biClrUsed       uint32
-	biClrImportant  uint32
-}
-
-type bitmapInfo struct {
-	bmiHeader bitmapInfoHeader
-	bmiColors [1]uint32
-}
-
-type blendFunction struct {
-	BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat byte
-}
-
-type dibSurface struct {
-	dc, bmp, oldBmp uintptr
-	w, h            int
-	pixels          []byte
-}
-
-type logicalBounds struct {
-	left, top, right, bottom float64
-	valid                    bool
-}
-
-func newDIBSurface(w, h int) *dibSurface {
-	w = clampInt(w, 1, maxOverlayCanvasSide)
-	h = clampInt(h, 1, maxOverlayCanvasSide)
-	screenDC, _, _ := procGetDC.Call(0)
-	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
-	if screenDC != 0 {
-		procReleaseDC.Call(0, screenDC)
-	}
-	if memDC == 0 {
-		return nil
-	}
-
-	var bi bitmapInfo
-	bi.bmiHeader.biSize = uint32(unsafe.Sizeof(bi.bmiHeader))
-	bi.bmiHeader.biWidth = int32(w)
-	bi.bmiHeader.biHeight = int32(-h)
-	bi.bmiHeader.biPlanes = 1
-	bi.bmiHeader.biBitCount = 32
-	bi.bmiHeader.biCompression = biRGB
-
-	var bits unsafe.Pointer
-	hbmp, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
-	if hbmp == 0 || bits == nil {
-		if hbmp != 0 {
-			procDeleteObject.Call(hbmp)
-		}
-		procDeleteDC.Call(memDC)
-		return nil
-	}
-	old, _, _ := procSelectObject.Call(memDC, hbmp)
-	pix := unsafe.Slice((*byte)(bits), w*h*4)
-	return &dibSurface{dc: memDC, bmp: hbmp, oldBmp: old, w: w, h: h, pixels: pix}
-}
-
-func (s *dibSurface) valid() bool {
-	return s != nil && s.dc != 0 && s.bmp != 0 && s.w > 0 && s.h > 0 &&
-		s.w <= maxOverlayCanvasSide && s.h <= maxOverlayCanvasSide &&
-		len(s.pixels) >= s.w*s.h*4
-}
-
-func (s *dibSurface) destroy() {
-	if s == nil {
-		return
-	}
-	if s.dc != 0 && s.oldBmp != 0 {
-		procSelectObject.Call(s.dc, s.oldBmp)
-	}
-	if s.bmp != 0 {
-		procDeleteObject.Call(s.bmp)
-	}
-	if s.dc != 0 {
-		procDeleteDC.Call(s.dc)
-	}
-	s.dc, s.bmp, s.oldBmp, s.w, s.h, s.pixels = 0, 0, 0, 0, 0, nil
-}
-
-func blendSurfacePixel(s *dibSurface, x, y int, r, g, b, a uint8) {
-	if a == 0 || !s.valid() || x < 0 || y < 0 || x >= s.w || y >= s.h {
-		return
-	}
-	idx := (y*s.w + x) * 4
-	pix := s.pixels
-	sa := uint32(a)
-	inv := 255 - sa
-	sb, sg, sr := (uint32(b)*sa+127)/255, (uint32(g)*sa+127)/255, (uint32(r)*sa+127)/255
-	pix[idx+0] = uint8(minUint32(255, sb+(uint32(pix[idx+0])*inv+127)/255))
-	pix[idx+1] = uint8(minUint32(255, sg+(uint32(pix[idx+1])*inv+127)/255))
-	pix[idx+2] = uint8(minUint32(255, sr+(uint32(pix[idx+2])*inv+127)/255))
-	pix[idx+3] = uint8(minUint32(255, sa+(uint32(pix[idx+3])*inv+127)/255))
-}
-
-func drawSurfaceCircle(s *dibSurface, cx, cy int, radius float64, r, g, b, a uint8) {
-	if !s.valid() {
-		return
-	}
-	x0, x1 := maxInt(0, int(math.Floor(float64(cx)-radius-1))), minInt(s.w-1, int(math.Ceil(float64(cx)+radius+1)))
-	y0, y1 := maxInt(0, int(math.Floor(float64(cy)-radius-1))), minInt(s.h-1, int(math.Ceil(float64(cy)+radius+1)))
-	for y := y0; y <= y1; y++ {
-		for x := x0; x <= x1; x++ {
-			if cov := clampFloat(radius+0.5-math.Hypot(float64(x-cx), float64(y-cy)), 0, 1); cov > 0 {
-				blendSurfacePixel(s, x, y, r, g, b, uint8(math.Round(cov*float64(a))))
-			}
-		}
-	}
-}
-
-var (
-	activeOverlayMu sync.Mutex
-	activeOverlay   *OverlayHost
+	activeOverlayMu     sync.Mutex
+	activeOverlay       *OverlayHost
+	ctrlWndClassOnce    sync.Once
+	ctrlWndProcCallback uintptr
 )
 
 type OverlayHost struct {
 	ctrl                    *AppController
-	hwnd                    uintptr
-	hwndAtomic              atomic.Uintptr
+	ctrlHwnd                uintptr
+	ctrlHwndAtomic          atomic.Uintptr
 	hInst                   uintptr
+	fleet                   *CatFleet
+	pool                    *winCatPool
 	hudWin                  *winHUDWindow
 	hudTracker              HUDTracker
 	wmTaskbarCreated        uint32
@@ -355,216 +43,129 @@ type OverlayHost struct {
 	trayDblClickIgnoreUntil float64
 	hotKeyRegistered        bool
 	hotKeyErr               string
-	dpiScaleBits            atomic.Uint64
 
-	primaryWork winRect
 	virtualRect winRect
-	canvas      *dibSurface
 	textBuf     *dibSurface
+	hudDPI      float64
 	fontMain    uintptr
 	fontSm      uintptr
 
-	mainBody   *CatActor
-	activePack string
-	activeVar  string
+	monMu               sync.RWMutex
+	monitors            []winMonitor
+	lastReconciledCats  []ActiveCatPlacement
+	lastReconciledScale float64
+	lastMonSignature    string
+	lastAtlasByKey      map[string]*SpriteAtlas
 
-	lastLogicalPose   PetPose
-	lastLogicalBounds logicalBounds
-
-	draggingBody   *CatActor
 	lastTick       time.Time
 	timerMs        uint32
 	isHidden       bool
 	isLocked       bool
+	temperament    string
 	stopped        atomic.Bool
-	lastStateHash  string
 	themeCheckedAt float64
 	isDarkTheme    bool
 
-	topBarMu        sync.RWMutex
-	cachedTopBar    ActiveWindowTopBar
-	lastPerchedHwnd uintptr
-	perchAtomic     atomic.Bool
-	hiddenAtomic    atomic.Bool
-	stopCh          chan struct{}
-	stopOnce        sync.Once
+	topBarMu             sync.RWMutex
+	topBarByDisplay      map[string]ActiveWindowTopBar
+	lastPerchedByDisplay map[string]uintptr
+	perchAtomic          atomic.Bool
+	hiddenAtomic         atomic.Bool
+	stopCh               chan struct{}
+	stopOnce             sync.Once
 }
 
 func NewOverlayHost(ctrl *AppController) *OverlayHost {
 	o := &OverlayHost{
-		ctrl:     ctrl,
-		lastTick: time.Now(),
-		stopCh:   make(chan struct{}),
+		ctrl:                 ctrl,
+		fleet:                NewCatFleet(),
+		hudDPI:               1.0,
+		temperament:          "daily",
+		lastTick:             time.Now(),
+		lastAtlasByKey:       make(map[string]*SpriteAtlas),
+		topBarByDisplay:      make(map[string]ActiveWindowTopBar),
+		lastPerchedByDisplay: make(map[string]uintptr),
+		stopCh:               make(chan struct{}),
 	}
-	o.setDPIScale(1.0)
+	o.pool = newWinCatPool(o)
 	o.perchAtomic.Store(true)
 	return o
 }
 
-func (o *OverlayHost) getDPIScale() float64 {
-	if o == nil {
-		return 1.0
+func (o *OverlayHost) getMonitorsSnapshot() []winMonitor {
+	o.monMu.RLock()
+	defer o.monMu.RUnlock()
+	if len(o.monitors) == 0 {
+		return nil
 	}
-	bits := o.dpiScaleBits.Load()
-	if bits == 0 {
-		return 1.0
-	}
-	return sanitizeDPIScale(math.Float64frombits(bits))
+	cp := make([]winMonitor, len(o.monitors))
+	copy(cp, o.monitors)
+	return cp
 }
 
-func (o *OverlayHost) setDPIScale(v float64) {
-	if o == nil {
-		return
+func (o *OverlayHost) monitorForDisplayID(id string) winMonitor {
+	mons := o.getMonitorsSnapshot()
+	if m, ok := findMonitorByID(mons, id); ok {
+		return m
 	}
-	o.dpiScaleBits.Store(math.Float64bits(sanitizeDPIScale(v)))
+	return primaryWinMonitor(mons)
 }
 
-func (o *OverlayHost) physPointToLogical(px, py int32) (float64, float64) {
-	dpi := o.getDPIScale()
-	return physToLogical(float64(px), dpi), physToLogical(float64(py), dpi)
+func (o *OverlayHost) displayRects() []DisplayRect {
+	return monitorsToDisplayRects(o.getMonitorsSnapshot())
 }
 
-func enableWindowsHiDPI() {
-	if procSetProcessDpiAwarenessContext.Find() == nil {
-		if r, _, _ := procSetProcessDpiAwarenessContext.Call(^uintptr(3)); r != 0 {
-			return
-		}
-		if r, _, _ := procSetProcessDpiAwarenessContext.Call(^uintptr(2)); r != 0 {
-			return
-		}
-	}
-	if procSetProcessDpiAwareness.Find() == nil {
-		if hr, _, _ := procSetProcessDpiAwareness.Call(2); hr == 0 {
-			return
-		}
-	}
-	if procSetProcessDPIAware.Find() == nil {
-		procSetProcessDPIAware.Call()
-	}
-}
-
-func queryWindowDpiScale(hwnd uintptr) float64 {
-	var dpi uintptr
-	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
-		dpi, _, _ = procGetDpiForWindow.Call(hwnd)
-	}
-	if dpi == 0 && procGetDpiForSystem.Find() == nil {
-		dpi, _, _ = procGetDpiForSystem.Call()
-	}
-	if dpi == 0 && procGetDeviceCaps.Find() == nil {
-		dc, _, _ := procGetDC.Call(0)
-		if dc != 0 {
-			dpi, _, _ = procGetDeviceCaps.Call(dc, 88)
-			procReleaseDC.Call(0, dc)
-		}
-	}
-	if dpi < 72 || dpi > 480 {
-		return 1.0
-	}
-	return sanitizeDPIScale(float64(dpi) / 96.0)
-}
-
-func (o *OverlayHost) rebuildDpiFontsWithScale(dpi float64) {
-	dpi = sanitizeDPIScale(dpi)
-	o.setDPIScale(dpi)
-	if o.fontMain != 0 {
-		procDeleteObject.Call(o.fontMain)
-		o.fontMain = 0
-	}
-	if o.fontSm != 0 {
-		procDeleteObject.Call(o.fontSm)
-		o.fontSm = 0
-	}
-	if o.textBuf != nil {
-		o.textBuf.destroy()
-		o.textBuf = nil
-	}
-	tbW := clampInt(maxInt(460, int(math.Round(460.0*dpi))), 64, maxOverlayCanvasSide)
-	tbH := clampInt(maxInt(136, int(math.Round(136.0*dpi))), 48, maxOverlayCanvasSide)
-	o.textBuf = newDIBSurface(tbW, tbH)
-	o.fontMain = createUIFont(maxInt(12, int(math.Round(12.5*dpi))), 500)
-	o.fontSm = createUIFont(maxInt(11, int(math.Round(11.5*dpi))), 600)
-	if o.textBuf.valid() {
-		procSetBkMode.Call(o.textBuf.dc, 1)
-		procSetTextColor.Call(o.textBuf.dc, 0x00FFFFFF)
-	}
-}
-
-func (o *OverlayHost) applyDPIScale(newDPI float64) {
-	newDPI = sanitizeDPIScale(newDPI)
-	oldDPI := o.getDPIScale()
-	needFonts := o.fontMain == 0 || o.fontSm == 0 || !o.textBuf.valid()
-	if math.Abs(newDPI-oldDPI) <= 1e-4 && !needFonts {
-		return
-	}
-	if o.mainBody != nil && math.Abs(newDPI-oldDPI) > 1e-4 {
-		rescaleActorForDPIChange(o.mainBody, oldDPI, newDPI)
-	}
-	o.rebuildDpiFontsWithScale(newDPI)
-	if o.trayAdded {
-		snap := o.ctrl.StateSnapshot()
-		atlas := o.ctrl.LoadAtlas(snap.Settings.PackID, snap.Settings.VariantID)
-		o.syncTrayTooltipAndVisibility(snap, atlas)
-	}
-}
-
-type winGlassPalette struct {
-	isDark                    bool
-	fillR, fillG, fillB       uint8
-	fillA                     uint8
-	borderR, borderG, borderB uint8
-	borderA                   uint8
-	textR, textG, textB       uint8
-	shadowOffY, shadowSpread  int
-	shadowAlpha               uint8
-}
-
-func (o *OverlayHost) currentGlassPalette(nowSec float64) winGlassPalette {
-	dpi := o.getDPIScale()
-	if o.themeCheckedAt == 0 || nowSec-o.themeCheckedAt >= 2.0 {
-		o.themeCheckedAt = nowSec
-		if procRegGetValueW.Find() == nil {
-			subKey, _ := syscall.UTF16PtrFromString(`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`)
-			valName, _ := syscall.UTF16PtrFromString("AppsUseLightTheme")
-			var lightVal uint32 = 1
-			var cbData uint32 = 4
-			ret, _, _ := procRegGetValueW.Call(
-				hkeyCurrentUser,
-				uintptr(unsafe.Pointer(subKey)),
-				uintptr(unsafe.Pointer(valName)),
-				rrfRtRegDword,
-				0,
-				uintptr(unsafe.Pointer(&lightVal)),
-				uintptr(unsafe.Pointer(&cbData)),
-			)
-			if ret == 0 {
-				o.isDarkTheme = (lightVal == 0)
+func (o *OverlayHost) refreshMonitorsAndRescale() string {
+	mons := enumerateWinMonitors()
+	o.virtualRect = getVirtualScreenRect()
+	o.monMu.Lock()
+	o.monitors = mons
+	o.monMu.Unlock()
+	if o.pool != nil {
+		for _, w := range o.pool.byKey {
+			if w == nil || w == o.pool.dragging || w.member == nil || w.member.Actor == nil {
+				continue
+			}
+			if nm, ok := findMonitorByID(mons, w.dispID); ok {
+				if math.Abs(nm.DPIScale-w.dpi) > 1e-4 {
+					rescaleActorForDPIChange(w.member.Actor, w.dpi, nm.DPIScale)
+				}
+				w.dpi, w.hMonitor = sanitizeDPIScale(nm.DPIScale), nm.HMonitor
 			}
 		}
 	}
-	if o.isDarkTheme {
-		return winGlassPalette{
-			isDark: true,
-			fillR:  28, fillG: 29, fillB: 27, fillA: 224,
-			borderR: 255, borderG: 255, borderB: 255, borderA: 36,
-			textR: 245, textG: 246, textB: 243,
-			shadowOffY:   maxInt(2, int(math.Round(3.0*dpi))),
-			shadowSpread: maxInt(4, int(math.Round(5.0*dpi))),
-			shadowAlpha:  68,
+	return monitorsSignature(mons)
+}
+
+func (o *OverlayHost) loadCatAtlas(packID, variantID string) *SpriteAtlas {
+	if o == nil || o.ctrl == nil {
+		return nil
+	}
+	atlas := o.ctrl.LoadAtlas(packID, variantID)
+	if atlas != nil {
+		atlas.BuildHitMask()
+	}
+	return atlas
+}
+
+func (o *OverlayHost) loadAppIconWithOwnership(size int) (uintptr, bool) {
+	if size <= 0 {
+		size = 32
+	}
+	if pngBytes, ok := readEmbeddedFile("brand/app-icon.png"); ok {
+		if ic := createIconFromPNGBytes(pngBytes, size); ic != 0 {
+			return ic, true
 		}
 	}
-	return winGlassPalette{
-		isDark: false,
-		fillR:  252, fillG: 251, fillB: 248, fillA: 230,
-		borderR: 28, borderG: 28, borderB: 30, borderA: 31,
-		textR: 28, textG: 28, textB: 30,
-		shadowOffY:   maxInt(2, int(math.Round(2.0*dpi))),
-		shadowSpread: maxInt(3, int(math.Round(4.0*dpi))),
-		shadowAlpha:  26,
+	if ic, _, _ := procLoadIconW.Call(o.hInst, 1); ic != 0 {
+		return ic, false
 	}
+	ic, _, _ := procLoadIconW.Call(0, 32512)
+	return ic, false
 }
 
 func (o *OverlayHost) pollActiveWindowLoop() {
+	selfPID := uint32(os.Getpid())
 	tk := time.NewTicker(300 * time.Millisecond)
 	defer tk.Stop()
 	for {
@@ -574,24 +175,60 @@ func (o *OverlayHost) pollActiveWindowLoop() {
 		case <-tk.C:
 			if o.stopped.Load() || o.hiddenAtomic.Load() || !o.perchAtomic.Load() {
 				o.topBarMu.Lock()
-				o.cachedTopBar = ActiveWindowTopBar{}
-				o.lastPerchedHwnd = 0
+				clear(o.topBarByDisplay)
+				clear(o.lastPerchedByDisplay)
 				o.topBarMu.Unlock()
 				continue
 			}
-			bar := o.queryActiveWindowTopBar()
+			mons := o.getMonitorsSnapshot()
+			if len(mons) == 0 {
+				continue
+			}
+			fg, _, _ := procGetForegroundWindow.Call()
+			transient := fg == 0 || fg == o.ctrlHwndAtomic.Load() || isOwnProcessWindow(fg, selfPID)
+			if !transient {
+				exStyle, _, _ := procGetWindowLongPtrW.Call(fg, gwlExStyle)
+				if (exStyle&wsExToolWindow) != 0 || isExcludedPerchWindowClass(getWindowClassName(fg)) {
+					transient = true
+				}
+			}
+			o.topBarMu.RLock()
+			prevCopy := make(map[string]uintptr, len(o.lastPerchedByDisplay))
+			for k, v := range o.lastPerchedByDisplay {
+				prevCopy[k] = v
+			}
+			o.topBarMu.RUnlock()
+
+			ownerFn := func(h uintptr, ms []winMonitor) (winMonitor, winRect, bool) {
+				if h == 0 || isOwnProcessWindow(h, selfPID) {
+					return winMonitor{}, winRect{}, false
+				}
+				rc, ok := getVisibleWindowFrameRect(h)
+				if !ok {
+					return winMonitor{}, winRect{}, false
+				}
+				return findMonitorForPhysPoint(ms, (rc.Left+rc.Right)/2, rc.Top), rc, true
+			}
+			nextBars, nextHwnds := reconcileTopBarsByDisplay(mons, prevCopy, fg, transient, ownerFn, inspectPerchWindowOnMonitor)
 			o.topBarMu.Lock()
-			o.cachedTopBar = bar
+			o.topBarByDisplay = nextBars
+			o.lastPerchedByDisplay = nextHwnds
 			o.topBarMu.Unlock()
 		}
 	}
 }
 
-func shellOpenURLWin32(target string) bool {
-	verb, _ := syscall.UTF16PtrFromString("open")
-	file, _ := syscall.UTF16PtrFromString(target)
-	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, swShowNormal)
-	return r > 32
+func (o *OverlayHost) snapshotTopBars() map[string]ActiveWindowTopBar {
+	o.topBarMu.RLock()
+	defer o.topBarMu.RUnlock()
+	if len(o.topBarByDisplay) == 0 {
+		return nil
+	}
+	cp := make(map[string]ActiveWindowTopBar, len(o.topBarByDisplay))
+	for k, v := range o.topBarByDisplay {
+		cp[k] = v
+	}
+	return cp
 }
 
 func (o *OverlayHost) onHUDAction(action int, rev uint64) {
@@ -613,15 +250,10 @@ func (o *OverlayHost) onHUDAction(action int, rev uint64) {
 			}
 			targets := ResolveHostActivationTargets(rs.Attention)
 			if !activateWindowsHostWindow(targets.TargetPID, targets.WindowsExes) {
-				targetRev := rs.Attention.Revision
-				if targetRev == 0 {
-					targetRev = expectRev
-				}
+				targetRev := iff(rs.Attention.Revision != 0, rs.Attention.Revision, expectRev)
 				o.hudTracker.NotifyActivateFailed(targetRev, time.Now())
 				o.RequestSync()
-				time.AfterFunc(HUDFallbackTipDuration+40*time.Millisecond, func() {
-					o.RequestSync()
-				})
+				time.AfterFunc(HUDFallbackTipDuration+40*time.Millisecond, func() { o.RequestSync() })
 			}
 		}(rev)
 	}
@@ -630,7 +262,6 @@ func (o *OverlayHost) onHUDAction(action int, rev uint64) {
 func (o *OverlayHost) Run() error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-
 	enableWindowsHiDPI()
 
 	activeOverlayMu.Lock()
@@ -646,8 +277,7 @@ func (o *OverlayHost) Run() error {
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	o.hInst = hInst
-	o.primaryWork = getPrimaryWorkArea()
-	o.virtualRect = getVirtualScreenRect()
+	o.classIcon, o.classIconOwned = o.loadAppIconWithOwnership(32)
 
 	if procRegisterWindowMessageW.Find() == nil {
 		tbMsgName, _ := syscall.UTF16PtrFromString("TaskbarCreated")
@@ -656,43 +286,40 @@ func (o *OverlayHost) Run() error {
 		}
 	}
 
-	className, _ := syscall.UTF16PtrFromString("MeowPetLayeredOverlayClass")
-	winTitle, _ := syscall.UTF16PtrFromString("MeowPet")
-	cursor, _, _ := procLoadCursorW.Call(0, 32512)
-	o.classIcon, o.classIconOwned = o.loadAppIconWithOwnership(32)
+	ctrlClass, _ := syscall.UTF16PtrFromString("MeowPetControlHostClass")
+	ctrlTitle, _ := syscall.UTF16PtrFromString("MeowPetControlHost")
+	ctrlWndClassOnce.Do(func() {
+		ctrlWndProcCallback = syscall.NewCallback(ctrlWndProc)
+		wc := wndClassExW{
+			cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+			lpfnWndProc:   ctrlWndProcCallback,
+			hInstance:     hInst,
+			hIcon:         o.classIcon,
+			hIconSm:       o.classIcon,
+			lpszClassName: ctrlClass,
+		}
+		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+	})
 
-	wc := wndClassExW{
-		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
-		lpfnWndProc:   syscall.NewCallback(overlayWndProc),
-		hInstance:     hInst,
-		hIcon:         o.classIcon,
-		hIconSm:       o.classIcon,
-		hCursor:       cursor,
-		lpszClassName: className,
-	}
-	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
-
-	exStyle := uintptr(wsExLayered | wsExTopmost | wsExToolWindow | wsExNoActivate)
-	hwnd, _, err := procCreateWindowExW.Call(
-		exStyle, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(winTitle)),
-		uintptr(wsPopup), 0, 0, 256, 256, 0, 0, hInst, 0,
+	ctrlHwnd, _, err := procCreateWindowExW.Call(
+		uintptr(wsExToolWindow|wsExNoActivate),
+		uintptr(unsafe.Pointer(ctrlClass)),
+		uintptr(unsafe.Pointer(ctrlTitle)),
+		uintptr(wsPopup),
+		0, 0, 0, 0,
+		0, 0, hInst, 0,
 	)
-	if hwnd == 0 {
-		return fmt.Errorf("创建桌面悬浮窗失败: %v", err)
+	if ctrlHwnd == 0 {
+		return fmt.Errorf("创建常驻控制宿主窗口失败: %v", err)
 	}
-	o.hwnd = hwnd
-	o.hwndAtomic.Store(hwnd)
+	o.ctrlHwnd = ctrlHwnd
+	o.ctrlHwndAtomic.Store(ctrlHwnd)
 	o.hudWin = newWinHUDWindow(o)
-
-	initDPI := queryWindowDpiScale(o.hwnd)
-	if _, monDPI, ok := queryMonitorWorkAreaAndDpiForPoint((o.primaryWork.Left+o.primaryWork.Right)/2, (o.primaryWork.Top+o.primaryWork.Bottom)/2); ok {
-		initDPI = monDPI
-	}
-	o.rebuildDpiFontsWithScale(initDPI)
+	o.lastMonSignature = o.refreshMonitorsAndRescale()
 
 	go o.pollActiveWindowLoop()
 
-	hkRet, _, hkErr := procRegisterHotKey.Call(o.hwnd, hotKeyID, modAlt|modShift|modNoRepeat, vkW)
+	hkRet, _, hkErr := procRegisterHotKey.Call(o.ctrlHwnd, hotKeyID, modAlt|modShift|modNoRepeat, vkW)
 	o.hotKeyRegistered = (hkRet != 0)
 	if !o.hotKeyRegistered {
 		o.hotKeyErr = fmt.Sprintf("注册全局穿透锁定热键 Alt+Shift+W 失败: %v", hkErr)
@@ -716,71 +343,68 @@ func (o *OverlayHost) Run() error {
 }
 
 func (o *OverlayHost) closeStopCh() {
-	o.stopOnce.Do(func() {
-		close(o.stopCh)
-	})
+	o.stopOnce.Do(func() { close(o.stopCh) })
+}
+
+func (o *OverlayHost) teardownCtrlResources() {
+	if o.ctrlHwnd == 0 {
+		return
+	}
+	procKillTimer.Call(o.ctrlHwnd, timerTickID)
+	o.timerMs = 0
+	o.killTrayClickTimer()
+	if o.hotKeyRegistered {
+		procUnregisterHotKey.Call(o.ctrlHwnd, hotKeyID)
+		o.hotKeyRegistered = false
+	}
+	o.removeTrayIcon()
 }
 
 func (o *OverlayHost) cleanup() {
 	o.stopped.Store(true)
 	o.closeStopCh()
+	o.flushPendingPlacementsImmediate()
 	if o.hudWin != nil {
 		o.hudWin.destroy()
 		o.hudWin = nil
 	}
-	if o.hwnd != 0 {
-		procKillTimer.Call(o.hwnd, timerTickID)
-		o.killTrayClickTimer()
-		if o.hotKeyRegistered {
-			procUnregisterHotKey.Call(o.hwnd, hotKeyID)
-			o.hotKeyRegistered = false
-		}
-		o.removeTrayIcon()
-		procDestroyWindow.Call(o.hwnd)
-		o.hwnd = 0
-		o.hwndAtomic.Store(0)
+	if o.pool != nil {
+		o.pool.destroyAll()
 	}
-	if o.canvas != nil {
-		o.canvas.destroy()
-		o.canvas = nil
+	if o.ctrlHwnd != 0 {
+		o.teardownCtrlResources()
+		hwnd := o.ctrlHwnd
+		o.ctrlHwnd = 0
+		o.ctrlHwndAtomic.Store(0)
+		procDestroyWindow.Call(hwnd)
 	}
 	if o.textBuf != nil {
 		o.textBuf.destroy()
 		o.textBuf = nil
 	}
-	if o.fontMain != 0 {
-		procDeleteObject.Call(o.fontMain)
-		o.fontMain = 0
-	}
-	if o.fontSm != 0 {
-		procDeleteObject.Call(o.fontSm)
-		o.fontSm = 0
-	}
+	o.fontMain, o.fontSm = 0, 0
 	o.replaceTrayIconHandle(0, false)
 	if o.classIcon != 0 {
 		if o.classIconOwned {
 			procDestroyIcon.Call(o.classIcon)
 		}
-		o.classIcon = 0
-		o.classIconOwned = false
+		o.classIcon, o.classIconOwned = 0, false
 	}
 }
 
 func (o *OverlayHost) RequestSync() {
-	if o.stopped.Load() {
-		return
-	}
-	if hwnd := o.hwndAtomic.Load(); hwnd != 0 {
-		procPostMessageW.Call(hwnd, wmAppSync, 0, 0)
+	if !o.stopped.Load() {
+		if hwnd := o.ctrlHwndAtomic.Load(); hwnd != 0 {
+			procPostMessageW.Call(hwnd, wmAppSync, 0, 0)
+		}
 	}
 }
 
 func (o *OverlayHost) RequestResetPosition() {
-	if o.stopped.Load() {
-		return
-	}
-	if hwnd := o.hwndAtomic.Load(); hwnd != 0 {
-		procPostMessageW.Call(hwnd, wmAppResetPos, 0, 0)
+	if !o.stopped.Load() {
+		if hwnd := o.ctrlHwndAtomic.Load(); hwnd != 0 {
+			procPostMessageW.Call(hwnd, wmAppResetPos, 0, 0)
+		}
 	}
 }
 
@@ -789,12 +413,12 @@ func (o *OverlayHost) Stop() {
 		return
 	}
 	o.closeStopCh()
-	if hwnd := o.hwndAtomic.Load(); hwnd != 0 {
+	if hwnd := o.ctrlHwndAtomic.Load(); hwnd != 0 {
 		procPostMessageW.Call(hwnd, wmAppQuit, 0, 0)
 	}
 }
 
-func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+func ctrlWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	activeOverlayMu.Lock()
 	o := activeOverlay
 	activeOverlayMu.Unlock()
@@ -803,24 +427,10 @@ func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		return ret
 	}
 	if o.wmTaskbarCreated != 0 && uint32(msg) == o.wmTaskbarCreated {
-		o.trayAdded = false
-		o.addTrayIcon()
+		o.recreateTrayIcon()
 		return 0
 	}
 	switch msg {
-	case wmNcHitTest:
-		if o.isHidden || o.isLocked {
-			return htTransparent
-		}
-		if o.draggingBody != nil {
-			return htClient
-		}
-		sx, sy := unpackSignedLParamPoint(lParam)
-		lx, ly := o.physPointToLogical(sx, sy)
-		if !o.hitTestActorOpaque(lx, ly) {
-			return htTransparent
-		}
-		return htClient
 	case wmTimer:
 		if wParam == timerTickID {
 			o.onTick()
@@ -834,55 +444,24 @@ func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		o.syncFromController()
 		return 0
 	case wmAppResetPos:
-		o.primaryWork = getPrimaryWorkArea()
-		o.virtualRect = getVirtualScreenRect()
-		if _, monDPI, ok := queryMonitorWorkAreaAndDpiForPoint((o.primaryWork.Left+o.primaryWork.Right)/2, (o.primaryWork.Top+o.primaryWork.Bottom)/2); ok {
-			o.applyDPIScale(monDPI)
-		} else {
-			o.applyDPIScale(queryWindowDpiScale(o.hwnd))
-		}
-		if o.mainBody != nil {
-			if o.draggingBody == o.mainBody {
-				o.draggingBody = nil
-				procReleaseCapture.Call()
-			}
-			dpi := o.getDPIScale()
-			wl, wt, wr, wb := physRectToLogical(o.primaryWork.Left, o.primaryWork.Top, o.primaryWork.Right, o.primaryWork.Bottom, dpi)
-			o.mainBody.Scale = o.ctrl.RenderState().Settings.MainScale
-			o.mainBody.SetWorkArea(wl, wt, wr, wb)
-			o.mainBody.ResetToBottomRight()
-			o.renderFrame(true)
-		}
+		o.resetAllPositions()
 		return 0
 	case wmAppQuit:
-		procPostQuitMessage.Call(0)
-		return 0
-	case wmDpiChanged:
-		o.primaryWork = getPrimaryWorkArea()
-		o.virtualRect = getVirtualScreenRect()
-		if parsedDPI, ok := parseWMDpiChangedScale(wParam); ok {
-			o.applyDPIScale(parsedDPI)
+		if o.ctrlHwnd != 0 {
+			o.teardownCtrlResources()
+			h := o.ctrlHwnd
+			o.ctrlHwnd = 0
+			o.ctrlHwndAtomic.Store(0)
+			procDestroyWindow.Call(h)
 		} else {
-			o.applyDPIScale(queryWindowDpiScale(o.hwnd))
+			procPostQuitMessage.Call(0)
 		}
-		st := o.ctrl.RenderState().Settings
-		if o.mainBody != nil {
-			o.mainBody.Scale = st.MainScale
-			o.snapActorToNearestMonitor(o.mainBody)
-		}
-		o.renderFrame(true)
 		return 0
-	case wmDisplayChange, wmSettingChange:
-		o.primaryWork = getPrimaryWorkArea()
-		o.virtualRect = getVirtualScreenRect()
-		st := o.ctrl.RenderState().Settings
-		if o.mainBody != nil {
-			o.mainBody.Scale = st.MainScale
-			o.snapActorToNearestMonitor(o.mainBody)
-		} else {
-			o.applyDPIScale(queryWindowDpiScale(o.hwnd))
+	case wmDisplayChange, wmSettingChange, wmDpiChanged:
+		if msg == wmSettingChange {
+			o.themeCheckedAt = 0
 		}
-		o.renderFrame(true)
+		o.onDisplayOrDpiChanged()
 		return 0
 	case wmHotKey:
 		if wParam == hotKeyID {
@@ -891,33 +470,13 @@ func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &next})
 		}
 		return 0
-	case wmLButtonDown:
-		o.onPointerDown()
-		return 0
-	case wmMouseMove:
-		o.onPointerMove()
-		return 0
-	case wmLButtonUp:
-		o.onPointerUp()
-		return 0
-	case wmCaptureChanged:
-		if o.draggingBody != nil && lParam != o.hwnd {
-			if pt, ok := getCursorScreenPos(); ok {
-				o.syncDraggingMonitor(pt)
-				lx, ly := o.physPointToLogical(pt.X, pt.Y)
-				o.draggingBody.PointerUp(lx, ly, nowSeconds())
-			}
-			o.draggingBody = nil
-			o.renderFrame(true)
-		}
-		return 0
-	case wmRButtonUp:
-		o.onRightClick()
-		return 0
 	case wmTrayCallback:
 		o.onTrayMessage(lParam)
 		return 0
 	case wmDestroy:
+		o.teardownCtrlResources()
+		o.ctrlHwnd = 0
+		o.ctrlHwndAtomic.Store(0)
 		procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -925,844 +484,379 @@ func overlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
-func getWindowClassName(hwnd uintptr) string {
-	if hwnd == 0 || procGetClassNameW.Find() != nil {
-		return ""
+func (o *OverlayHost) flushPendingPlacementsImmediate() {
+	if o == nil || o.fleet == nil || o.ctrl == nil {
+		return
 	}
-	var buf [128]uint16
-	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if n == 0 {
-		return ""
+	if pls, ok := o.fleet.FlushDuePlacements(time.Now().Add(AnchorPersistDebounce + time.Second)); ok {
+		_ = o.ctrl.SavePlacementsSilently(pls)
 	}
-	return syscall.UTF16ToString(buf[:n])
 }
 
-func isWindowCloaked(hwnd uintptr) bool {
-	if hwnd == 0 || procDwmGetWindowAttribute.Find() != nil {
+func (o *OverlayHost) onDisplayOrDpiChanged() {
+	o.flushPendingPlacementsImmediate()
+	o.lastMonSignature = ""
+	o.refreshMonitorsAndRescale()
+	o.syncFromController()
+}
+
+func (o *OverlayHost) resetAllPositions() {
+	if o.pool != nil && o.pool.dragging != nil {
+		if o.pool.dragging.member != nil && o.pool.dragging.member.Actor != nil {
+			o.pool.dragging.member.Actor.Pressing = false
+		}
+		procReleaseCapture.Call()
+		o.pool.dragging = nil
+	}
+	o.lastMonSignature = o.refreshMonitorsAndRescale()
+	o.fleet.ResetAllToCorners(o.displayRects())
+	o.pool.reconcile(o.fleet.Members, o.isLocked, o.isHidden)
+	o.fleet.MarkAnchorDirty(time.Now())
+	if !o.isHidden {
+		o.renderScene(o.ctrl.RenderState(), time.Now(), true)
+	}
+}
+
+func placementsSliceEqual(a, b []ActiveCatPlacement) bool {
+	if len(a) != len(b) {
 		return false
 	}
-	var cloaked uint32
-	hr, _, _ := procDwmGetWindowAttribute.Call(
-		hwnd,
-		dwmwaCloaked,
-		uintptr(unsafe.Pointer(&cloaked)),
-		uintptr(unsafe.Sizeof(cloaked)),
-	)
-	return hr == 0 && cloaked != 0
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
-func getVisibleWindowFrameRect(hwnd uintptr) (winRect, bool) {
-	var rc winRect
-	if hwnd == 0 {
-		return rc, false
+func (o *OverlayHost) fleetNeedsReconcile(st PetSettings, monSig string) bool {
+	if len(o.fleet.Members) == 0 || monSig != o.lastMonSignature || math.Abs(st.MainScale-o.lastReconciledScale) > 1e-4 {
+		return true
 	}
-	if procDwmGetWindowAttribute.Find() == nil {
-		hr, _, _ := procDwmGetWindowAttribute.Call(
-			hwnd,
-			dwmwaExtendedFrameBounds,
-			uintptr(unsafe.Pointer(&rc)),
-			uintptr(unsafe.Sizeof(rc)),
-		)
-		if hr == 0 && rc.Right > rc.Left && rc.Bottom > rc.Top {
-			return rc, true
+	if !placementsSliceEqual(st.ActiveCats, o.lastReconciledCats) {
+		return true
+	}
+	for _, ac := range st.ActiveCats {
+		k := CatKey(ac.PackID, ac.VariantID)
+		if o.loadCatAtlas(ac.PackID, ac.VariantID) != o.lastAtlasByKey[k] {
+			return true
 		}
 	}
-	ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-	if ret == 0 || rc.Right <= rc.Left || rc.Bottom <= rc.Top {
-		return winRect{}, false
-	}
-	return rc, true
-}
-
-func inspectPerchCandidateWindow(hwnd, selfHwnd uintptr, dpi float64) (ActiveWindowTopBar, bool) {
-	if hwnd == 0 || hwnd == selfHwnd {
-		return ActiveWindowTopBar{}, false
-	}
-	if procIsWindow.Find() == nil {
-		if ok, _, _ := procIsWindow.Call(hwnd); ok == 0 {
-			return ActiveWindowTopBar{}, false
-		}
-	}
-	if vis, _, _ := procIsWindowVisible.Call(hwnd); vis == 0 {
-		return ActiveWindowTopBar{}, false
-	}
-	if procIsIconic.Find() == nil {
-		if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
-			return ActiveWindowTopBar{}, false
-		}
-	}
-	if zoom, _, _ := procIsZoomed.Call(hwnd); zoom != 0 {
-		return ActiveWindowTopBar{}, false
-	}
-	if isWindowCloaked(hwnd) {
-		return ActiveWindowTopBar{}, false
-	}
-	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
-	if (exStyle & wsExToolWindow) != 0 {
-		return ActiveWindowTopBar{}, false
-	}
-	if isExcludedPerchWindowClass(getWindowClassName(hwnd)) {
-		return ActiveWindowTopBar{}, false
-	}
-	rc, ok := getVisibleWindowFrameRect(hwnd)
-	if !ok {
-		return ActiveWindowTopBar{}, false
-	}
-	monWork := getMonitorWorkAreaForPoint((rc.Left+rc.Right)/2, rc.Top)
-	bar := computeLogicalWindowTopBar(
-		rc.Left, rc.Top, rc.Right, rc.Bottom,
-		monWork.Left, monWork.Top, monWork.Right, monWork.Bottom,
-		dpi,
-	)
-	return bar, bar.Valid
-}
-
-func (o *OverlayHost) getLastPerchedHwnd() uintptr {
-	o.topBarMu.RLock()
-	defer o.topBarMu.RUnlock()
-	return o.lastPerchedHwnd
-}
-
-func (o *OverlayHost) setLastPerchedHwnd(h uintptr) {
-	o.topBarMu.Lock()
-	o.lastPerchedHwnd = h
-	o.topBarMu.Unlock()
-}
-
-func (o *OverlayHost) queryActiveWindowTopBar() ActiveWindowTopBar {
-	selfHwnd := o.hwndAtomic.Load()
-	dpi := o.getDPIScale()
-	fg, _, _ := procGetForegroundWindow.Call()
-
-	isTransient := fg == 0 || fg == selfHwnd || (o.hudWin != nil && fg == o.hudWin.hwnd)
-	if !isTransient {
-		fgClass := getWindowClassName(fg)
-		exStyle, _, _ := procGetWindowLongPtrW.Call(fg, gwlExStyle)
-		if isExcludedPerchWindowClass(fgClass) || (exStyle&wsExToolWindow) != 0 {
-			isTransient = true
-		}
-	}
-
-	if !isTransient {
-		if bar, ok := inspectPerchCandidateWindow(fg, selfHwnd, dpi); ok {
-			o.setLastPerchedHwnd(fg)
-			return bar
-		}
-		o.setLastPerchedHwnd(0)
-		return ActiveWindowTopBar{}
-	}
-
-	if prev := o.getLastPerchedHwnd(); prev != 0 {
-		if bar, ok := inspectPerchCandidateWindow(prev, selfHwnd, dpi); ok {
-			return bar
-		}
-		o.setLastPerchedHwnd(0)
-	}
-	return ActiveWindowTopBar{}
+	return false
 }
 
 func (o *OverlayHost) syncFromController() {
 	snap := o.ctrl.StateSnapshot()
 	st := snap.Settings
+	o.temperament = st.Temperament
 	o.hiddenAtomic.Store(st.PetHidden)
 	o.perchAtomic.Store(st.PerchOnWindows)
 
-	atlas := o.ctrl.LoadAtlas(st.PackID, st.VariantID)
-	o.syncTrayTooltipAndVisibility(snap, atlas)
-
-	if st.PetHidden != o.isHidden || o.mainBody == nil {
-		o.isHidden = st.PetHidden
-		if o.isHidden {
-			if o.draggingBody != nil {
-				o.draggingBody = nil
-				procReleaseCapture.Call()
-			}
-			procKillTimer.Call(o.hwnd, timerTickID)
-			o.timerMs = 0
-			procShowWindow.Call(o.hwnd, swHide)
-			if o.hudWin != nil {
-				o.hudWin.hide()
-			}
-		} else {
-			procShowWindow.Call(o.hwnd, swShowNoActivate)
-		}
+	if len(o.getMonitorsSnapshot()) == 0 {
+		o.lastMonSignature = o.refreshMonitorsAndRescale()
 	}
+	monSig := monitorsSignature(o.getMonitorsSnapshot())
+	if o.fleetNeedsReconcile(st, monSig) {
+		o.fleet.Reconcile(st.ActiveCats, o.displayRects(), st.MainScale, o.loadCatAtlas)
+		o.lastMonSignature = monSig
+		o.lastReconciledScale = st.MainScale
+		o.lastReconciledCats = append(o.lastReconciledCats[:0], st.ActiveCats...)
+		clear(o.lastAtlasByKey)
+		for _, m := range o.fleet.Members {
+			if m != nil && m.Actor != nil {
+				o.lastAtlasByKey[m.Key] = m.Actor.Atlas
+			}
+		}
+		o.pool.reconcile(o.fleet.Members, st.ClickThroughLocked, st.PetHidden)
+	}
+
+	prim := o.fleet.PrimaryMember()
+	var trayAtlas *SpriteAtlas
+	if prim != nil && prim.Actor != nil && prim.Actor.Atlas != nil {
+		trayAtlas = prim.Actor.Atlas
+	} else {
+		trayAtlas = o.loadCatAtlas(st.PackID, st.VariantID)
+	}
+	o.syncTrayTooltipAndVisibility(snap, trayAtlas)
 
 	if st.ClickThroughLocked != o.isLocked {
 		o.isLocked = st.ClickThroughLocked
-		ex, _, _ := procGetWindowLongPtrW.Call(o.hwnd, gwlExStyle)
-		if o.isLocked {
-			ex |= wsExTransparent
-		} else {
-			ex &^= wsExTransparent
-		}
-		procSetWindowLongPtrW.Call(o.hwnd, gwlExStyle, ex)
+		o.pool.setLockedAll(o.isLocked)
 	}
 
-	dpi := o.getDPIScale()
-	needReload := o.mainBody == nil || o.mainBody.Atlas != atlas || o.activePack != st.PackID || o.activeVar != st.VariantID
-	if needReload {
-		o.activePack, o.activeVar = st.PackID, st.VariantID
-		if o.mainBody == nil {
-			wl, wt, wr, wb := physRectToLogical(o.primaryWork.Left, o.primaryWork.Top, o.primaryWork.Right, o.primaryWork.Bottom, dpi)
-			startX := wr - 120.0
-			o.mainBody = NewCatActor("main", atlas, wl, wt, wr, wb, st.MainScale, startX, true)
-		} else {
-			o.mainBody.Atlas = atlas
-			o.mainBody.SquashVel += 1.2
-			o.mainBody.TriggerGesture(GesturePawWave)
-			o.mainBody.MarkDirty()
+	if st.PetHidden != o.isHidden {
+		o.isHidden = st.PetHidden
+		if o.isHidden {
+			if o.ctrlHwnd != 0 {
+				procKillTimer.Call(o.ctrlHwnd, timerTickID)
+			}
+			o.timerMs = 0
+			o.pool.hideAll()
+			if o.hudWin != nil {
+				o.hudWin.hide()
+			}
+			o.syncHUDTextResources(o.hudDPI, false)
+			return
 		}
 	}
-	o.mainBody.Scale = st.MainScale
-	o.mainBody.SetExternalStatus(snap.Status)
+
+	for _, m := range o.fleet.Members {
+		if m != nil && m.Actor != nil {
+			m.Actor.Scale = st.MainScale
+			m.Actor.SetExternalStatus(iff(m == prim && st.GeekCompanionEnabled, snap.Status, "IDLE"))
+		}
+	}
 
 	if !o.isHidden {
-		o.renderFrame(true)
 		nowT := time.Now()
-		nowSec := nowSeconds()
-		interactive := o.draggingBody != nil || o.mainBody.IsInteractiveMotion()
-		highFreq := o.mainBody.IsHighFreqActive(nowSec) || o.hudTracker.IsAnimating(nowT)
-		o.ensureTimer(uint32(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, highFreq)))
+		o.renderScene(o.ctrl.RenderState(), nowT, true)
+		o.updateTimerCadence(st.PowerSaverFps, nowT)
 	}
 }
 
 func (o *OverlayHost) ensureTimer(intervalMs uint32) {
-	if o.isHidden || o.hwnd == 0 || o.timerMs == intervalMs {
+	if o.isHidden || o.ctrlHwnd == 0 || o.timerMs == intervalMs {
 		return
 	}
-	procKillTimer.Call(o.hwnd, timerTickID)
-	procSetTimer.Call(o.hwnd, timerTickID, uintptr(intervalMs), 0)
+	procKillTimer.Call(o.ctrlHwnd, timerTickID)
+	procSetTimer.Call(o.ctrlHwnd, timerTickID, uintptr(intervalMs), 0)
 	o.timerMs = intervalMs
 }
 
+func (o *OverlayHost) fleetMotionFlags(nowT time.Time) (interactive, highFreq, dirty bool) {
+	nowSec := float64(nowT.UnixNano()) / 1e9
+	interactive = o.pool != nil && o.pool.dragging != nil
+	highFreq = o.hudTracker.IsAnimating(nowT)
+	for _, m := range o.fleet.Members {
+		if m == nil || m.Actor == nil {
+			continue
+		}
+		interactive = interactive || m.Actor.IsInteractiveMotion()
+		highFreq = highFreq || m.Actor.IsHighFreqActive(nowSec)
+		dirty = dirty || m.Actor.IsVisuallyDirty()
+	}
+	return interactive, highFreq, dirty
+}
+
+func (o *OverlayHost) updateTimerCadence(fps int, nowT time.Time) {
+	interactive, highFreq, _ := o.fleetMotionFlags(nowT)
+	o.ensureTimer(uint32(FrameIntervalMsForMotion(fps, interactive, highFreq)))
+}
+
 func (o *OverlayHost) onTick() {
-	if o.isHidden || o.mainBody == nil {
-		return
-	}
-	nowTime := time.Now()
-	dt := nowTime.Sub(o.lastTick).Seconds()
-	o.lastTick = nowTime
-	nowSec := nowSeconds()
-
-	rs := o.ctrl.RenderState()
-	st := rs.Settings
-	o.perchAtomic.Store(st.PerchOnWindows)
-
-	if st.PerchOnWindows {
-		o.topBarMu.RLock()
-		bar := o.cachedTopBar
-		o.topBarMu.RUnlock()
-		o.mainBody.SetActiveWindowTopBar(bar, true)
-	} else {
-		o.mainBody.SetActiveWindowTopBar(ActiveWindowTopBar{}, false)
-	}
-
-	if pt, ok := getCursorScreenPos(); ok {
-		if o.draggingBody != nil {
-			o.syncDraggingMonitor(pt)
-		}
-		lx, ly := o.physPointToLogical(pt.X, pt.Y)
-		o.mainBody.UpdateCursor(lx, ly, nowSec)
-	}
-
-	o.mainBody.Step(dt, nowSec, st.Roam, st.Temperament)
-	hudAnim := o.hudTracker.IsAnimating(nowTime)
-	hudDue := o.hudTracker.PollDue(rs, nowTime)
-	interactive := o.draggingBody != nil || o.mainBody.IsInteractiveMotion()
-	highFreq := o.mainBody.IsHighFreqActive(nowSec) || hudAnim
-	anyDirty := o.mainBody.IsVisuallyDirty()
-
-	o.ensureTimer(uint32(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, highFreq)))
-	if anyDirty || interactive || hudAnim || hudDue {
-		o.renderFrame(hudDue)
-	}
-}
-
-func (o *OverlayHost) hitTestActorOpaque(lx, ly float64) bool {
-	if o.mainBody == nil {
-		return false
-	}
-	lb := o.lastLogicalBounds
-	return hitTestPoseOpaqueWithFallback(
-		o.mainBody.Atlas,
-		o.lastLogicalPose,
-		lb.valid,
-		lb.left, lb.top, lb.right, lb.bottom,
-		lx, ly,
-	)
-}
-
-func (o *OverlayHost) snapActorToNearestMonitor(body *CatActor) {
-	if body == nil {
-		return
-	}
-	cx, cy := body.X, body.Y
-	if body.State == StateHeld {
-		cx, cy = body.HoldX, body.HoldY
-	}
-	dpi := o.getDPIScale()
-	px := int32(logicalToPhysInt(cx, dpi))
-	py := int32(logicalToPhysInt(cy, dpi))
-	rc, monDPI, hasMonDPI := queryMonitorWorkAreaAndDpiForPoint(px, py)
-	if hasMonDPI && math.Abs(monDPI-dpi) > 1e-4 {
-		o.applyDPIScale(monDPI)
-		dpi = o.getDPIScale()
-	}
-	wl, wt, wr, wb := physRectToLogical(rc.Left, rc.Top, rc.Right, rc.Bottom, dpi)
-	if body == o.draggingBody && body.State == StateHeld {
-		body.UpdateDragWorkArea(wl, wt, wr, wb)
-	} else {
-		body.SetWorkArea(wl, wt, wr, wb)
-	}
-}
-
-func (o *OverlayHost) syncDraggingMonitor(pt winPoint) {
-	if o.draggingBody == nil {
-		return
-	}
-	rc, monDPI, hasMonDPI := queryMonitorWorkAreaAndDpiForPoint(pt.X, pt.Y)
-	if hasMonDPI && math.Abs(monDPI-o.getDPIScale()) > 1e-4 {
-		o.applyDPIScale(monDPI)
-	}
-	dpi := o.getDPIScale()
-	wl, wt, wr, wb := physRectToLogical(rc.Left, rc.Top, rc.Right, rc.Bottom, dpi)
-	o.draggingBody.UpdateDragWorkArea(wl, wt, wr, wb)
-}
-
-func (o *OverlayHost) onPointerDown() {
-	if o.isHidden || o.isLocked || o.mainBody == nil {
-		return
-	}
-	pt, ok := getCursorScreenPos()
-	if !ok {
-		return
-	}
-	lx, ly := o.physPointToLogical(pt.X, pt.Y)
-	if !o.hitTestActorOpaque(lx, ly) {
-		return
-	}
-	o.draggingBody = o.mainBody
-	o.mainBody.PointerDown(lx, ly, nowSeconds())
-	if o.mainBody.State == StateHeld {
-		o.syncDraggingMonitor(pt)
-	}
-	procSetCapture.Call(o.hwnd)
-	o.ensureTimer(16)
-	o.renderFrame(true)
-}
-
-func (o *OverlayHost) onPointerMove() {
-	if o.isHidden || o.isLocked || o.mainBody == nil {
-		return
-	}
-	pt, ok := getCursorScreenPos()
-	if !ok {
-		return
-	}
-	nowSec := nowSeconds()
-	if o.draggingBody == nil {
-		lx, ly := o.physPointToLogical(pt.X, pt.Y)
-		prevParticles := len(o.mainBody.Particles)
-		o.mainBody.UpdateCursor(lx, ly, nowSec)
-		if o.mainBody.IsVisuallyDirty() || len(o.mainBody.Particles) > prevParticles {
-			o.ensureTimer(16)
-			o.renderFrame(false)
-		}
-		return
-	}
-	o.syncDraggingMonitor(pt)
-	lx, ly := o.physPointToLogical(pt.X, pt.Y)
-	o.draggingBody.PointerMove(lx, ly, nowSec)
-	o.ensureTimer(16)
-	o.renderFrame(true)
-}
-
-func (o *OverlayHost) onPointerUp() {
-	if o.draggingBody == nil {
-		return
-	}
-	pt, ok := getCursorScreenPos()
-	if ok {
-		o.syncDraggingMonitor(pt)
-	}
-	lx, ly := o.physPointToLogical(pt.X, pt.Y)
-	o.draggingBody.PointerUp(lx, ly, nowSeconds())
-	o.draggingBody = nil
-	procReleaseCapture.Call()
-	o.ensureTimer(16)
-	o.renderFrame(true)
-}
-
-func (o *OverlayHost) onRightClick() {
-	if o.isHidden || o.isLocked {
-		return
-	}
-	pt, ok := getCursorScreenPos()
-	if !ok {
-		return
-	}
-	lx, ly := o.physPointToLogical(pt.X, pt.Y)
-	if !o.hitTestActorOpaque(lx, ly) {
-		return
-	}
-	o.showContextMenu(pt.X, pt.Y)
-}
-
-func (o *OverlayHost) renderFrame(force bool) {
-	if o.isHidden || o.mainBody == nil || o.hwnd == 0 {
+	if o.isHidden || len(o.fleet.Members) == 0 {
 		return
 	}
 	nowT := time.Now()
+	dt := nowT.Sub(o.lastTick).Seconds()
+	o.lastTick = nowT
 	nowSec := float64(nowT.UnixNano()) / 1e9
-	snap := o.ctrl.RenderState()
-	st := snap.Settings
-	dpi := o.getDPIScale()
 
-	logicalPose := o.mainBody.CurrentPoseMode(nowSec, st.Temperament, false)
-	bl, bt, br, bb := o.mainBody.BoundsRect()
-	o.lastLogicalPose = logicalPose
-	o.lastLogicalBounds = logicalBounds{left: bl, top: bt, right: br, bottom: bb, valid: true}
+	rs := o.ctrl.RenderState()
+	st := rs.Settings
+	o.temperament = st.Temperament
+	o.perchAtomic.Store(st.PerchOnWindows)
+	o.fleet.DistributeWindowPerch(o.snapshotTopBars(), st.PerchOnWindows)
 
-	pal := o.currentGlassPalette(nowSec)
-	vm, shouldChime, _ := o.hudTracker.Eval(snap, nowT, "windows", pal.isDark)
-	if shouldChime {
-		playWindowsAttentionChime()
-	}
-	if o.hudWin != nil {
-		o.hudWin.present(vm, logicalPose, o.lastLogicalBounds, dpi, pal)
+	pt, hasCursor := getCursorScreenPos()
+	if o.pool.dragging != nil && hasCursor {
+		o.syncDraggingCatMonitor(o.pool.dragging, pt)
 	}
 
-	mainPose := scalePoseToPhysical(logicalPose, dpi, o.mainBody.Atlas)
-
-	padX := 48.0 * dpi
-	padY := 48.0 * dpi
-	minX, maxX := mainPose.DrawLeft-padX, mainPose.DrawLeft+float64(mainPose.DrawW)+padX
-	minY := math.Min(mainPose.DrawTop-padY, mainPose.ShadowY-mainPose.ShadowRY-8.0*dpi)
-	maxY := math.Max(mainPose.DrawTop+float64(mainPose.DrawH), mainPose.ShadowY+mainPose.ShadowRY) + 18.0*dpi
-	for _, p := range o.mainBody.Particles {
-		ppx, ppy := logicalToPhys(p.X, dpi), logicalToPhys(p.Y, dpi)
-		pPad := math.Max(18.0, p.Size+8.0) * dpi
-		minX, maxX = math.Min(minX, ppx-pPad), math.Max(maxX, ppx+pPad)
-		minY, maxY = math.Min(minY, ppy-pPad), math.Max(maxY, ppy+pPad)
+	prim := o.fleet.PrimaryMember()
+	for _, m := range o.fleet.Members {
+		if m == nil || m.Actor == nil {
+			continue
+		}
+		m.Actor.SetExternalStatus(iff(m == prim && st.GeekCompanionEnabled, rs.Status, "IDLE"))
+		if w := o.pool.byKey[m.Key]; w != nil && hasCursor && o.pool.dragging == nil {
+			lx, ly := w.physToLogical(pt.X, pt.Y)
+			m.Actor.UpdateCursor(lx, ly, nowSec)
+		}
+		m.Actor.Step(dt, nowSec, st.Roam, st.Temperament)
 	}
 
+	o.fleet.ApplySteadyAntiOverlap(nowSec)
+
+	if pls, ok := o.fleet.FlushDuePlacements(nowT); ok {
+		o.lastReconciledCats = append(o.lastReconciledCats[:0], pls...)
+		go func(toSave []ActiveCatPlacement) { _ = o.ctrl.SavePlacementsSilently(toSave) }(pls)
+	}
+
+	hudAnim := o.hudTracker.IsAnimating(nowT)
+	hudDue := o.hudTracker.PollDue(rs, nowT)
+	interactive, highFreq, anyDirty := o.fleetMotionFlags(nowT)
+	o.ensureTimer(uint32(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, highFreq || hudAnim)))
+	if anyDirty || interactive || hudAnim || hudDue {
+		o.renderScene(rs, nowT, false)
+	}
+}
+
+func (o *OverlayHost) renderScene(rs RenderSnapshot, nowT time.Time, forceCats bool) {
+	if o.isHidden || o.pool == nil {
+		return
+	}
+	nowSec := float64(nowT.UnixNano()) / 1e9
 	vr := o.virtualRect
 	if vr.Right <= vr.Left || vr.Bottom <= vr.Top {
 		vr = getVirtualScreenRect()
 		o.virtualRect = vr
 	}
-	vl, vt, vrRight, vb := float64(vr.Left), float64(vr.Top), float64(vr.Right), float64(vr.Bottom)+28.0*math.Max(1.0, dpi)
-	if !isFiniteFloat(minX) || !isFiniteFloat(maxX) || !isFiniteFloat(minY) || !isFiniteFloat(maxY) {
-		return
-	}
-	minX, minY = math.Max(vl, math.Floor(minX)), math.Max(vt, math.Floor(minY))
-	maxX, maxY = math.Min(vrRight, math.Ceil(maxX)), math.Min(vb, math.Ceil(maxY))
-	if maxX <= minX {
-		maxX = minX + 256
-	}
-	if maxY <= minY {
-		maxY = minY + 256
-	}
-
-	needW := minInt(maxInt(256, int(vrRight-vl)), maxInt(256, ((int(maxX-minX)+63)/64)*64))
-	needH := minInt(maxInt(256, int(vb-vt)), maxInt(256, ((int(maxY-minY)+63)/64)*64))
-	needW = clampInt(needW, 256, maxOverlayCanvasSide)
-	needH = clampInt(needH, 256, maxOverlayCanvasSide)
-
-	winX, winY := int(minX), int(minY)
-	if winX+needW > int(vrRight) {
-		winX = maxInt(int(vl), int(vrRight)-needW)
-	}
-	if winY+needH > int(vb) {
-		winY = maxInt(int(vt), int(vb)-needH)
-	}
-
-	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%d|%.2f",
-		winX, winY, needW, needH,
-		mainPose.Row, mainPose.Col, mainPose.Mirrored, mainPose.TiltDeg,
-		mainPose.DrawW, mainPose.DrawH, int(math.Round(mainPose.DrawLeft)), int(math.Round(mainPose.DrawTop)),
-		len(o.mainBody.Particles), dpi,
-	)
-	if !force && len(o.mainBody.Particles) == 0 && stateHash == o.lastStateHash {
-		return
-	}
-
-	if o.canvas == nil || o.canvas.w != needW || o.canvas.h != needH {
-		if o.canvas != nil {
-			o.canvas.destroy()
+	for _, m := range o.fleet.Members {
+		if m != nil {
+			if w := o.pool.byKey[m.Key]; w != nil {
+				w.render(nowSec, rs.Settings.Temperament, vr, forceCats)
+			}
 		}
-		o.canvas = newDIBSurface(needW, needH)
 	}
-	if !o.canvas.valid() {
-		return
-	}
-	o.lastStateHash = stateHash
-	clear(o.canvas.pixels[:o.canvas.w*o.canvas.h*4])
 
-	o.drawShadow(winX, winY, mainPose)
-	o.blitNRGBA(mainPose.Frame, int(math.Round(mainPose.DrawLeft))-winX, int(math.Round(mainPose.DrawTop))-winY)
-	o.drawParticles(winX, winY, o.mainBody.Particles, dpi)
-
-	screenDC, _, _ := procGetDC.Call(0)
-	ptDst := winPoint{X: int32(winX), Y: int32(winY)}
-	sz := winSize{CX: int32(o.canvas.w), CY: int32(o.canvas.h)}
-	ptSrc := winPoint{X: 0, Y: 0}
-	blend := blendFunction{BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1}
-	procUpdateLayeredWindow.Call(
-		o.hwnd, screenDC, uintptr(unsafe.Pointer(&ptDst)), uintptr(unsafe.Pointer(&sz)),
-		o.canvas.dc, uintptr(unsafe.Pointer(&ptSrc)), 0, uintptr(unsafe.Pointer(&blend)), ulwAlpha,
-	)
-	if screenDC != 0 {
-		procReleaseDC.Call(0, screenDC)
-	}
-}
-
-func (o *OverlayHost) scPx(pt float64) int {
-	return maxInt(1, int(math.Round(pt*o.getDPIScale())))
-}
-
-func (o *OverlayHost) blendPixel(x, y int, r, g, b, a uint8) {
-	blendSurfacePixel(o.canvas, x, y, r, g, b, a)
-}
-
-func (o *OverlayHost) blitNRGBA(src *image.NRGBA, dstX, dstY int) {
-	if src == nil || !o.canvas.valid() {
-		return
-	}
-	sbRect := src.Bounds()
-	sw, sh := sbRect.Dx(), sbRect.Dy()
-	if sw <= 0 || sh <= 0 {
-		return
-	}
-	for sy := 0; sy < sh; sy++ {
-		ty := dstY + sy
-		if ty < 0 || ty >= o.canvas.h {
-			continue
+	prim := o.fleet.PrimaryMember()
+	primDPI := 1.0
+	var primPose PetPose
+	var primBounds logicalBounds
+	hasPrim := false
+	if prim != nil && prim.Actor != nil {
+		if pw := o.pool.byKey[prim.Key]; pw != nil {
+			primDPI = sanitizeDPIScale(pw.dpi)
+			if !pw.hasPose {
+				pw.refreshLogicalPose(nowSec, rs.Settings.Temperament)
+			}
+			primPose, primBounds, hasPrim = pw.lastLogicalPose, pw.lastLogicalBounds, true
 		}
-		dRow := ty * o.canvas.w * 4
-		for sx := 0; sx < sw; sx++ {
-			tx := dstX + sx
-			if tx < 0 || tx >= o.canvas.w {
-				continue
-			}
-			si := src.PixOffset(sbRect.Min.X+sx, sbRect.Min.Y+sy)
-			if si < 0 || si+3 >= len(src.Pix) {
-				continue
-			}
-			sa := uint32(src.Pix[si+3])
-			if sa == 0 {
-				continue
-			}
-			di := dRow + tx*4
-			if sa == 255 {
-				o.canvas.pixels[di+0], o.canvas.pixels[di+1], o.canvas.pixels[di+2], o.canvas.pixels[di+3] = src.Pix[si+2], src.Pix[si+1], src.Pix[si+0], 255
-				continue
-			}
-			sr, sg, sb := (uint32(src.Pix[si+0])*sa+127)/255, (uint32(src.Pix[si+1])*sa+127)/255, (uint32(src.Pix[si+2])*sa+127)/255
-			inv := 255 - sa
-			o.canvas.pixels[di+0] = uint8(minUint32(255, sb+(uint32(o.canvas.pixels[di+0])*inv+127)/255))
-			o.canvas.pixels[di+1] = uint8(minUint32(255, sg+(uint32(o.canvas.pixels[di+1])*inv+127)/255))
-			o.canvas.pixels[di+2] = uint8(minUint32(255, sr+(uint32(o.canvas.pixels[di+2])*inv+127)/255))
-			o.canvas.pixels[di+3] = uint8(minUint32(255, sa+(uint32(o.canvas.pixels[di+3])*inv+127)/255))
+	}
+	pal := o.currentGlassPalette(nowSec, primDPI)
+	vm, shouldChime, _ := o.hudTracker.Eval(rs, nowT, "windows", pal.isDark)
+	if shouldChime {
+		playWindowsAttentionChime()
+	}
+	if o.hudWin != nil {
+		if !hasPrim || !vm.Visible || vm.Mode == HUDModeNone {
+			o.hudWin.hide()
+			o.syncHUDTextResources(primDPI, false)
+		} else {
+			o.syncHUDTextResources(primDPI, true)
+			o.hudWin.present(vm, primPose, primBounds, primDPI, pal)
 		}
 	}
 }
 
-func (o *OverlayHost) drawShadow(winX, winY int, pose PetPose) {
-	if !o.canvas.valid() {
+func (o *OverlayHost) syncDraggingCatMonitor(w *winCatWindow, pt winPoint) {
+	if w == nil || w.member == nil || w.member.Actor == nil {
 		return
 	}
-	cx, cy, rx, ry := pose.ShadowX-float64(winX), pose.ShadowY-float64(winY), pose.ShadowRX, pose.ShadowRY
-	if rx < 1.4 || ry < 1.4 || pose.ShadowAlpha <= 0.01 {
+	mon := findMonitorForPhysPoint(o.getMonitorsSnapshot(), pt.X, pt.Y)
+	if math.Abs(mon.DPIScale-w.dpi) > 1e-4 {
+		rescaleActorForDPIChange(w.member.Actor, w.dpi, mon.DPIScale)
+	}
+	w.dpi, w.dispID, w.hMonitor = sanitizeDPIScale(mon.DPIScale), mon.ID, mon.HMonitor
+	w.member.EffectiveDisplayID, w.member.SoftFallbackToPrimary = mon.ID, false
+	wl, wt, wr, wb := physRectToLogical(mon.Work.Left, mon.Work.Top, mon.Work.Right, mon.Work.Bottom, w.dpi)
+	w.member.Actor.UpdateDragWorkArea(wl, wt, wr, wb)
+}
+
+func (o *OverlayHost) onCatPointerDown(w *winCatWindow) {
+	if o.isHidden || o.isLocked || w == nil || w.member == nil || w.member.Actor == nil {
 		return
 	}
-	x0, x1 := maxInt(0, int(math.Floor(cx-rx))), minInt(o.canvas.w-1, int(math.Ceil(cx+rx)))
-	y0, y1 := maxInt(0, int(math.Floor(cy-ry))), minInt(o.canvas.h-1, int(math.Ceil(cy+ry)))
-	for y := y0; y <= y1; y++ {
-		dy := (float64(y) + 0.5 - cy) / ry
-		for x := x0; x <= x1; x++ {
-			dx := (float64(x) + 0.5 - cx) / rx
-			if d := math.Hypot(dx, dy); d < 1.0 {
-				var falloff float64
-				if d <= 0.62 {
-					t := d / 0.62
-					falloff = 1.0 - 0.22*t*t
-				} else {
-					u := (d - 0.62) / 0.38
-					h := 1.0 - u
-					falloff = 0.78 * h * h * (3.0 - 2.0*h)
+	pt, ok := getCursorScreenPos()
+	if !ok {
+		return
+	}
+	lx, ly := w.physToLogical(pt.X, pt.Y)
+	if !w.hitTestOpaque(lx, ly) {
+		return
+	}
+	o.pool.dragging = w
+	w.member.Actor.PointerDown(lx, ly, nowSeconds())
+	if w.member.Actor.State == StateHeld {
+		o.syncDraggingCatMonitor(w, pt)
+	}
+	procSetCapture.Call(w.hwnd)
+	o.ensureTimer(16)
+	o.renderScene(o.ctrl.RenderState(), time.Now(), false)
+}
+
+func (o *OverlayHost) onCatPointerMove(w *winCatWindow) {
+	if o.isHidden || o.isLocked || w == nil || w.member == nil || w.member.Actor == nil {
+		return
+	}
+	pt, ok := getCursorScreenPos()
+	if !ok {
+		return
+	}
+	nowSec := nowSeconds()
+	actor := w.member.Actor
+	if o.pool.dragging != w {
+		if o.pool.dragging == nil {
+			lx, ly := w.physToLogical(pt.X, pt.Y)
+			prevP := len(actor.Particles)
+			actor.UpdateCursor(lx, ly, nowSec)
+			if actor.IsVisuallyDirty() || len(actor.Particles) > prevP {
+				o.ensureTimer(16)
+				w.render(nowSec, o.temperament, o.virtualRect, false)
+			}
+		}
+		return
+	}
+	o.syncDraggingCatMonitor(w, pt)
+	lx, ly := w.physToLogical(pt.X, pt.Y)
+	actor.PointerMove(lx, ly, nowSec)
+	o.ensureTimer(16)
+	if w.member == o.fleet.PrimaryMember() {
+		o.renderScene(o.ctrl.RenderState(), time.Now(), false)
+	} else {
+		w.render(nowSec, o.temperament, o.virtualRect, true)
+	}
+}
+
+func (o *OverlayHost) onCatPointerUp(w *winCatWindow, releaseCap bool) {
+	if w == nil || o.pool == nil || o.pool.dragging != w {
+		return
+	}
+	nowT := time.Now()
+	nowSec := float64(nowT.UnixNano()) / 1e9
+	actor := w.member.Actor
+	wasHeld := actor != nil && actor.State == StateHeld
+	if pt, ok := getCursorScreenPos(); ok && actor != nil {
+		if wasHeld {
+			o.syncDraggingCatMonitor(w, pt)
+		}
+		lx, ly := w.physToLogical(pt.X, pt.Y)
+		actor.PointerUp(lx, ly, nowSec)
+	} else if actor != nil {
+		actor.PointerUp(math.NaN(), math.NaN(), nowSec)
+	}
+	o.pool.dragging = nil
+	if releaseCap {
+		procReleaseCapture.Call()
+	}
+	if wasHeld && actor != nil {
+		o.fleet.MarkManualPerch(w.key, actor.OnWindowPerch)
+		cw, _ := actor.DisplaySize()
+		for _, other := range o.fleet.Members {
+			if other != nil && other != w.member && other.Actor != nil && other.EffectiveDisplayID == w.member.EffectiveDisplayID {
+				if math.Abs(other.Actor.X-actor.X) <= cw*0.85 && math.Abs(other.Actor.Y-actor.Y) <= 24.0 {
+					o.fleet.RecordCuddle(w.key, other.Key, nowSec)
 				}
-				o.blendPixel(x, y, 10, 12, 18, uint8(math.Round(falloff*pose.ShadowAlpha*255.0)))
 			}
 		}
+		o.fleet.MarkAnchorDirty(nowT)
 	}
+	o.ensureTimer(16)
+	o.renderScene(o.ctrl.RenderState(), nowT, true)
 }
 
-func (o *OverlayHost) fillCircle(cx, cy int, radius float64, r, g, b, a uint8) {
-	drawSurfaceCircle(o.canvas, cx, cy, radius, r, g, b, a)
-}
-
-func (o *OverlayHost) drawParticles(winX, winY int, particles []PetParticle, dpi float64) {
-	if !o.canvas.valid() {
+func (o *OverlayHost) onCatRightClick(w *winCatWindow) {
+	if o.isHidden || o.isLocked || w == nil {
 		return
 	}
-	zHalf, zBox := particleZBoxMetrics(dpi)
-	for _, p := range particles {
-		alpha := uint8(math.Round(clampFloat(1.0-(p.Age/math.Max(0.01, p.Life)), 0, 1) * 235.0))
-		px := logicalToPhysInt(p.X, dpi) - winX
-		py := logicalToPhysInt(p.Y, dpi) - winY
-		physSize := p.Size * sanitizeDPIScale(dpi)
-		switch p.Kind {
-		case ParticleHeart:
-			rad := physSize * 0.34
-			o.fillCircle(px-int(rad*0.7), py-int(rad*0.3), rad, p.R, p.G, p.B, alpha)
-			o.fillCircle(px+int(rad*0.7), py-int(rad*0.3), rad, p.R, p.G, p.B, alpha)
-			o.fillCircle(px, py+int(rad*0.5), rad*0.9, p.R, p.G, p.B, alpha)
-		case ParticleZ:
-			o.drawTextCentered(o.fontSm, "Z", px-zHalf, py-zHalf, zBox, zBox, p.R, p.G, p.B)
-		default:
-			o.fillCircle(px, py, physSize*0.45, p.R, p.G, p.B, alpha)
-		}
-	}
-}
-
-func (o *OverlayHost) measureText(font uintptr, text string) int {
-	if !o.textBuf.valid() || font == 0 || text == "" {
-		return 0
-	}
-	old, _, _ := procSelectObject.Call(o.textBuf.dc, font)
-	defer procSelectObject.Call(o.textBuf.dc, old)
-	u16, _ := syscall.UTF16FromString(text)
-	if len(u16) <= 1 {
-		return 0
-	}
-	rc := winRect{Right: int32(o.textBuf.w), Bottom: int32(o.textBuf.h)}
-	procDrawTextW.Call(o.textBuf.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtCalcRect|dtSingleLine|dtNoPrefix)
-	return int(rc.Right - rc.Left)
-}
-
-func (o *OverlayHost) measureMultilineText(font uintptr, text string, maxTextW int) (int, int) {
-	if !o.textBuf.valid() || font == 0 || text == "" || maxTextW <= 8 {
-		return 0, 0
-	}
-	old, _, _ := procSelectObject.Call(o.textBuf.dc, font)
-	defer procSelectObject.Call(o.textBuf.dc, old)
-	u16, _ := syscall.UTF16FromString(text)
-	if len(u16) <= 1 {
-		return 0, 0
-	}
-	rc := winRect{Right: int32(minInt(maxTextW, o.textBuf.w)), Bottom: int32(o.textBuf.h)}
-	procDrawTextW.Call(o.textBuf.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtCalcRect|dtWordBreak|dtEditControl|dtNoPrefix)
-	maxH := o.scPx(64)
-	return clampInt(int(rc.Right-rc.Left), 8, maxTextW), clampInt(int(rc.Bottom-rc.Top), o.scPx(16), maxH)
-}
-
-func (o *OverlayHost) drawTextCentered(font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b uint8) {
-	o.renderTextToSurface(o.canvas, font, text, dstX, dstY, maxW, maxH, r, g, b, 255, true, false)
-}
-
-func (o *OverlayHost) renderTextToSurface(dst *dibSurface, font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b, a uint8, centered, multiline bool) {
-	if !o.textBuf.valid() || !dst.valid() || font == 0 || text == "" || maxW <= 2 || maxH <= 2 || a == 0 {
+	pt, ok := getCursorScreenPos()
+	if !ok {
 		return
 	}
-	bw, bh := minInt(maxW, o.textBuf.w), minInt(maxH, o.textBuf.h)
-	clear(o.textBuf.pixels[:bh*o.textBuf.w*4])
-	old, _, _ := procSelectObject.Call(o.textBuf.dc, font)
-	defer procSelectObject.Call(o.textBuf.dc, old)
-	u16, _ := syscall.UTF16FromString(text)
-	if len(u16) <= 1 {
+	lx, ly := w.physToLogical(pt.X, pt.Y)
+	if !w.hitTestOpaque(lx, ly) {
 		return
 	}
-	var flags uintptr = dtNoPrefix | dtEndEllipsis
-	if multiline {
-		flags |= dtWordBreak | dtEditControl
-	} else {
-		flags |= dtSingleLine | dtVCenter
-	}
-	if centered {
-		flags |= dtCenter
-	} else {
-		flags |= dtLeft
-	}
-	rc := winRect{Left: 0, Top: 0, Right: int32(bw), Bottom: int32(bh)}
-	procDrawTextW.Call(o.textBuf.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), flags)
-
-	for sy := 0; sy < bh; sy++ {
-		ty := dstY + sy
-		if ty < 0 || ty >= dst.h {
-			continue
-		}
-		sRow := sy * o.textBuf.w * 4
-		for sx := 0; sx < bw; sx++ {
-			tx := dstX + sx
-			if tx < 0 || tx >= dst.w {
-				continue
-			}
-			si := sRow + sx*4
-			cov := max(o.textBuf.pixels[si+1], o.textBuf.pixels[si+2])
-			if cov > 0 {
-				effA := uint8((uint32(cov)*uint32(a) + 127) / 255)
-				blendSurfacePixel(dst, tx, ty, r, g, b, effA)
-			}
-		}
-	}
-}
-
-func (o *OverlayHost) loadAppIconWithOwnership(size int) (hicon uintptr, owned bool) {
-	if size <= 0 {
-		size = 32
-	}
-	if pngBytes, ok := readEmbeddedFile("brand/app-icon.png"); ok {
-		if ic := createIconFromPNGBytes(pngBytes, size); ic != 0 {
-			return ic, true
-		}
-	}
-	if ic, _, _ := procLoadIconW.Call(o.hInst, 1); ic != 0 {
-		return ic, false
-	}
-	ic, _, _ := procLoadIconW.Call(0, 32512)
-	return ic, false
-}
-
-func createIconFromNRGBA(img *image.NRGBA) uintptr {
-	if img == nil || img.Bounds().Empty() {
-		return 0
-	}
-	size := img.Bounds().Dx()
-	var buf bytes.Buffer
-	if png.Encode(&buf, img) != nil || buf.Len() == 0 {
-		return 0
-	}
-	b := buf.Bytes()
-	hicon, _, _ := procCreateIconFromResourceEx.Call(uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 1, 0x00030000, uintptr(size), uintptr(size), 0)
-	return hicon
-}
-
-func createIconFromPNGBytes(raw []byte, size int) uintptr {
-	img, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return 0
-	}
-	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), xdraw.Over, nil)
-	return createIconFromNRGBA(dst)
-}
-
-func createFontByName(faceName string, heightPx, weight int) uintptr {
-	face, _ := syscall.UTF16PtrFromString(faceName)
-	hFont, _, _ := procCreateFontW.Call(uintptr(uint32(int32(-heightPx))), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 4, 0, uintptr(unsafe.Pointer(face)))
-	return hFont
-}
-
-func fontFaceMatchesYaHei(hFont uintptr) bool {
-	if hFont == 0 || procGetTextFaceW.Find() != nil {
-		return hFont != 0
-	}
-	screenDC, _, _ := procGetDC.Call(0)
-	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
-	if screenDC != 0 {
-		procReleaseDC.Call(0, screenDC)
-	}
-	if memDC == 0 {
-		return true
-	}
-	defer procDeleteDC.Call(memDC)
-	old, _, _ := procSelectObject.Call(memDC, hFont)
-	defer procSelectObject.Call(memDC, old)
-	var buf [64]uint16
-	n, _, _ := procGetTextFaceW.Call(memDC, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
-	if n == 0 {
-		return true
-	}
-	resolved := strings.ToLower(syscall.UTF16ToString(buf[:n]))
-	return strings.Contains(resolved, "yahei") || strings.Contains(resolved, "雅黑")
-}
-
-func createUIFont(heightPx, weight int) uintptr {
-	hFont := createFontByName("Microsoft YaHei UI", heightPx, weight)
-	if hFont != 0 && fontFaceMatchesYaHei(hFont) {
-		return hFont
-	}
-	if hFont != 0 {
-		procDeleteObject.Call(hFont)
-	}
-	return createFontByName("Segoe UI", heightPx, weight)
-}
-
-func getPrimaryWorkArea() winRect {
-	var rc winRect
-	ret, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&rc)), 0)
-	if ret == 0 || rc.Right <= rc.Left || rc.Bottom <= rc.Top {
-		return winRect{Left: 0, Top: 0, Right: 1440, Bottom: 860}
-	}
-	return rc
-}
-
-func getVirtualScreenRect() winRect {
-	vx, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
-	vy, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
-	vw, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
-	vh, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
-	if int32(vw) <= 0 || int32(vh) <= 0 {
-		return getPrimaryWorkArea()
-	}
-	return winRect{Left: int32(vx), Top: int32(vy), Right: int32(vx) + int32(vw), Bottom: int32(vy) + int32(vh)}
-}
-
-func queryMonitorWorkAreaAndDpiForPoint(x, y int32) (winRect, float64, bool) {
-	var hMon uintptr
-	if unsafe.Sizeof(uintptr(0)) == 8 {
-		packedPt := uintptr(uint64(uint32(x)) | (uint64(uint32(y)) << 32))
-		hMon, _, _ = procMonitorFromPoint.Call(packedPt, monitorDefaultToNearest)
-	} else {
-		hMon, _, _ = procMonitorFromPoint.Call(uintptr(uint32(x)), uintptr(uint32(y)), monitorDefaultToNearest)
-	}
-	var rc winRect
-	hasRect := false
-	if hMon != 0 {
-		var mi monitorInfo
-		mi.cbSize = uint32(unsafe.Sizeof(mi))
-		ret, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
-		if ret != 0 && mi.rcWork.Right > mi.rcWork.Left && mi.rcWork.Bottom > mi.rcWork.Top {
-			rc = mi.rcWork
-			hasRect = true
-		}
-		if procGetDpiForMonitor.Find() == nil {
-			var dpiX, dpiY uint32
-			hr, _, _ := procGetDpiForMonitor.Call(hMon, mdtEffectiveDpi, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
-			if hr == 0 && dpiX >= 72 && dpiX <= 480 {
-				if !hasRect {
-					rc = getPrimaryWorkArea()
-				}
-				return rc, sanitizeDPIScale(float64(dpiX) / 96.0), true
-			}
-		}
-	}
-	if !hasRect {
-		rc = getPrimaryWorkArea()
-	}
-	return rc, 1.0, false
-}
-
-func getMonitorWorkAreaForPoint(x, y int32) winRect {
-	rc, _, _ := queryMonitorWorkAreaAndDpiForPoint(x, y)
-	return rc
-}
-
-func getCursorScreenPos() (winPoint, bool) {
-	var pt winPoint
-	ret, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	return pt, ret != 0
-}
-
-func nowSeconds() float64 {
-	return float64(time.Now().UnixNano()) / 1e9
-}
-
-func minUint32(a, b uint32) uint32 {
-	if a < b {
-		return a
-	}
-	return b
+	o.showContextMenu(pt.X, pt.Y)
 }

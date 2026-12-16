@@ -39,9 +39,13 @@ KNOWN_NEW_FILES=(
   "desktop/agent_writers.go" "desktop/agent_writers_test.go"
   "desktop/companion.go" "desktop/companion_test.go" "desktop/sound_asset.go"
   "desktop/fleet.go" "desktop/fleet_test.go" "desktop/atlas_cache.go" "desktop/atlas_bounds.go"
-  "desktop/darwin_internal.h" "desktop/atlas_darwin.m" "desktop/window_pool_darwin.m"
+  "desktop/darwin_internal.h" "desktop/atlas_darwin.m" "desktop/canvas_darwin.m"
+  "desktop/window_pool_darwin.m" "desktop/screen_menu_darwin.m"
+  "desktop/window_pool_darwin.go" "desktop/events_darwin.go" "desktop/window_pool_darwin_test.go"
   "desktop/hud_darwin.m" "desktop/sound_darwin.m"
-  "desktop/window_pool_windows.go" "desktop/hud_windows.go" "desktop/hud_test.go"
+  "desktop/win32_api_windows.go" "desktop/display_windows.go" "desktop/render_windows.go"
+  "desktop/window_pool_windows.go" "desktop/window_pool_windows_test.go"
+  "desktop/hud_windows.go" "desktop/hud_test.go"
   "workshop/gallery-panel.js" "workshop/agents-panel.js"
   "workshop/stage-panel.js" "workshop/settings-panel.js"
   "workshop/stage-probe.js" "workshop/ref-photo-panel.js" "workshop/studio-panel.js"
@@ -79,9 +83,15 @@ if (( DT_LINES > 5806 )); then
   fail "desktop/desktop_test.go 已冻结上限 5806 行，当前 $DT_LINES 行"
   GATE2_BAD=1
 fi
-if (( STAGE_NUM >= 4 )) && [[ -e "desktop/overlay_darwin.m" ]]; then
-  fail "M4 起必须彻底拆空并删除旧 desktop/overlay_darwin.m"
-  GATE2_BAD=1
+if (( STAGE_NUM >= 4 )); then
+  if [[ -e "desktop/overlay_darwin.m" ]]; then
+    fail "M4 起必须彻底拆空并删除旧 desktop/overlay_darwin.m"
+    GATE2_BAD=1
+  fi
+  for pair in "desktop/overlay_darwin.go:550" "desktop/overlay_windows.go:950"; do
+    fp="${pair%%:*}"; lim="${pair##*:}"; lc="$(line_count "$fp")"
+    if (( lc > lim )); then fail "M4 瘦身预算超标: $fp ($lc > $lim)"; GATE2_BAD=1; fi
+  done
 fi
 if (( STAGE_NUM >= 5 )); then
   for pair in "desktop/physics.go:2750" "desktop/overlay_windows.go:950" "workshop/app.js:1350"; do
@@ -116,6 +126,11 @@ if (( STAGE_NUM >= 4 )); then
     fail "M4 起除 desktop/darwin_internal.h 外禁止重复定义 typedef struct: $hit"
     GATE4_BAD=1
   done < <(grep -rn 'typedef struct' desktop/*.go desktop/*.m 2>/dev/null || true)
+  while IFS= read -r hit; do
+    [[ -z "$hit" ]] && continue
+    fail "M4 起 Windows 控制宿主严禁使用 HWND_MESSAGE: $hit"
+    GATE4_BAD=1
+  done < <(grep -rn 'HWND_MESSAGE' desktop/*.go 2>/dev/null || true)
 fi
 (( GATE4_BAD == 0 )) && pass "4/8 分阶段死符号禁回流门禁通过 ($STAGE)"
 

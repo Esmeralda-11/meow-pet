@@ -99,19 +99,19 @@ func (o *OverlayHost) ensureTrayIconForAtlas(atlas *SpriteAtlas) bool {
 }
 
 func (o *OverlayHost) addTrayIcon() {
-	if o.trayAdded || o.hwnd == 0 {
+	if o.trayAdded || o.ctrlHwnd == 0 {
 		return
 	}
 	snap := o.ctrl.StateSnapshot()
 	if snap.Settings.TrayHidden {
 		return
 	}
-	atlas := o.ctrl.LoadAtlas(snap.Settings.PackID, snap.Settings.VariantID)
+	atlas := o.loadCatAtlas(snap.Settings.PackID, snap.Settings.VariantID)
 	o.ensureTrayIconForAtlas(atlas)
 
 	var nid notifyIconDataW
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
-	nid.hWnd = o.hwnd
+	nid.hWnd = o.ctrlHwnd
 	nid.uID = 1
 	nid.uFlags = nifMessage | nifIcon | nifTip
 	nid.uCallbackMessage = wmTrayCallback
@@ -121,8 +121,14 @@ func (o *OverlayHost) addTrayIcon() {
 	o.trayAdded = (ret != 0)
 }
 
+func (o *OverlayHost) recreateTrayIcon() {
+	o.trayAdded = false
+	o.trayIconSize = 0
+	o.addTrayIcon()
+}
+
 func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot, atlas *SpriteAtlas) {
-	if o.hwnd == 0 {
+	if o.ctrlHwnd == 0 {
 		return
 	}
 	if snap.Settings.TrayHidden {
@@ -136,7 +142,7 @@ func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot, atlas 
 	}
 	var nid notifyIconDataW
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
-	nid.hWnd = o.hwnd
+	nid.hWnd = o.ctrlHwnd
 	nid.uID = 1
 	nid.uFlags = nifMessage | nifTip
 	nid.uCallbackMessage = wmTrayCallback
@@ -154,20 +160,20 @@ func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot, atlas 
 
 func (o *OverlayHost) removeTrayIcon() {
 	o.killTrayClickTimer()
-	if !o.trayAdded || o.hwnd == 0 {
+	if !o.trayAdded || o.ctrlHwnd == 0 {
 		return
 	}
 	var nid notifyIconDataW
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
-	nid.hWnd = o.hwnd
+	nid.hWnd = o.ctrlHwnd
 	nid.uID = 1
 	procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
 	o.trayAdded = false
 }
 
 func (o *OverlayHost) killTrayClickTimer() {
-	if o.trayClickTimerActive && o.hwnd != 0 {
-		procKillTimer.Call(o.hwnd, timerTrayClickID)
+	if o.trayClickTimerActive && o.ctrlHwnd != 0 {
+		procKillTimer.Call(o.ctrlHwnd, timerTrayClickID)
 	}
 	o.trayClickTimerActive = false
 }
@@ -198,7 +204,7 @@ func (o *OverlayHost) onTrayMessage(lParam uintptr) {
 			o.showContextMenu(pt.X, pt.Y)
 		}
 	case wmLButtonUp:
-		if o.hwnd == 0 {
+		if o.ctrlHwnd == 0 {
 			return
 		}
 		if o.trayDblClickIgnoreUntil > 0 {
@@ -213,7 +219,7 @@ func (o *OverlayHost) onTrayMessage(lParam uintptr) {
 		}
 		o.killTrayClickTimer()
 		delay := o.queryTraySingleClickDelayMs()
-		if r, _, _ := procSetTimer.Call(o.hwnd, timerTrayClickID, uintptr(delay), 0); r != 0 {
+		if r, _, _ := procSetTimer.Call(o.ctrlHwnd, timerTrayClickID, uintptr(delay), 0); r != 0 {
 			o.trayClickTimerActive = true
 		} else {
 			o.showContextMenu(o.pendingTrayClickPt.X, o.pendingTrayClickPt.Y)
@@ -231,6 +237,9 @@ type catChoice struct {
 }
 
 func (o *OverlayHost) showContextMenu(screenX, screenY int32) {
+	if o.ctrlHwnd == 0 {
+		return
+	}
 	snap := o.ctrl.StateSnapshot()
 	st := snap.Settings
 
@@ -240,7 +249,6 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32) {
 	}
 	defer procDestroyMenu.Call(hMenu)
 
-	// 1. 切换猫咪 ▶（按分组列出全部猫咪，当前猫带勾选）
 	hCatMenu, _, _ := procCreatePopupMenu.Call()
 	var choices []catChoice
 	for pi, p := range snap.Packs {
@@ -256,37 +264,28 @@ func (o *OverlayHost) showContextMenu(screenX, screenY int32) {
 	}
 	appendSubMenu(hMenu, hCatMenu, "切换猫咪")
 
-	// 2. 打开猫咪工坊…
 	appendMenuItem(hMenu, mfString, cmdOpenWorkshop, "打开猫咪工坊…")
-	// 3. 分割线
 	appendMenuSep(hMenu)
-	// 4. 自由走动
 	appendCheckedItem(hMenu, cmdToggleRoam, "自由走动", st.Roam == "free", true)
-	// 5. 跳上窗口顶边
 	appendCheckedItem(hMenu, cmdTogglePerch, "跳上窗口顶边", st.PerchOnWindows, true)
-	// 6. 隐藏桌面猫咪 / 显示桌面猫咪
 	hideTitle := "隐藏桌面猫咪"
 	if st.PetHidden {
 		hideTitle = "显示桌面猫咪"
 	}
 	appendMenuItem(hMenu, mfString, cmdToggleHide, hideTitle)
-	// 7. 回到桌角
 	appendMenuItem(hMenu, mfString, cmdResetCorner, "回到桌角")
-	// 动态逃生项：仅当穿透锁定时追加，常态未锁定严格维持 9 项极简菜单
 	if st.ClickThroughLocked {
 		appendMenuItem(hMenu, mfString, cmdUnlockClickThrough, "解除鼠标穿透锁定")
 	}
 	if snap.Update != nil && snap.Update.HasUpdate && !snap.Update.Dismissed && trimStr(snap.Update.LatestVersion) != "" {
 		appendMenuItem(hMenu, mfString, cmdOpenUpdate, "发现新版本 v"+trimStr(snap.Update.LatestVersion)+"…")
 	}
-	// 8. 分割线
 	appendMenuSep(hMenu)
-	// 9. 退出 MeowPet
 	appendMenuItem(hMenu, mfString, cmdQuit, "退出 MeowPet")
 
-	procSetForegroundWindow.Call(o.hwnd)
-	cmd, _, _ := procTrackPopupMenu.Call(hMenu, tpmReturnCmd|tpmRightButton|tpmNoNotify, uintptr(screenX), uintptr(screenY), 0, o.hwnd, 0)
-	procPostMessageW.Call(o.hwnd, wmNull, 0, 0)
+	procSetForegroundWindow.Call(o.ctrlHwnd)
+	cmd, _, _ := procTrackPopupMenu.Call(hMenu, tpmReturnCmd|tpmRightButton|tpmNoNotify, uintptr(screenX), uintptr(screenY), 0, o.ctrlHwnd, 0)
+	procPostMessageW.Call(o.ctrlHwnd, wmNull, 0, 0)
 	if cmd != 0 {
 		o.handleMenuCommand(cmd, snap, choices)
 	}
