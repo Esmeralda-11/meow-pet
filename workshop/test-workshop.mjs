@@ -877,7 +877,7 @@ test('全量提示词（8 批次 × 3 档头身比 × 8 套画风 + 单图速成
     resolveProportionText('balanced').includes('46%')
       && resolveProportionText('balanced').includes('40%')
       && resolveProportionText('balanced').includes('0.63')
-      && !resolveProportionText('balanced').includes('体型比例素模'),
+      && resolveProportionText('balanced').includes('严格对齐体型比例素模'),
     true
   );
   assert.equal(
@@ -891,7 +891,7 @@ test('全量提示词（8 批次 × 3 档头身比 × 8 套画风 + 单图速成
   assert.equal(resolveProportionText('natural', { styleRefCat: refCatDahei }).includes('已生成小猫的头身比'), true);
   assert.equal(resolveProportionText('natural', { isLocked: true }).includes('已锁定2D猫咪完全一致的头身比'), true);
 
-  for (const splitPropId of ['chibi', 'natural']) {
+  for (const splitPropId of ['chibi', 'balanced', 'natural']) {
     const splitPrompt = buildBatchPrompt({
       batchIndex: 0,
       proportionId: splitPropId,
@@ -1167,12 +1167,16 @@ test('头身比控件与 styleRefCat 协同、消歧参考图拼合（4 栏单�
     return { ctx, cv: ctx._canvas, texts, draws };
   };
 
-  // (a) 第 1 批（未锁定）+ balanced：不插入素模栏，保持最简 3 栏（画风与比例示范 + 正面/特写真照）
+  // (a) 第 1 批（未锁定）+ balanced（默认灵动萌系）：同样走消歧拼合 4 栏 1680×440（proportion-balanced.png + 画风材质参考[上部62%头像方卡] + 正面/特写真照），彻底避免全身示范花纹干扰
   const refBalancedB1 = await inspectRef(() => buildCurrentReferenceDataUrl(0, { singleMode: false }));
-  assert.equal(refBalancedB1.cv.width, 1280);
-  assert.equal(refBalancedB1.cv.height, 440);
-  assert.deepEqual(refBalancedB1.texts, ['画风与比例示范', '正面真照（正坐）', '面部特写']);
-  assert.equal(refBalancedB1.draws.length, 3);
+  assert.equal(refBalancedB1.cv.width, 1680, 'balanced 4 栏参考图必须扩展为水平单排 1680 宽度');
+  assert.equal(refBalancedB1.cv.height, 440, 'balanced 4 栏参考图高度保持 440，严禁拼成 2×2');
+  assert.deepEqual(refBalancedB1.texts, ['体型比例素模', '画风材质参考', '正面真照（正坐）', '面部特写']);
+  assert.equal(refBalancedB1.draws.length, 4);
+  assert.equal(refBalancedB1.draws[0].img.src, '/workshop/style-demos/proportion-balanced.png');
+  assert.equal(refBalancedB1.draws[1].sy, 0);
+  assert.equal(refBalancedB1.draws[1].sh, Math.round(256 * 0.62));
+  assert.equal(refBalancedB1.draws[1].dw, refBalancedB1.draws[1].dh);
 
   // (b) 第 1 批（未锁定）+ chibi：4 栏水平单排 1680×440（proportion-chibi.png + 画风材质参考[上部62%方卡] + 2 张真照）
   propSeg.children[0].click(); // chibi
@@ -1221,8 +1225,8 @@ test('头身比控件与 styleRefCat 协同、消歧参考图拼合（4 栏单�
   doc.getElementById('btn-clear-style-ref').click();
   await new Promise((r) => setTimeout(r, 10));
 
-  // (f) 比例素模离线未就位（proportionImg=null）时，3 档中的 2 档非默认档位均可通过内置暖奶白几何素模兜底合成
-  for (const fallbackPropId of ['chibi', 'natural']) {
+  // (f) 比例素模离线未就位（proportionImg=null）时，全部 3 档体型均可通过内置暖奶白几何素模兜底合成
+  for (const fallbackPropId of ['chibi', 'balanced', 'natural']) {
     const fbRef = await inspectRef(() => composeReferencePngDataUrl({
       batchIndex: 0,
       proportionId: fallbackPropId,

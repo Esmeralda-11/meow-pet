@@ -531,7 +531,7 @@ export function setProportion(proportionId) {
   state.proportionId = next;
   renderProportionSeg();
   syncAllPrompts(true);
-  if (next !== 'balanced') ensureProportionDemoLoaded(next);
+  ensureProportionDemoLoaded(next);
 }
 
 export function renderProportionSeg() {
@@ -729,7 +729,7 @@ export const buildCurrentReferenceDataUrl = async (forBatchIndex = state.activeB
   const lockedFrames = isSingle ? [] : pickLockedReferenceFrames(effBatch);
   const hasLocked = (effBatch > 0 || isEditingLocked) && lockedFrames.length >= 1;
   const effProp = getProportionPreset(state.proportionId).id;
-  const needPropImg = !hasLocked && !state.styleRefCat && effProp !== 'balanced';
+  const needPropImg = !hasLocked && !state.styleRefCat;
   const [demoImg, proportionImg] = await Promise.all([
     ensureDemoThumbLoaded(state.styleId),
     needPropImg ? ensureProportionDemoLoaded(effProp) : Promise.resolve(null),

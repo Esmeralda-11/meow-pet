@@ -49,10 +49,7 @@ export function resolveProportionText(proportionId = DEFAULT_PROPORTION_ID, { is
     return '严格沿用参考图左侧已生成小猫的头身比、脸颊宽度与四肢长短，保持体态一致';
   }
   const preset = getProportionPreset(proportionId);
-  if (preset.id !== 'balanced') {
-    return `${preset.shortProportion}（严格对齐体型比例素模）`;
-  }
-  return preset.shortProportion;
+  return `${preset.shortProportion}（严格对齐体型比例素模）`;
 }
 
 function buildProportionLine(proportionId = DEFAULT_PROPORTION_ID, { isLocked = false, styleRefCat = null } = {}) {
@@ -809,8 +806,7 @@ function buildReferenceLine({
     return `参考：参考图左侧2D成品锁定画风与头身比，仅参考最右图${photoDesc}补充对应角度${detail}（保持2D画风不写实），${dontCopy}`;
   }
 
-  const propId = getProportionPreset(proportionId).id;
-  const splitPropAndStyle = !styleRefCat && propId !== 'balanced';
+  const splitPropAndStyle = !styleRefCat;
   const effHasPhoto = pickedPhotos.length > 0;
   const subject = isBatch ? '同一只完整猫咪' : '一只完整猫咪';
 
@@ -1461,8 +1457,8 @@ export function composeReferencePngDataUrl({
       ? { img: normLocked[0].img, label: normLocked[0].label }
       : {
         img: demoImg,
-        label: (!styleRefCat && propPreset.id !== 'balanced') ? '画风材质参考' : '画风与比例示范',
-        cropUpperRatio: (!styleRefCat && propPreset.id !== 'balanced') ? STYLE_UPPER_CROP_RATIO : 0,
+        label: !styleRefCat ? '画风材质参考' : '画风与比例示范',
+        cropUpperRatio: !styleRefCat ? STYLE_UPPER_CROP_RATIO : 0,
       };
     const supp = pickedPhotos[0] || null;
     const photoCol = supp ? { img: supp.img, label: formatPhotoShortLabel(supp.tag) } : null;
@@ -1501,7 +1497,7 @@ export function composeReferencePngDataUrl({
   }
 
   const propPreset = getProportionPreset(proportionId);
-  const splitPropAndStyle = !styleRefCat && propPreset.id !== 'balanced';
+  const splitPropAndStyle = !styleRefCat;
   const cols = [];
 
   if (splitPropAndStyle) {
