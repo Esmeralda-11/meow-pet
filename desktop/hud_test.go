@@ -76,42 +76,64 @@ func TestMorandiAttentionPalettesAndZeroPurple(t *testing.T) {
 	}
 }
 
-func TestBuildHUDViewModelSwitchMatrix(t *testing.T) {
+func TestHUDRenderVariantSwitchMatrix(t *testing.T) {
+	if isHUDViewVisible(HUDViewModel{Variant: HUDVariantHidden}) {
+		t.Fatal("isHUDViewVisible must reject HUDVariantHidden")
+	}
+	for _, v := range []HUDRenderVariant{HUDVariantPill, HUDVariantBubble, HUDVariantAttention} {
+		vm := HUDViewModel{Variant: v}
+		if !vm.IsVisible() || !isHUDViewVisible(vm) {
+			t.Fatalf("variant %d must be visible", v)
+		}
+		if vm.IsAttention() != (v == HUDVariantAttention) {
+			t.Fatalf("IsAttention mismatch for variant %d", v)
+		}
+		if v != HUDVariantAttention && vm.ShowsCloseButton() {
+			t.Fatalf("non-attention variant %d must never show close button", v)
+		}
+	}
+
 	st := DefaultPetSettings()
 	st.GeekCompanionEnabled, st.ShowStatusPill, st.ShowSpeechBubble = true, false, true
 
 	idleVM := BuildHUDViewModel(RenderSnapshot{Settings: st, Status: "IDLE", Badge: "待命"}, HUDBuildOptions{})
-	if idleVM.Visible || idleVM.Mode != HUDModeNone || idleVM.ShowPill || idleVM.ShowBubble {
-		t.Fatalf("IDLE with ShowStatusPill=false must show zero pill/bubble, got %+v", idleVM)
+	if idleVM.IsVisible() || idleVM.Variant != HUDVariantHidden || idleVM.ShowsCloseButton() {
+		t.Fatalf("IDLE with ShowStatusPill=false must yield HUDVariantHidden, got %+v", idleVM)
 	}
 
 	workVM := BuildHUDViewModel(RenderSnapshot{Settings: st, Status: "CODING", Badge: "编码中", SpeechText: "在改代码…"}, HUDBuildOptions{})
-	if !workVM.Visible || workVM.Mode != HUDModeNormal || workVM.ShowPill || !workVM.ShowBubble || !workVM.ShowBubbleDot || workVM.PillText != "" {
-		t.Fatalf("CODING with speech must show single bubble with status dot and hide lower pill, got %+v", workVM)
+	if !workVM.IsVisible() || workVM.Variant != HUDVariantBubble || !workVM.ShowBubbleDot || workVM.PillText != "" {
+		t.Fatalf("CODING with speech must show HUDVariantBubble with status dot and omit pill, got %+v", workVM)
+	}
+
+	thinkBub := BuildHUDViewModel(RenderSnapshot{Settings: st, Status: "THINKING", Badge: "思考中", ThinkingText: "梳理状态机"}, HUDBuildOptions{})
+	if thinkBub.Variant != HUDVariantBubble || !thinkBub.ShowBubbleDot || !strings.HasPrefix(thinkBub.BubbleText, "思考：") {
+		t.Fatalf("THINKING with ThinkingText must render dotted bubble fallback, got %+v", thinkBub)
 	}
 
 	thinkPillOnly := BuildHUDViewModel(RenderSnapshot{Settings: st, Status: "THINKING", Badge: "思考中"}, HUDBuildOptions{})
-	if !thinkPillOnly.Visible || thinkPillOnly.Mode != HUDModeNormal || !thinkPillOnly.ShowPill || thinkPillOnly.ShowBubble || thinkPillOnly.ShowBubbleDot || thinkPillOnly.PillText != "思考中" {
-		t.Fatalf("THINKING without speech must fall back to single status pill, got %+v", thinkPillOnly)
+	if !thinkPillOnly.IsVisible() || thinkPillOnly.Variant != HUDVariantPill || thinkPillOnly.ShowBubbleDot || thinkPillOnly.PillText != "思考中" {
+		t.Fatalf("THINKING without speech must fall back to HUDVariantPill, got %+v", thinkPillOnly)
 	}
 
 	stOffBub := st
 	stOffBub.ShowSpeechBubble = false
 	workPillFallback := BuildHUDViewModel(RenderSnapshot{Settings: stOffBub, Status: "THINKING", Badge: "思考中", SpeechText: "正在整理思路..."}, HUDBuildOptions{})
-	if !workPillFallback.Visible || !workPillFallback.ShowPill || workPillFallback.ShowBubble || workPillFallback.ShowBubbleDot {
-		t.Fatalf("THINKING with ShowSpeechBubble=false must show only status pill, got %+v", workPillFallback)
+	if workPillFallback.Variant != HUDVariantPill || workPillFallback.ShowBubbleDot {
+		t.Fatalf("THINKING with ShowSpeechBubble=false must yield HUDVariantPill, got %+v", workPillFallback)
 	}
 
 	stIdlePill := st
 	stIdlePill.ShowStatusPill = true
 	idleCareVM := BuildHUDViewModel(RenderSnapshot{Settings: stIdlePill, Status: "IDLE", Badge: "待命", SpeechText: "喝口水休息一下"}, HUDBuildOptions{})
-	if !idleCareVM.Visible || idleCareVM.ShowPill || !idleCareVM.ShowBubble || idleCareVM.ShowBubbleDot {
-		t.Fatalf("IDLE care speech must hide idle pill and omit work status dot, got %+v", idleCareVM)
+	if idleCareVM.Variant != HUDVariantBubble || idleCareVM.ShowBubbleDot {
+		t.Fatalf("IDLE care speech must yield HUDVariantBubble without work status dot, got %+v", idleCareVM)
 	}
 	idleOnlyPill := BuildHUDViewModel(RenderSnapshot{Settings: stIdlePill, Status: "IDLE", Badge: "待命"}, HUDBuildOptions{})
-	if !idleOnlyPill.Visible || !idleOnlyPill.ShowPill || idleOnlyPill.ShowBubble || idleOnlyPill.PillText != "待命" {
-		t.Fatalf("IDLE without speech when ShowStatusPill=true must show single idle pill, got %+v", idleOnlyPill)
+	if idleOnlyPill.Variant != HUDVariantPill || idleOnlyPill.PillText != "待命" {
+		t.Fatalf("IDLE without speech when ShowStatusPill=true must yield HUDVariantPill, got %+v", idleOnlyPill)
 	}
+
 	attnSnap := RenderSnapshot{
 		Settings: stOffBub,
 		Status:   "ATTENTION",
@@ -122,8 +144,8 @@ func TestBuildHUDViewModelSwitchMatrix(t *testing.T) {
 		},
 	}
 	attnVM := BuildHUDViewModel(attnSnap, HUDBuildOptions{Platform: "darwin"})
-	if !attnVM.Visible || attnVM.Mode != HUDModeAttention || attnVM.ShowPill || !attnVM.ShowCloseButton {
-		t.Fatalf("ATTENTION must keep single card visible even with ShowSpeechBubble=false and hide lower pill, got %+v", attnVM)
+	if !attnVM.IsVisible() || !attnVM.IsAttention() || attnVM.Variant != HUDVariantAttention || !attnVM.ShowsCloseButton() {
+		t.Fatalf("ATTENTION unlocked must yield HUDVariantAttention with ShowsCloseButton()=true, got %+v", attnVM)
 	}
 	if attnVM.Title != "Claude Code · 待确认 (+2)" {
 		t.Fatalf("unexpected queue title: %q", attnVM.Title)
@@ -134,15 +156,13 @@ func TestBuildHUDViewModelSwitchMatrix(t *testing.T) {
 
 	stMuted := st
 	stMuted.GeekCompanionEnabled = false
-	mutedAttn := BuildHUDViewModel(attnSnap, HUDBuildOptions{})
-	_ = mutedAttn
 	attnSnap.Settings = stMuted
-	if vm := BuildHUDViewModel(attnSnap, HUDBuildOptions{}); vm.Visible || vm.Mode != HUDModeNone {
+	if vm := BuildHUDViewModel(attnSnap, HUDBuildOptions{}); vm.IsVisible() || vm.Variant != HUDVariantHidden {
 		t.Fatalf("GeekCompanionEnabled=false must mute external attention/working HUD, got %+v", vm)
 	}
 	careSnap := RenderSnapshot{Settings: stMuted, Status: "IDLE", SpeechText: "喝口水休息一下"}
-	if vm := BuildHUDViewModel(careSnap, HUDBuildOptions{}); !vm.Visible || vm.ShowPill || !vm.ShowBubble {
-		t.Fatalf("GeekCompanionEnabled=false should still allow local care speech when ShowSpeechBubble=true, got %+v", vm)
+	if vm := BuildHUDViewModel(careSnap, HUDBuildOptions{}); vm.Variant != HUDVariantBubble || vm.ShowBubbleDot {
+		t.Fatalf("GeekCompanionEnabled=false should still allow local care speech as HUDVariantBubble, got %+v", vm)
 	}
 }
 
@@ -181,7 +201,7 @@ func TestHUDTrackerLockCollapseFallbackAndChimeGate(t *testing.T) {
 	}
 
 	vm0, chime0, entr0 := tr.Eval(rs, t0, "windows", false)
-	if !chime0 || !entr0 || !vm0.Animating || vm0.ShowCloseButton || !vm0.ClickThrough || vm0.CollapsedToPill {
+	if vm0.Variant != HUDVariantAttention || !chime0 || !entr0 || !vm0.Animating || vm0.ShowsCloseButton() || !vm0.ClickThrough || vm0.CollapsedToPill {
 		t.Fatalf("initial locked attention mismatch: vm=%+v chime=%v entr=%v", vm0, chime0, entr0)
 	}
 	if vm0.UnlockHint != HUDUnlockHintWindows {
@@ -195,19 +215,19 @@ func TestHUDTrackerLockCollapseFallbackAndChimeGate(t *testing.T) {
 		t.Fatalf("PollDue should signal after 20s click-through lock")
 	}
 	vm20, _, _ := tr.Eval(rs, t0.Add(21*time.Second), "darwin", true)
-	if !vm20.CollapsedToPill || vm20.ShowCloseButton || vm20.UnlockHint != HUDUnlockHintDarwin {
+	if vm20.Variant != HUDVariantAttention || !vm20.CollapsedToPill || vm20.ShowsCloseButton() || vm20.Body != "" || vm20.UnlockHint != HUDUnlockHintDarwin {
 		t.Fatalf("after 20s lock must collapse to compact pill with darwin unlock hint, got %+v", vm20)
 	}
 
 	rs.Settings.ClickThroughLocked = false
 	vmUnlocked, _, _ := tr.Eval(rs, t0.Add(22*time.Second), "darwin", true)
-	if vmUnlocked.CollapsedToPill || !vmUnlocked.ShowCloseButton || vmUnlocked.ClickThrough {
+	if vmUnlocked.Variant != HUDVariantAttention || vmUnlocked.CollapsedToPill || !vmUnlocked.ShowsCloseButton() || vmUnlocked.ClickThrough {
 		t.Fatalf("unlocking must immediately restore full card and close button, got %+v", vmUnlocked)
 	}
 
 	tr.NotifyActivateFailed(11, t0.Add(23*time.Second))
 	vmFail, _, _ := tr.Eval(rs, t0.Add(24*time.Second), "darwin", false)
-	if vmFail.Body != HUDFallbackNoticeText || !vmFail.Visible {
+	if vmFail.Body != HUDFallbackNoticeText || !vmFail.IsVisible() || vmFail.Variant != HUDVariantAttention {
 		t.Fatalf("failed activation must show 3s fallback tip without swallowing reminder, got %+v", vmFail)
 	}
 	if !tr.PollDue(rs, t0.Add(26*time.Second)) {

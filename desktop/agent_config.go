@@ -64,14 +64,13 @@ func DefaultAgentEnv(meowHome string, port int) AgentEnv {
 	if home != "" {
 		fallbackMeowHome = filepath.Join(home, ".meow-pet")
 	}
-	meowHome = firstNonEmpty(strings.TrimSpace(meowHome), fallbackMeowHome)
 	effPort := DefaultPort
 	if port > 0 {
 		effPort = port
 	}
 	return AgentEnv{
 		HomeDir:        home,
-		MeowHomeDir:    meowHome,
+		MeowHomeDir:    firstNonEmpty(strings.TrimSpace(meowHome), fallbackMeowHome),
 		ExecutablePath: exe,
 		Port:           effPort,
 		GOOS:           runtime.GOOS,
@@ -218,49 +217,28 @@ func buildCodexBlock(exePath string, port int) string {
 	)
 }
 
+func buildStandardMCPEntry(clientID, exePath string, port int) map[string]any {
+	return map[string]any{
+		"command": exePath,
+		"args":    []string{"mcp"},
+		"env": map[string]string{
+			"MEOW_PET_CLIENT": clientID,
+			"MEOW_PET_PORT":   strconv.Itoa(port),
+		},
+	}
+}
+
 func buildJSONSnippet(clientID, exePath string, port int) string {
 	payload := map[string]any{
 		"mcpServers": map[string]any{
-			"meowpet": map[string]any{
-				"command": exePath,
-				"args":    []string{"mcp"},
-				"env": map[string]string{
-					"MEOW_PET_CLIENT": clientID,
-					"MEOW_PET_PORT":   strconv.Itoa(port),
-				},
-			},
+			"meowpet": buildStandardMCPEntry(clientID, exePath, port),
 		},
 	}
 	b, _ := json.MarshalIndent(payload, "", "  ")
 	return string(b)
 }
 
-func parseTOMLStringArray(raw string) []string {
-	s := strings.TrimSpace(raw)
-	l, r := strings.IndexByte(s, '['), strings.LastIndexByte(s, ']')
-	if l < 0 || r <= l {
-		return nil
-	}
-	var out []string
-	if json.Unmarshal([]byte(s[l:r+1]), &out) == nil {
-		return out
-	}
-	for _, part := range strings.Split(s[l+1:r], ",") {
-		tok := strings.TrimSpace(part)
-		if uq, err := strconv.Unquote(tok); err == nil {
-			out = append(out, uq)
-		} else if tr := strings.Trim(tok, `"'`); tr != "" {
-			out = append(out, tr)
-		}
-	}
-	return out
-}
-
-func isValidMCPCommandTarget(cmd string, args []string, exePath, configDir string) bool {
-	return isValidMCPCommandTargetForOS(cmd, args, exePath, configDir, runtime.GOOS)
-}
-
-func isValidMCPCommandTargetForOS(cmd string, _ []string, exePath, configDir, goos string) bool {
+func isValidMCPCommandTargetForOS(cmd, exePath, configDir, goos string) bool {
 	cmd, goos = strings.TrimSpace(cmd), firstNonEmpty(goos, runtime.GOOS)
 	if cmd == "" {
 		return false
@@ -280,17 +258,8 @@ func isValidMCPCommandTargetForOS(cmd string, _ []string, exePath, configDir, go
 	return !isAbsPathForOS(cmd, goos) && configDir != "" && fileExistsRegular(filepath.Join(configDir, cmd))
 }
 
-func inspectCodexTOML(raw, exePath string) (bool, bool) {
-	return inspectCodexTOMLWithDirForOS(raw, exePath, "", runtime.GOOS)
-}
-
-func inspectCodexTOMLWithDir(raw, exePath, configDir string) (bool, bool) {
-	return inspectCodexTOMLWithDirForOS(raw, exePath, configDir, runtime.GOOS)
-}
-
 func inspectCodexTOMLWithDirForOS(raw, exePath, configDir, goos string) (connected, drift bool) {
 	inAnchor, inTable, inSubTable, cmdVal := false, false, false, ""
-	var argsVal []string
 	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		tr := strings.TrimSpace(ln)
 		if tr == codexAnchorBegin || tr == codexAnchorEnd {
@@ -311,12 +280,15 @@ func inspectCodexTOMLWithDirForOS(raw, exePath, configDir, goos string) (connect
 				} else {
 					cmdVal = strings.Trim(val, `"'`)
 				}
-			} else if key == "args" {
-				argsVal = parseTOMLStringArray(val)
 			}
 		}
 	}
-	return connected, connected && !isValidMCPCommandTargetForOS(cmdVal, argsVal, exePath, configDir, goos)
+	if !connected {
+		return false, false
+	}
+	cmdDrift := !isValidMCPCommandTargetForOS(cmdVal, exePath, configDir, goos)
+	anchorDrift := strings.TrimSpace(configDir) != "" && !hasCompanionAgentsAnchor(configDir)
+	return true, cmdDrift || anchorDrift
 }
 
 func stripMeowFromCodexTOML(raw string) string {
@@ -350,34 +322,25 @@ func stripMeowFromCodexTOML(raw string) string {
 	return strings.TrimRight(strings.Join(append(out, pending...), "\n"), "\n")
 }
 
-func inspectJSONMCPFile(p, exePath string) (bool, bool) {
-	return inspectJSONMCPFileForOS(p, exePath, runtime.GOOS)
+func lookupMeowEntry(m map[string]any) (map[string]any, bool) {
+	if entry, ok := m["meowpet"].(map[string]any); ok {
+		return entry, true
+	}
+	entry, ok := m["meow-pet"].(map[string]any)
+	return entry, ok
 }
 
 func inspectJSONMCPFileForOS(p, exePath, goos string) (bool, bool) {
-	raw, err := os.ReadFile(p)
-	var root map[string]any
-	if err != nil || json.Unmarshal(stripJSONComments(raw), &root) != nil {
+	srvs, ok := readJSONHooksSection(p, "mcpServers")
+	if !ok || srvs == nil {
 		return false, false
 	}
-	srvs, _ := root["mcpServers"].(map[string]any)
-	entry, ok := srvs["meowpet"].(map[string]any)
-	if !ok {
-		entry, ok = srvs["meow-pet"].(map[string]any)
-	}
+	entry, ok := lookupMeowEntry(srvs)
 	if !ok {
 		return false, false
 	}
 	cmd, _ := entry["command"].(string)
-	var args []string
-	if rawArgs, ok := entry["args"].([]any); ok {
-		for _, item := range rawArgs {
-			if s, ok := item.(string); ok {
-				args = append(args, s)
-			}
-		}
-	}
-	return true, !isValidMCPCommandTargetForOS(cmd, args, exePath, filepath.Dir(p), goos)
+	return true, !isValidMCPCommandTargetForOS(cmd, exePath, filepath.Dir(p), goos)
 }
 
 func statusDetailText(inst, conn, drift, mag bool) string {
@@ -510,28 +473,7 @@ func (env AgentEnv) Connect(clientID string, force bool) (string, string, error)
 	case "opencode":
 		return e.connectOpenCode(target.ConfigPath)
 	case "codex":
-		existingRaw, _ := os.ReadFile(target.ConfigPath)
-		bak, err := e.createAgentBackup("codex", target.ConfigPath)
-		if err != nil {
-			return "", "", err
-		}
-		agentsPath := filepath.Join(filepath.Dir(target.ConfigPath), "AGENTS.md")
-		_, _ = e.createAgentBackup("codex-agents", agentsPath)
-		block := buildCodexBlock(e.ExecutablePath, e.Port)
-		text := strings.ReplaceAll(string(existingRaw), "\r\n", "\n")
-		sIdx, eIdx := strings.Index(text, codexAnchorBegin), strings.Index(text, codexAnchorEnd)
-		var next string
-		if sIdx >= 0 && eIdx > sIdx {
-			next = text[:sIdx] + block + text[eIdx+len(codexAnchorEnd):]
-		} else if cleaned := stripMeowFromCodexTOML(text); strings.TrimSpace(cleaned) == "" {
-			next = block + "\n"
-		} else {
-			next = cleaned + "\n\n" + block + "\n"
-		}
-		if err := atomicWriteFile(target.ConfigPath, []byte(strings.TrimRight(next, "\n")+"\n")); err != nil {
-			return "", "", err
-		}
-		return bak, "已无损接入 Codex 配置与伴读规则锚点", upsertCompanionAgentsMD(agentsPath, "codex", e.Port)
+		return e.connectCodex(target.ConfigPath)
 	case "qoder", "workbuddy":
 		bak, _, err := e.editJSONConfig(cid, target.ConfigPath, false, func(root map[string]any) {
 			upsertStandardMCPServer(root, cid, e.ExecutablePath, e.Port)
@@ -564,29 +506,7 @@ func (env AgentEnv) Disconnect(clientID string) (string, string, error) {
 	case "opencode":
 		return e.disconnectOpenCode(target.ConfigPath)
 	case "codex":
-		agentsPath := filepath.Join(filepath.Dir(target.ConfigPath), "AGENTS.md")
-		raw, err := os.ReadFile(target.ConfigPath)
-		if errors.Is(err, os.ErrNotExist) {
-			_ = removeCompanionAgentsMD(agentsPath)
-			return "", "配置文件不存在，无需清理", nil
-		}
-		if err != nil {
-			return "", "", err
-		}
-		bak, err := e.createAgentBackup("codex", target.ConfigPath)
-		if err != nil {
-			return "", "", err
-		}
-		_, _ = e.createAgentBackup("codex-agents", agentsPath)
-		cleaned := stripMeowFromCodexTOML(string(raw))
-		outContent := ""
-		if strings.TrimSpace(cleaned) != "" {
-			outContent = cleaned + "\n"
-		}
-		if err := atomicWriteFile(target.ConfigPath, []byte(outContent)); err != nil {
-			return "", "", err
-		}
-		return bak, "已从 Codex 配置无损移除 MeowPet", removeCompanionAgentsMD(agentsPath)
+		return e.disconnectCodex(target.ConfigPath)
 	case "qoder", "workbuddy":
 		bak, existed, err := e.editJSONConfig(cid, target.ConfigPath, true, removeStandardMCPServer)
 		if !existed {

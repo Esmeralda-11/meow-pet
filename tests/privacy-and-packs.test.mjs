@@ -1,4 +1,4 @@
-// 仓库隐私防泄露门禁与内置「大黑」模板结构/图像头真实字节校验（零外部与 tools/ 依赖）
+// 仓库隐私防泄露门禁、内置「大黑」模板字节校验、8 客户端适配器收敛与双平台打包模板单测（零外部依赖）
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,6 +6,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  decodePngRgba,
+  measureAlphaBoundingBox,
+  buildTightWindowsIconPng,
+} from '../scripts/prepare-desktop-embed.mjs';
+import {
+  renderPackageReadme,
+  buildWindowsPackageReadme,
+} from '../scripts/stage-windows-package.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DAHEI_DIR = path.join(REPO_ROOT, 'assets', 'templates', 'dahei');
@@ -68,6 +77,7 @@ test('仓库隐私防泄露门禁：仅含内置 dahei 模板，零私有猫包�
   assert.equal(allFiles.some((f) => f.startsWith('cli/') || f.startsWith('tools/')), false, '已淘汰的 cli/ 与 tools/ 目录必须彻底清理');
   assert.equal(allFiles.includes('scripts/install.sh'), false, 'scripts/install.sh 必须彻底清理');
   assert.equal(allFiles.includes('scripts/install.ps1'), false, 'scripts/install.ps1 必须彻底清理');
+  assert.equal(allFiles.includes('adapters/antigravity/assets/logo.png'), false, '独立维护的 adapters/antigravity/assets/logo.png 必须清理');
 
   const forbiddenPathRe = /(?:^|\/)(?:local-packs|six-cats|my-cats|pet-0[1-9]|_backup_)(?:\/|$)/i;
   for (const rel of allFiles) {
@@ -88,7 +98,7 @@ test('仓库隐私防泄露门禁：仅含内置 dahei 模板，零私有猫包�
     'README.md': '## 致谢与灵感来源',
     'README.en.md': '## Credits & Inspiration',
   };
-  const textExtRe = /\.(?:mjs|js|cjs|ts|swift|go|json|md|html|css|sh|ps1|yml|yaml|txt|toml)$/i;
+  const textExtRe = /\.(?:mjs|js|cjs|ts|swift|go|json|jsonc|md|html|css|sh|ps1|yml|yaml|txt|tmpl|toml)$/i;
 
   for (const rel of allFiles) {
     if (!textExtRe.test(rel) || rel === 'tests/privacy-and-packs.test.mjs') continue;
@@ -159,4 +169,169 @@ test('内置模板 dahei 校验：pack.json 结构与 WebP/PNG 真实头字节�
   assert.equal(thumbHdr.format, 'png');
   assert.equal(thumbHdr.width, 256);
   assert.equal(thumbHdr.height, 256);
+});
+
+test('Antigravity 插件清单统一与独立 logo.png 彻底清理校验', () => {
+  const logoPath = path.join(REPO_ROOT, 'adapters', 'antigravity', 'assets', 'logo.png');
+  const assetsDir = path.join(REPO_ROOT, 'adapters', 'antigravity', 'assets');
+  assert.equal(fs.existsSync(logoPath), false, 'adapters/antigravity/assets/logo.png 必须已删除');
+  assert.equal(fs.existsSync(assetsDir), false, '空的 adapters/antigravity/assets/ 目录应一并清理');
+
+  const pluginPath = path.join(REPO_ROOT, 'adapters', 'antigravity', 'plugin.json');
+  const plugin = JSON.parse(fs.readFileSync(pluginPath, 'utf8'));
+  assert.equal('logo' in plugin, false, 'plugin.json 必须移除 logo 字段');
+  assert.equal(plugin.name, 'meow-pet');
+  assert.equal(plugin.displayName, 'MeowPet');
+  assert.equal(plugin.version, '2.0.0');
+  assert.equal(
+    plugin.description,
+    '在电脑桌角养一只陪你办公的小猫：支持传自家猫咪照片做成桌面伙伴，也能按需联动 AI 工作状态。'
+  );
+  assert.equal(plugin.mcpServers, './mcp_config.json');
+  assert.equal(plugin.hooks, './hooks.json');
+  assert.equal(Array.isArray(plugin.suggestedPrompts) && plugin.suggestedPrompts.length >= 3, true);
+});
+
+test('8 大 AI 客户端生态文档与 4 份宿主 SKILL.md 收敛及多猫编排 mode 参数校验', () => {
+  const expectedClients = [
+    'antigravity',
+    'claude-code',
+    'cursor',
+    'opencode',
+    'codex',
+    'qoder',
+    'workbuddy',
+    'doubao',
+  ];
+  for (const cid of expectedClients) {
+    const dir = path.join(REPO_ROOT, 'adapters', cid);
+    assert.equal(fs.existsSync(dir) && fs.statSync(dir).isDirectory(), true, `缺少客户端目录 adapters/${cid}`);
+    assert.equal(fs.existsSync(path.join(dir, 'README.md')), true, `缺少客户端说明文档 adapters/${cid}/README.md`);
+  }
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'adapters', 'SHARED-SKILL.md')), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'adapters', 'README.md')), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'adapters', 'claude-code', 'settings-hooks.json')), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'adapters', 'cursor', 'hooks.json')), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'adapters', 'opencode', 'opencode.jsonc')), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'adapters', 'opencode', 'AGENTS.md')), true);
+
+  const hostSkillPaths = [
+    'adapters/codex/SKILL.md',
+    'adapters/doubao/SKILL.md',
+    'adapters/qoder/SKILL.md',
+    'adapters/workbuddy/SKILL.md',
+  ];
+  const allSkillPaths = [
+    ...hostSkillPaths,
+    'adapters/antigravity/skills/meow-pet/SKILL.md',
+    'adapters/SHARED-SKILL.md',
+  ];
+
+  for (const rel of allSkillPaths) {
+    const txt = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.equal(txt.includes('meow_pet_switch_cat'), true, `${rel} 必须说明多猫编排工具 meow_pet_switch_cat`);
+    for (const modeVal of ['primary', 'add', 'replace']) {
+      assert.equal(txt.includes(modeVal), true, `${rel} 必须涵盖多猫编排 mode 参数 "${modeVal}"`);
+    }
+    assert.equal(txt.includes('logo.png'), false, `${rel} 不得残留 logo.png 引用`);
+  }
+
+  const lineSets = hostSkillPaths.map((rel) => {
+    const txt = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.equal(txt.includes('../SHARED-SKILL.md'), true, `${rel} 必须指向公共核心规范 ../SHARED-SKILL.md`);
+    const meaningfulLines = txt
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 12 && s !== 'name: meow-pet');
+    return { rel, set: new Set(meaningfulLines) };
+  });
+
+  for (let i = 0; i < lineSets.length; i++) {
+    for (let j = i + 1; j < lineSets.length; j++) {
+      const a = lineSets[i];
+      const b = lineSets[j];
+      let shared = 0;
+      for (const ln of a.set) {
+        if (b.set.has(ln)) shared++;
+      }
+      const jaccard = shared / Math.max(1, a.set.size + b.set.size - shared);
+      assert.equal(
+        jaccard < 0.25,
+        true,
+        `${a.rel} 与 ${b.rel} 重复行占比过高 (${(jaccard * 100).toFixed(1)}%)，未完成去重收敛`
+      );
+    }
+  }
+
+  for (const readmeRel of ['README.md', 'README.en.md']) {
+    const doc = fs.readFileSync(path.join(REPO_ROOT, readmeRel), 'utf8');
+    for (const kw of [
+      'Antigravity',
+      'Claude Code',
+      'Cursor',
+      'OpenCode',
+      'Codex',
+      'Qoder',
+      'WorkBuddy',
+      'scripts/package-windows.ps1',
+      'go-winres',
+      'Per-Monitor DPI v2',
+    ]) {
+      assert.equal(doc.includes(kw), true, `${readmeRel} 缺少关键说明项: ${kw}`);
+    }
+  }
+  assert.equal(fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8').includes('豆包'), true);
+  assert.equal(fs.readFileSync(path.join(REPO_ROOT, 'README.en.md'), 'utf8').includes('Doubao'), true);
+});
+
+test('Windows 紧裁切图标有效占空比 (>= 90%) 与单一 README-CN.txt.tmpl 模板渲染校验', () => {
+  const srcIconBuf = fs.readFileSync(path.join(REPO_ROOT, 'assets', 'brand', 'app-icon.png'));
+  const tight = buildTightWindowsIconPng(srcIconBuf);
+  assert.equal(tight.width, tight.height, '紧裁切 Windows 图标必须为正方形');
+  assert.equal(tight.beforeRatio < 0.85, true, `原 macOS 图标有效主体占空比预期约 80%，实际 ${tight.beforeRatio}`);
+  assert.equal(tight.afterRatio >= 0.90 && tight.afterRatio <= 0.96, true, `紧裁切后有效占空比须 >= 90% 且保留 3%~4% 留白，实际 ${tight.afterRatio}`);
+
+  const winDecoded = decodePngRgba(tight.buffer);
+  const bodyBox = measureAlphaBoundingBox(winDecoded.width, winDecoded.height, winDecoded.rgba, 64);
+  const anyBox = measureAlphaBoundingBox(winDecoded.width, winDecoded.height, winDecoded.rgba, 1);
+  assert.ok(bodyBox && bodyBox.dutyRatio >= 0.90, '紧裁切 PNG 实体像素占空比必须 >= 90%');
+  assert.ok(anyBox && anyBox.dutyRatio >= 0.90, '紧裁切 PNG 非透明像素占空比必须 >= 90%');
+
+  const winSrcOnDisk = path.join(REPO_ROOT, 'desktop', 'winres', 'app-icon-src.png');
+  if (fs.existsSync(winSrcOnDisk)) {
+    const diskDecoded = decodePngRgba(fs.readFileSync(winSrcOnDisk));
+    assert.equal(diskDecoded.width, diskDecoded.height);
+    const diskBox = measureAlphaBoundingBox(diskDecoded.width, diskDecoded.height, diskDecoded.rgba, 64);
+    assert.ok(diskBox && diskBox.dutyRatio >= 0.90, '磁盘 desktop/winres/app-icon-src.png 有效占空比必须 >= 90%');
+  }
+
+  const tmplPath = path.join(REPO_ROOT, 'scripts', 'README-CN.txt.tmpl');
+  const tmplRaw = fs.readFileSync(tmplPath, 'utf8');
+  for (const ph of ['{{PLATFORM_HEADER}}', '{{INSTALL_STEPS}}', '{{UNLOCK_HOTKEY}}', '{{DATA_DIR}}', '{{APP_VERSION}}']) {
+    assert.equal(tmplRaw.includes(ph), true, `scripts/README-CN.txt.tmpl 缺少占位符 ${ph}`);
+  }
+  assert.equal(tmplRaw.includes('.meow-pet/packs') || tmplRaw.includes('.meow-pet\\packs'), false);
+
+  const winTxt = buildWindowsPackageReadme('2.0.0');
+  assert.equal(winTxt.includes('Alt+Shift+W'), true);
+  assert.equal(winTxt.includes('%USERPROFILE%\\.meow-pet\\'), true);
+  assert.equal(/\{\{[A-Z0-9_]+\}\}/.test(winTxt), false);
+
+  const macTxt = renderPackageReadme({
+    templatePath: tmplPath,
+    appVersion: '2.0.0',
+    platformHeader: 'macOS 通用原生版 · 支持 Apple Silicon 与 Intel Mac',
+    installSteps: '1. 拖入应用程序文件夹双击打开。',
+    unlockHotkey: 'Option+Shift+W（⌥⇧W）',
+    dataDir: '~/.meow-pet/',
+    eol: '\n',
+  });
+  assert.equal(macTxt.includes('Option+Shift+W（⌥⇧W）'), true);
+  assert.equal(macTxt.includes('~/.meow-pet/'), true);
+  assert.equal(/\{\{[A-Z0-9_]+\}\}/.test(macTxt), false);
+
+  const ps1Path = path.join(REPO_ROOT, 'scripts', 'package-windows.ps1');
+  const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.equal(fs.existsSync(ps1Path), true, '缺少独立 Windows 打包脚本 scripts/package-windows.ps1');
+  assert.equal(releaseYml.includes('scripts/package-windows.ps1'), true, 'release.yml 必须改为调用 scripts/package-windows.ps1');
 });

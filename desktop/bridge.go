@@ -20,29 +20,9 @@ import (
 	"time"
 )
 
-type BridgeController interface {
-	ListenPort() int
-	HealthSnapshot() HealthResponse
-	StateSnapshot() AppStateSnapshot
-	CheckForUpdates(ctx context.Context, manual bool) UpdateInfo
-	DismissUpdate(version string) UpdateInfo
-	OpenUpdateDownload() (string, bool)
-	PacksSnapshot() []PetPack
-	ApplySettingsPatch(patch PetSettingsPatch) (PetSettings, error)
-	ReceiveEvent(ev PetEvent)
-	DismissCompanionAttention(revision uint64) CompanionSnapshot
-	TriggerTestAttention(clientID, alertLevel, summary string) CompanionSnapshot
-	ResetCornerPosition()
-	OpenPacksDirectory()
-	QuitApplication()
-	Store() *PackStore
-	NotifyPackMutated(deletedPackID, deletedVariantID string)
-	NotifyPackMoved(m MoveResult)
-}
-
 type BridgeServer struct {
 	port        int
-	controller  BridgeController
+	controller  *AppController
 	srv         *http.Server
 	agentEnv    *AgentEnv
 	heavyImgSem chan struct{}
@@ -50,17 +30,9 @@ type BridgeServer struct {
 
 var defaultHeavyImgSem = make(chan struct{}, 2)
 
-func NewBridgeServer(port int, ctrl BridgeController) *BridgeServer {
-	b := &BridgeServer{
-		port:        port,
-		controller:  ctrl,
-		heavyImgSem: make(chan struct{}, 2),
-	}
-	b.srv = &http.Server{
-		Addr:              fmt.Sprintf("127.0.0.1:%d", port),
-		Handler:           b,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+func NewBridgeServer(port int, ctrl *AppController) *BridgeServer {
+	b := &BridgeServer{port: port, controller: ctrl, heavyImgSem: make(chan struct{}, 2)}
+	b.srv = &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: b, ReadHeaderTimeout: 10 * time.Second}
 	return b
 }
 
@@ -69,15 +41,15 @@ func (b *BridgeServer) acquireHeavyImageSlot(ctx context.Context) (func(), bool)
 	if b != nil && b.heavyImgSem != nil {
 		sem = b.heavyImgSem
 	}
+	var once sync.Once
+	release := func() { once.Do(func() { <-sem }) }
 	if ctx == nil {
 		sem <- struct{}{}
-		var once sync.Once
-		return func() { once.Do(func() { <-sem }) }, true
+		return release, true
 	}
 	select {
 	case sem <- struct{}{}:
-		var once sync.Once
-		return func() { once.Do(func() { <-sem }) }, true
+		return release, true
 	case <-ctx.Done():
 		return func() {}, false
 	}
@@ -88,9 +60,7 @@ func (b *BridgeServer) Start() error {
 	if err != nil {
 		return err
 	}
-	go func() {
-		_ = b.srv.Serve(ln)
-	}()
+	go func() { _ = b.srv.Serve(ln) }()
 	return nil
 }
 
@@ -100,16 +70,20 @@ func (b *BridgeServer) Stop() {
 	_ = b.srv.Shutdown(ctx)
 }
 
+func writeBytes(w http.ResponseWriter, status int, contentType string, data []byte) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_, _ = w.Write(b)
+	writeBytes(w, status, "application/json; charset=utf-8", b)
 }
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
@@ -138,94 +112,69 @@ func readBodyLimited(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	return io.ReadAll(r.Body)
 }
 
+var mimeByExt = map[string]string{
+	".html": "text/html; charset=utf-8",
+	".css":  "text/css; charset=utf-8",
+	".js":   "application/javascript; charset=utf-8",
+	".mjs":  "application/javascript; charset=utf-8",
+	".json": "application/json; charset=utf-8",
+	".png":  "image/png",
+	".webp": "image/webp",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif":  "image/gif",
+	".svg":  "image/svg+xml",
+}
+
 func contentTypeForPath(p string) string {
-	switch strings.ToLower(path.Ext(p)) {
-	case ".html":
-		return "text/html; charset=utf-8"
-	case ".css":
-		return "text/css; charset=utf-8"
-	case ".js", ".mjs":
-		return "application/javascript; charset=utf-8"
-	case ".json":
-		return "application/json; charset=utf-8"
-	case ".png":
-		return "image/png"
-	case ".webp":
-		return "image/webp"
-	case ".jpg", ".jpeg":
-		return "image/jpeg"
-	case ".gif":
-		return "image/gif"
-	case ".svg":
-		return "image/svg+xml"
-	default:
-		return "application/octet-stream"
+	if ct := mimeByExt[strings.ToLower(path.Ext(p))]; ct != "" {
+		return ct
 	}
+	return "application/octet-stream"
+}
+
+func isLoopbackHostname(host string) bool {
+	h := strings.ToLower(trimStr(host))
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func isAllowedLocalOrigin(rawOrigin string) bool {
-	orig := strings.TrimSpace(rawOrigin)
+	orig := trimStr(rawOrigin)
 	if orig == "" {
 		return true
 	}
 	u, err := url.Parse(orig)
-	if err != nil || !strings.EqualFold(u.Scheme, "http") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-	if u.Path != "" && u.Path != "/" {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+	if err != nil || !strings.EqualFold(u.Scheme, "http") || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Path != "" && u.Path != "/") || !isLoopbackHostname(u.Hostname()) {
 		return false
 	}
 	if portStr := u.Port(); portStr != "" {
 		p, perr := strconv.Atoi(portStr)
-		if perr != nil || p < 1 || p > 65535 {
-			return false
-		}
-	} else if strings.HasSuffix(u.Host, ":") {
-		return false
+		return perr == nil && p >= 1 && p <= 65535
 	}
-	return true
+	return !strings.HasSuffix(u.Host, ":")
 }
 
 func isAllowedLoopbackHost(rawHost, remoteAddr string) bool {
-	h := strings.TrimSpace(rawHost)
-	if h == "" {
+	h := trimStr(rawHost)
+	if h == "" || (h == "example.com" && strings.HasPrefix(trimStr(remoteAddr), "192.0.2.1:")) {
 		return true
 	}
-	if h == "example.com" && strings.HasPrefix(strings.TrimSpace(remoteAddr), "192.0.2.1:") {
-		return true
-	}
-	var hostPart, portPart string
-	if strings.HasPrefix(h, "[") {
-		if strings.HasSuffix(h, "]") {
-			hostPart = h[1 : len(h)-1]
-		} else {
-			var err error
-			hostPart, portPart, err = net.SplitHostPort(h)
-			if err != nil || portPart == "" {
-				return false
-			}
-		}
-	} else if strings.Contains(h, ":") {
+	hostPart, portPart := h, ""
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		hostPart = h[1 : len(h)-1]
+	} else if strings.HasPrefix(h, "[") || strings.Contains(h, ":") {
 		var err error
-		hostPart, portPart, err = net.SplitHostPort(h)
-		if err != nil || portPart == "" {
+		if hostPart, portPart, err = net.SplitHostPort(h); err != nil || portPart == "" {
 			return false
 		}
-	} else {
-		hostPart = h
 	}
 	if portPart != "" {
-		p, err := strconv.Atoi(portPart)
-		if err != nil || p < 1 || p > 65535 {
+		if p, err := strconv.Atoi(portPart); err != nil || p < 1 || p > 65535 {
 			return false
 		}
 	}
-	hostNorm := strings.ToLower(strings.TrimSpace(hostPart))
-	return hostNorm == "127.0.0.1" || hostNorm == "localhost" || hostNorm == "::1"
+	return isLoopbackHostname(hostPart)
 }
 
 func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -234,314 +183,193 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "拒绝非本机回环 Host 请求")
 		return
 	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+	if strings.EqualFold(trimStr(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 		writeJSONError(w, http.StatusForbidden, "拒绝跨站浏览器请求：Sec-Fetch-Site=cross-site")
 		return
 	}
-
-	orig := r.Header.Get("Origin")
-	if strings.TrimSpace(orig) != "" && isAllowedLocalOrigin(orig) {
-		w.Header().Set("Access-Control-Allow-Origin", strings.TrimSpace(orig))
-	} else {
-		w.Header().Set("Access-Control-Allow-Origin", fmt.Sprintf("http://127.0.0.1:%d", b.port))
+	orig := trimStr(r.Header.Get("Origin"))
+	allowOrigin := fmt.Sprintf("http://127.0.0.1:%d", b.port)
+	if orig != "" && isAllowedLocalOrigin(orig) {
+		allowOrigin = orig
 	}
+	w.Header().Set("Access-Control-Allow-Origin", allowOrigin)
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if !isAllowedLocalOrigin(orig) {
-			writeJSONError(w, http.StatusForbidden, "拒绝跨站写请求：不受信任的 Origin")
-			return
-		}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !isAllowedLocalOrigin(orig) {
+		writeJSONError(w, http.StatusForbidden, "拒绝跨站写请求：不受信任的 Origin")
+		return
 	}
 
 	p := r.URL.Path
-	if strings.HasPrefix(p, "/api/workshop/") && b.handleWorkshopAPI(w, r, p) {
-		return
-	}
-	if strings.HasPrefix(p, "/api/agents/") && b.handleAgentsAPI(w, r, p) {
+	if (strings.HasPrefix(p, "/api/workshop/") && b.handleWorkshopAPI(w, r, p)) ||
+		(strings.HasPrefix(p, "/api/agents/") && b.handleAgentsAPI(w, r, p)) {
 		return
 	}
 
 	switch {
 	case r.Method == http.MethodGet && (p == "/health" || p == "/api/health"):
 		writeJSON(w, http.StatusOK, b.controller.HealthSnapshot())
-		return
 	case r.Method == http.MethodGet && p == "/api/state":
 		writeJSON(w, http.StatusOK, b.controller.StateSnapshot())
-		return
 	case r.Method == http.MethodPost && p == "/api/update/check":
-		upd := b.controller.CheckForUpdates(r.Context(), true)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": upd})
-		return
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": b.controller.CheckForUpdates(r.Context(), true)})
 	case r.Method == http.MethodPost && p == "/api/update/dismiss":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return
+		var req struct{ Version string }
+		if b.decodeOptionalReq(w, r, &req) {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": b.controller.DismissUpdate(req.Version)})
 		}
-		var req struct {
-			Version string `json:"version"`
-		}
-		if len(bytes.TrimSpace(raw)) > 0 {
-			if err := json.Unmarshal(raw, &req); err != nil {
-				writeJSONError(w, http.StatusBadRequest, "参数格式无效: "+err.Error())
-				return
-			}
-		}
-		upd := b.controller.DismissUpdate(req.Version)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": upd})
-		return
 	case r.Method == http.MethodPost && p == "/api/update/open":
-		safeURL, opened := b.controller.OpenUpdateDownload()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": safeURL, "opened": opened})
-		return
+		u, ok := b.controller.OpenUpdateDownload()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": u, "opened": ok})
 	case r.Method == http.MethodGet && p == "/api/packs":
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot()})
-		return
 	case r.Method == http.MethodPost && p == "/api/packs/open-dir":
 		b.controller.OpenPacksDirectory()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return
 	case r.Method == http.MethodPost && p == "/api/settings":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return
-		}
 		var patch PetSettingsPatch
-		if len(bytes.TrimSpace(raw)) > 0 {
-			if err := json.Unmarshal(raw, &patch); err != nil {
-				writeJSONError(w, http.StatusBadRequest, "设置格式无效: "+err.Error())
-				return
+		if b.decodeOptionalReq(w, r, &patch) {
+			if updated, err := b.controller.ApplySettingsPatch(patch); err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+			} else {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": updated})
 			}
 		}
-		updated, err := b.controller.ApplySettingsPatch(patch)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": updated})
-		return
-
 	case r.Method == http.MethodPost && p == "/api/event":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return
-		}
 		var ev PetEvent
-		if err := json.Unmarshal(raw, &ev); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "事件格式无效: "+err.Error())
-			return
+		if b.decodeReq(w, r, &ev) {
+			b.controller.ReceiveEvent(ev)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		}
-		b.controller.ReceiveEvent(ev)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return
 	case r.Method == http.MethodPost && p == "/api/companion/dismiss":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return
+		var req struct{ Revision uint64 }
+		if b.decodeOptionalReq(w, r, &req) {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "companion": b.controller.DismissCompanionAttention(req.Revision)})
 		}
-		var req struct {
-			Revision uint64 `json:"revision"`
-		}
-		if len(bytes.TrimSpace(raw)) > 0 {
-			if err := json.Unmarshal(raw, &req); err != nil {
-				writeJSONError(w, http.StatusBadRequest, "参数格式无效: "+err.Error())
-				return
-			}
-		}
-		snap := b.controller.DismissCompanionAttention(req.Revision)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "companion": snap})
-		return
 	case r.Method == http.MethodPost && p == "/api/companion/test-attention":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			return
+		var req struct{ Client, AlertLevel, Text string }
+		if b.decodeOptionalReq(w, r, &req) {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "companion": b.controller.TriggerTestAttention(req.Client, req.AlertLevel, req.Text)})
 		}
-		var req struct {
-			Client     string `json:"client"`
-			AlertLevel string `json:"alertLevel"`
-			Text       string `json:"text"`
-		}
-		if len(bytes.TrimSpace(raw)) > 0 {
-			if err := json.Unmarshal(raw, &req); err != nil {
-				writeJSONError(w, http.StatusBadRequest, "参数格式无效: "+err.Error())
-				return
-			}
-		}
-		snap := b.controller.TriggerTestAttention(req.Client, req.AlertLevel, req.Text)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "companion": snap})
-		return
 	case r.Method == http.MethodPost && p == "/api/reset-position":
 		b.controller.ResetCornerPosition()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return
 	case r.Method == http.MethodPost && p == "/api/quit":
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		go func() {
-			time.Sleep(120 * time.Millisecond)
-			b.controller.QuitApplication()
-		}()
-		return
-	case r.Method == http.MethodGet && (p == "/" || p == "/workshop" || p == "/workshop/"):
-		data, ok := b.controller.Store().ReadWorkshopBytes("index.html")
-		if !ok {
-			writeJSONError(w, http.StatusNotFound, "工坊首页不存在")
-			return
+		go func() { time.Sleep(120 * time.Millisecond); b.controller.QuitApplication() }()
+	case r.Method == http.MethodGet && (p == "/" || p == "/workshop" || strings.HasPrefix(p, "/workshop/")):
+		rel := "index.html"
+		if strings.HasPrefix(p, "/workshop/") && p != "/workshop/" {
+			rel = strings.TrimPrefix(p, "/workshop/")
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(data)
-		return
-	case r.Method == http.MethodGet && strings.HasPrefix(p, "/workshop/"):
-		rel := strings.TrimPrefix(p, "/workshop/")
-		data, ok := b.controller.Store().ReadWorkshopBytes(rel)
-		if !ok {
+		if data, ok := b.controller.Store().ReadWorkshopBytes(rel); ok {
+			writeBytes(w, http.StatusOK, contentTypeForPath(rel), data)
+		} else {
 			writeJSONError(w, http.StatusNotFound, "工坊资源不存在")
-			return
 		}
-		w.Header().Set("Content-Type", contentTypeForPath(rel))
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(data)
-		return
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/templates/"):
 		b.servePackAsset(w, strings.TrimPrefix(p, "/templates/"), true)
-		return
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/local-packs/"):
 		b.servePackAsset(w, strings.TrimPrefix(p, "/local-packs/"), false)
-		return
 	default:
 		writeJSONError(w, http.StatusNotFound, "接口不存在")
 	}
 }
 
 func (b *BridgeServer) servePackAsset(w http.ResponseWriter, rest string, isTemplate bool) {
-	slash := strings.IndexByte(rest, '/')
-	if slash <= 0 {
+	packID, rel, ok := strings.Cut(rest, "/")
+	if !ok || packID == "" {
 		writeJSONError(w, http.StatusBadRequest, "非法资源路径")
 		return
 	}
-	packID, rel := rest[:slash], rest[slash+1:]
 	if !IsValidIdentifier(packID) || !isSafeRelSubpath(rel) {
 		writeJSONError(w, http.StatusForbidden, "非法分组或文件路径")
 		return
 	}
-	var data []byte
 	if isTemplate {
-		d, ok := b.controller.Store().ReadTemplateBytes(packID, rel)
-		if !ok {
+		if d, ok := b.controller.Store().ReadTemplateBytes(packID, rel); ok {
+			writeBytes(w, http.StatusOK, contentTypeForPath(rel), d)
+		} else {
 			writeJSONError(w, http.StatusNotFound, "模板资源不存在")
-			return
 		}
-		data = d
-	} else {
-		p, ok := ResolveSafeChild(filepath.Join(b.controller.Store().PacksDir, packID), rel)
-		if !ok {
-			writeJSONError(w, http.StatusForbidden, "非法文件路径")
-			return
-		}
-		d, err := os.ReadFile(p)
-		if err != nil {
-			writeJSONError(w, http.StatusNotFound, "猫包资源不存在")
-			return
-		}
-		data = d
+		return
 	}
-	w.Header().Set("Content-Type", contentTypeForPath(rel))
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	p, ok := ResolveSafeChild(filepath.Join(b.controller.Store().PacksDir, packID), rel)
+	if !ok {
+		writeJSONError(w, http.StatusForbidden, "非法文件路径")
+		return
+	}
+	if d, err := os.ReadFile(p); err == nil {
+		writeBytes(w, http.StatusOK, contentTypeForPath(rel), d)
+	} else {
+		writeJSONError(w, http.StatusNotFound, "猫包资源不存在")
+	}
 }
 
 func fileExistsRegular(p string) bool {
-	if strings.TrimSpace(p) == "" {
-		return false
-	}
-	st, err := os.Stat(p)
-	return err == nil && !st.IsDir()
+	st, err := os.Stat(trimStr(p))
+	return trimStr(p) != "" && err == nil && !st.IsDir()
 }
 
 func dirExists(p string) bool {
-	if strings.TrimSpace(p) == "" {
-		return false
-	}
-	st, err := os.Stat(p)
-	return err == nil && st.IsDir()
+	st, err := os.Stat(trimStr(p))
+	return trimStr(p) != "" && err == nil && st.IsDir()
 }
 
-func startAndReap(cmd *exec.Cmd) bool {
-	if cmd == nil {
-		return false
-	}
+func startAndReap(name string, args ...string) bool {
+	cmd := exec.Command(name, args...)
 	configureBackgroundCmd(cmd)
-	if err := cmd.Start(); err != nil {
+	if cmd.Start() != nil {
 		return false
 	}
 	go func() { _ = cmd.Wait() }()
 	return true
 }
 
-func openDirectoryInExplorer(dirPath string) bool {
-	absDir, err := filepath.Abs(strings.TrimSpace(dirPath))
-	if err != nil || absDir == "" {
-		return false
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("explorer.exe", strings.ReplaceAll(filepath.Clean(absDir), "/", `\`))
-	case "darwin":
-		cmd = exec.Command("open", absDir)
-	default:
-		cmd = exec.Command("xdg-open", absDir)
-	}
-	return startAndReap(cmd)
-}
-
 func openURLInBrowser(targetURL string) bool {
-	u := strings.TrimSpace(targetURL)
+	u := trimStr(targetURL)
 	if u == "" {
 		return false
 	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
-	case "darwin":
-		cmd = exec.Command("open", u)
-	default:
-		cmd = exec.Command("xdg-open", u)
+	if runtime.GOOS == "windows" {
+		return startAndReap("rundll32", "url.dll,FileProtocolHandler", u)
 	}
-	return startAndReap(cmd)
+	if runtime.GOOS == "darwin" {
+		return startAndReap("open", u)
+	}
+	return startAndReap("xdg-open", u)
 }
 
 func openSystemTarget(target string) bool {
-	t := strings.TrimSpace(target)
+	t := trimStr(target)
 	if t == "" {
 		return false
 	}
-	low := strings.ToLower(t)
-	if strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://") {
+	if low := strings.ToLower(t); strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://") {
 		return openURLInBrowser(t)
 	}
-	return openDirectoryInExplorer(t)
+	absDir, err := filepath.Abs(t)
+	if err != nil || absDir == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return startAndReap("explorer.exe", strings.ReplaceAll(filepath.Clean(absDir), "/", `\`))
+	}
+	if runtime.GOOS == "darwin" {
+		return startAndReap("open", absDir)
+	}
+	return startAndReap("xdg-open", absDir)
 }
 
 func wakeExistingInstanceWithClient(baseURL string, client *http.Client) bool {
 	if client == nil {
 		client = &http.Client{Timeout: 350 * time.Millisecond}
 	}
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	base := strings.TrimRight(trimStr(baseURL), "/")
 	if base == "" {
 		return false
 	}
@@ -551,18 +379,11 @@ func wakeExistingInstanceWithClient(baseURL string, client *http.Client) bool {
 	}
 	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	_ = resp.Body.Close()
-	if rerr != nil || resp.StatusCode != http.StatusOK {
-		return false
-	}
 	var hr HealthResponse
-	if err := json.Unmarshal(body, &hr); err != nil {
+	if rerr != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(body, &hr) != nil || !hr.OK || hr.Engine != EngineName || hr.Headless {
 		return false
 	}
-	if !hr.OK || hr.Engine != EngineName || hr.Headless {
-		return false
-	}
-	req, err := http.NewRequest(http.MethodPost, base+"/api/settings", bytes.NewBufferString(`{"petHidden":false}`))
-	if err == nil {
+	if req, err := http.NewRequest(http.MethodPost, base+"/api/settings", bytes.NewBufferString(`{"petHidden":false}`)); err == nil {
 		req.Header.Set("Content-Type", "application/json")
 		if r2, derr := client.Do(req); derr == nil {
 			_ = r2.Body.Close()
@@ -572,66 +393,48 @@ func wakeExistingInstanceWithClient(baseURL string, client *http.Client) bool {
 }
 
 func WakeExistingInstanceIfRunning(port int) bool {
-	return wakeExistingInstanceWithClient(
-		fmt.Sprintf("http://127.0.0.1:%d", port),
-		&http.Client{Timeout: 350 * time.Millisecond},
-	)
-}
-
-func (b *BridgeServer) currentAgentEnv() AgentEnv {
-	if b.agentEnv != nil {
-		return b.agentEnv.normalized()
-	}
-	meowHome := ""
-	if b.controller != nil && b.controller.Store() != nil {
-		meowHome = b.controller.Store().HomeDir
-	}
-	return DefaultAgentEnv(meowHome, b.port)
+	return wakeExistingInstanceWithClient(fmt.Sprintf("http://127.0.0.1:%d", port), nil)
 }
 
 func (b *BridgeServer) handleAgentsAPI(w http.ResponseWriter, r *http.Request, p string) bool {
-	env := b.currentAgentEnv()
-	switch {
-	case r.Method == http.MethodGet && p == "/api/agents/status":
+	env := DefaultAgentEnv("", b.port)
+	if b.agentEnv != nil {
+		env = b.agentEnv.normalized()
+	} else if b.controller != nil && b.controller.Store() != nil {
+		env = DefaultAgentEnv(b.controller.Store().HomeDir, b.port)
+	}
+	if r.Method == http.MethodGet && p == "/api/agents/status" {
 		writeJSON(w, http.StatusOK, env.Status())
 		return true
-	case r.Method == http.MethodPost && p == "/api/agents/connect":
-		var req AgentActionRequest
-		if !b.decodeReq(w, r, &req) {
-			return true
-		}
-		bak, msg, err := env.Connect(req.Client, req.Force)
-		if err != nil {
-			if conflict, ok := err.(*AgentConflictError); ok {
-				writeJSON(w, http.StatusConflict, map[string]any{
-					"ok": false, "code": "MAGPIE_MANAGED", "error": conflict.Msg,
-					"snippet": conflict.Snippet, "client": conflict.Client,
-				})
-				return true
-			}
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return true
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "client": strings.ToLower(strings.TrimSpace(req.Client)),
-			"backupPath": bak, "message": msg,
-		})
-		return true
-	case r.Method == http.MethodPost && p == "/api/agents/disconnect":
-		var req AgentActionRequest
-		if !b.decodeReq(w, r, &req) {
-			return true
-		}
-		bak, msg, err := env.Disconnect(req.Client)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return true
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "client": strings.ToLower(strings.TrimSpace(req.Client)),
-			"backupPath": bak, "message": msg,
-		})
+	}
+	if r.Method != http.MethodPost || (p != "/api/agents/connect" && p != "/api/agents/disconnect") {
+		return false
+	}
+	var req AgentActionRequest
+	if !b.decodeReq(w, r, &req) {
 		return true
 	}
-	return false
+	var (
+		bak, msg string
+		err      error
+	)
+	if p == "/api/agents/connect" {
+		bak, msg, err = env.Connect(req.Client, req.Force)
+	} else {
+		bak, msg, err = env.Disconnect(req.Client)
+	}
+	if err != nil {
+		if conflict, ok := err.(*AgentConflictError); ok {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok": false, "code": "MAGPIE_MANAGED", "error": conflict.Msg, "snippet": conflict.Snippet, "client": conflict.Client,
+			})
+		} else {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+		}
+		return true
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "client": strings.ToLower(trimStr(req.Client)), "backupPath": bak, "message": msg,
+	})
+	return true
 }

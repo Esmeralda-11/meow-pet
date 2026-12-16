@@ -12,11 +12,19 @@ import (
 )
 
 const (
-	companionAnchorBegin = "<!-- >>> meowpet-companion >>> -->"
-	companionAnchorEnd   = "<!-- <<< meowpet-companion <<< -->"
+	companionAnchorBegin  = "<!-- >>> meowpet-companion >>> -->"
+	companionAnchorEnd    = "<!-- <<< meowpet-companion <<< -->"
+	antigravityPluginDesc = "在电脑桌角养一只陪你办公的小猫：支持传自家猫咪照片做成桌面伙伴，也能按需联动 AI 工作状态。"
 )
 
 var (
+	antigravityFlatHookEvents       = []string{"SessionStart", "PreInvocation", "PostInvocation", "Stop"}
+	antigravityThreeLayerHookEvents = []string{"PreToolUse", "PostToolUse"}
+	antigravitySuggestedPrompts     = []string{
+		"/meow-pet 启动喵宠或打开猫咪工坊",
+		"让桌面上的大黑冒个气泡跟我打个招呼",
+		"把我发给你的猫咪照片做成桌面小猫并换上桌",
+	}
 	claudeHookEvents = []string{"SessionStart", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop"}
 	cursorHookEvents = []string{"preToolUse", "postToolUse", "postToolUseFailure", "beforeShellExecution", "afterShellExecution", "stop"}
 )
@@ -32,6 +40,20 @@ func buildCompanionRuleText(clientID string, port int) string {
 			"3) 等待用户确认或高危命令传 status=\"ATTENTION\" 与 alertLevel=\"amber\"|\"terracotta\"；4) 任务收尾传 status=\"DONE\"。",
 		clientID, effPort,
 	)
+}
+
+func hasCompanionAgentsAnchor(configDir string) bool {
+	if strings.TrimSpace(configDir) == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(configDir, "AGENTS.md"))
+	if err != nil {
+		return false
+	}
+	text := string(raw)
+	sIdx := strings.Index(text, companionAnchorBegin)
+	eIdx := strings.Index(text, companionAnchorEnd)
+	return sIdx >= 0 && eIdx > sIdx
 }
 
 func upsertCompanionAgentsMD(mdPath, clientID string, port int) error {
@@ -175,7 +197,7 @@ func inspectHooksMapForOS(hooksMap map[string]any, events []string, source strin
 	matched, anyDrift := 0, false
 	for _, ev := range events {
 		arr, _ := hooksMap[ev].([]any)
-		evFound := false
+		evFound, wantHookArg := false, " hook "+strings.ToLower(ev)+" "
 		for _, item := range arr {
 			im, _ := item.(map[string]any)
 			var candidates []any
@@ -188,7 +210,8 @@ func inspectHooksMapForOS(hooksMap map[string]any, events []string, source strin
 				cm, _ := c.(map[string]any)
 				if cmd, _ := cm["command"].(string); isMeowHookCommandForSource(cmd, source) {
 					evFound = true
-					if !isValidMCPCommandTargetForOS(extractExeFromHookCommand(cmd), nil, exePath, dir, goos) {
+					validTarget := isValidMCPCommandTargetForOS(extractExeFromHookCommand(cmd), exePath, dir, goos)
+					if !validTarget || !strings.Contains(strings.ToLower(cmd), wantHookArg) {
 						anyDrift = true
 					}
 				}
@@ -211,25 +234,34 @@ func readJSONHooksSection(p, key string) (map[string]any, bool) {
 	return hm, true
 }
 
+func inspectAntigravityForOS(cfgDir, exePath, goos string) (conn, drift bool) {
+	if cfgDir == "" || !dirExists(cfgDir) {
+		return false, false
+	}
+	c1, d1 := inspectJSONMCPFileForOS(filepath.Join(cfgDir, ".mcp.json"), exePath, goos)
+	c2, d2 := inspectJSONMCPFileForOS(filepath.Join(cfgDir, "mcp_config.json"), exePath, goos)
+	mcpConn, mcpDrift := c1 || c2, d1 || d2
+
+	lc, ok := readJSONHooksSection(filepath.Join(cfgDir, "hooks.json"), "meow-pet-lifecycle")
+	flatConn, flatDrift := inspectHooksMapForOS(lc, antigravityFlatHookEvents, "antigravity", false, exePath, cfgDir, goos)
+	threeConn, threeDrift := inspectHooksMapForOS(lc, antigravityThreeLayerHookEvents, "antigravity", true, exePath, cfgDir, goos)
+	hooksConn := ok && (flatConn || threeConn)
+	enabledOK := true
+	if en, hasEn := lc["enabled"].(bool); hasEn && !en {
+		enabledOK = false
+	}
+	hooksValid := ok && enabledOK && flatConn && !flatDrift && threeConn && !threeDrift
+	conn = mcpConn || hooksConn
+	return conn, conn && (!mcpConn || mcpDrift || !hooksValid)
+}
+
 func (e AgentEnv) inspectClientSpec(id, cfgPath string, globalMag bool) (conn, drift, mag bool, snippet, compRule string) {
 	switch id {
 	case "antigravity":
-		if cfgPath != "" && dirExists(cfgPath) {
-			c1, d1 := inspectJSONMCPFileForOS(filepath.Join(cfgPath, ".mcp.json"), e.ExecutablePath, e.GOOS)
-			c2, d2 := inspectJSONMCPFileForOS(filepath.Join(cfgPath, "mcp_config.json"), e.ExecutablePath, e.GOOS)
-			conn = c1 || c2
-			if c1 {
-				drift = d1
-			} else {
-				drift = d2
-			}
-			if conn && !drift && fileExistsRegular(filepath.Join(cfgPath, "hooks.json")) {
-				lc, ok := readJSONHooksSection(filepath.Join(cfgPath, "hooks.json"), "meow-pet-lifecycle")
-				hc, hd := inspectHooksMapForOS(lc, []string{"PreToolUse", "PostToolUse"}, "antigravity", true, e.ExecutablePath, cfgPath, e.GOOS)
-				drift = !ok || !hc || hd
-			}
-		}
-		mag = cfgPath != "" && (isTargetManagedByMagpie(filepath.Join(cfgPath, ".mcp.json"), globalMag) || isSymlinkToMagpie(cfgPath))
+		conn, drift = inspectAntigravityForOS(cfgPath, e.ExecutablePath, e.GOOS)
+		mag = cfgPath != "" && (isTargetManagedByMagpie(filepath.Join(cfgPath, "mcp_config.json"), globalMag) ||
+			isTargetManagedByMagpie(filepath.Join(cfgPath, ".mcp.json"), globalMag) ||
+			isSymlinkToMagpie(cfgPath))
 		snippet = buildJSONSnippet(id, e.ExecutablePath, e.Port)
 	case "claude-code":
 		if cfgPath != "" {
@@ -286,41 +318,83 @@ func (e AgentEnv) connectAntigravity(cfgDir, snippet string) (string, string, er
 	if err != nil {
 		return "", "", err
 	}
-	flat := func(ev string) []map[string]any {
-		return []map[string]any{buildHookCommandObj(e.ExecutablePath, e.GOOS, ev, "antigravity")}
-	}
-	three := func(ev string) []map[string]any {
-		return []map[string]any{buildThreeLayerHookMatcher(e.ExecutablePath, e.GOOS, ev, "antigravity")}
-	}
 	pluginManifest := map[string]any{
-		"name":        "meow-pet",
-		"displayName": "MeowPet",
-		"version":     AppVersion,
-		"description": "MeowPet 2.0 原生桌面猫宠插件",
-		"mcpServers":  "./.mcp.json",
-		"hooks":       "./hooks.json",
+		"name":             "meow-pet",
+		"displayName":      "MeowPet",
+		"version":          AppVersion,
+		"description":      antigravityPluginDesc,
+		"mcpServers":       "./mcp_config.json",
+		"hooks":            "./hooks.json",
+		"suggestedPrompts": cloneStringSlice(antigravitySuggestedPrompts),
 	}
 	if err := atomicWriteJSON(filepath.Join(cfgDir, "plugin.json"), pluginManifest); err != nil {
 		return "", "", err
 	}
-	if err := atomicWriteFile(filepath.Join(cfgDir, ".mcp.json"), []byte(snippet+"\n")); err != nil {
+	for _, fn := range []string{"mcp_config.json", ".mcp.json"} {
+		if err := atomicWriteFile(filepath.Join(cfgDir, fn), []byte(snippet+"\n")); err != nil {
+			return "", "", err
+		}
+	}
+	lifecycle := map[string]any{"enabled": true}
+	for _, ev := range antigravityFlatHookEvents {
+		lifecycle[ev] = []map[string]any{buildHookCommandObj(e.ExecutablePath, e.GOOS, ev, "antigravity")}
+	}
+	for _, ev := range antigravityThreeLayerHookEvents {
+		lifecycle[ev] = []map[string]any{buildThreeLayerHookMatcher(e.ExecutablePath, e.GOOS, ev, "antigravity")}
+	}
+	hooksManifest := map[string]any{"meow-pet-lifecycle": lifecycle}
+	return bak, "已写入 Antigravity 原生插件清单与六事件工具钩子", atomicWriteJSON(filepath.Join(cfgDir, "hooks.json"), hooksManifest)
+}
+
+func (e AgentEnv) connectCodex(cfgPath string) (string, string, error) {
+	existingRaw, _ := os.ReadFile(cfgPath)
+	bak, err := e.createAgentBackup("codex", cfgPath)
+	if err != nil {
 		return "", "", err
 	}
-	if fileExistsRegular(filepath.Join(cfgDir, "mcp_config.json")) {
-		_ = atomicWriteFile(filepath.Join(cfgDir, "mcp_config.json"), []byte(snippet+"\n"))
+	agentsPath := filepath.Join(filepath.Dir(cfgPath), "AGENTS.md")
+	_, _ = e.createAgentBackup("codex-agents", agentsPath)
+	block := buildCodexBlock(e.ExecutablePath, e.Port)
+	text := strings.ReplaceAll(string(existingRaw), "\r\n", "\n")
+	sIdx, eIdx := strings.Index(text, codexAnchorBegin), strings.Index(text, codexAnchorEnd)
+	var next string
+	if sIdx >= 0 && eIdx > sIdx {
+		next = text[:sIdx] + block + text[eIdx+len(codexAnchorEnd):]
+	} else if cleaned := stripMeowFromCodexTOML(text); strings.TrimSpace(cleaned) == "" {
+		next = block + "\n"
+	} else {
+		next = cleaned + "\n\n" + block + "\n"
 	}
-	hooksManifest := map[string]any{
-		"meow-pet-lifecycle": map[string]any{
-			"enabled":        true,
-			"SessionStart":   flat("SessionStart"),
-			"PreInvocation":  flat("PreInvocation"),
-			"PreToolUse":     three("PreToolUse"),
-			"PostToolUse":    three("PostToolUse"),
-			"PostInvocation": flat("PostInvocation"),
-			"Stop":           flat("Stop"),
-		},
+	if err := atomicWriteFile(cfgPath, []byte(strings.TrimRight(next, "\n")+"\n")); err != nil {
+		return "", "", err
 	}
-	return bak, "已写入 Antigravity 原生插件清单与三层工具钩子", atomicWriteJSON(filepath.Join(cfgDir, "hooks.json"), hooksManifest)
+	return bak, "已无损接入 Codex 配置与伴读规则锚点", upsertCompanionAgentsMD(agentsPath, "codex", e.Port)
+}
+
+func (e AgentEnv) disconnectCodex(cfgPath string) (string, string, error) {
+	agentsPath := filepath.Join(filepath.Dir(cfgPath), "AGENTS.md")
+	raw, err := os.ReadFile(cfgPath)
+	if errors.Is(err, os.ErrNotExist) {
+		_ = removeCompanionAgentsMD(agentsPath)
+		return "", "配置文件不存在，无需清理", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	bak, err := e.createAgentBackup("codex", cfgPath)
+	if err != nil {
+		return "", "", err
+	}
+	_, _ = e.createAgentBackup("codex-agents", agentsPath)
+	cleaned := stripMeowFromCodexTOML(string(raw))
+	outContent := ""
+	if strings.TrimSpace(cleaned) != "" {
+		outContent = cleaned + "\n"
+	}
+	if err := atomicWriteFile(cfgPath, []byte(outContent)); err != nil {
+		return "", "", err
+	}
+	return bak, "已从 Codex 配置无损移除 MeowPet", removeCompanionAgentsMD(agentsPath)
 }
 
 func stripHookEntriesForSource(hooksMap map[string]any, source string, threeLayer bool) {
@@ -458,12 +532,9 @@ func inspectOpenCodeForOS(cfgPath, exePath, goos string) (bool, bool) {
 			}
 		}
 	}
-	mdRaw, mdErr := os.ReadFile(filepath.Join(filepath.Dir(cfgPath), "AGENTS.md"))
-	hasAnchor := mdErr == nil &&
-		strings.Contains(string(mdRaw), companionAnchorBegin) &&
-		strings.Contains(string(mdRaw), companionAnchorEnd)
-	drift := len(cmdSlice) == 0 || !hasAnchor ||
-		!isValidMCPCommandTargetForOS(cmdSlice[0], cmdSlice[1:], exePath, filepath.Dir(cfgPath), goos)
+	cfgDir := filepath.Dir(cfgPath)
+	drift := len(cmdSlice) == 0 || !hasCompanionAgentsAnchor(cfgDir) ||
+		!isValidMCPCommandTargetForOS(cmdSlice[0], exePath, cfgDir, goos)
 	return true, drift
 }
 
@@ -509,14 +580,7 @@ func upsertStandardMCPServer(root map[string]any, cid, exePath string, port int)
 		srvs = map[string]any{}
 	}
 	delete(srvs, "meow-pet")
-	srvs["meowpet"] = map[string]any{
-		"command": exePath,
-		"args":    []string{"mcp"},
-		"env": map[string]string{
-			"MEOW_PET_CLIENT": cid,
-			"MEOW_PET_PORT":   strconv.Itoa(port),
-		},
-	}
+	srvs["meowpet"] = buildStandardMCPEntry(cid, exePath, port)
 	root["mcpServers"] = srvs
 }
 

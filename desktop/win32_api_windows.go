@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -17,13 +18,9 @@ import (
 )
 
 var (
-	user32   = windows.NewLazySystemDLL("user32.dll")
-	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
-	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
-	shell32  = windows.NewLazySystemDLL("shell32.dll")
-	shcore   = windows.NewLazySystemDLL("shcore.dll")
-	advapi32 = windows.NewLazySystemDLL("advapi32.dll")
-	dwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
+	user32, gdi32, kernel32 = windows.NewLazySystemDLL("user32.dll"), windows.NewLazySystemDLL("gdi32.dll"), windows.NewLazySystemDLL("kernel32.dll")
+	shell32, shcore         = windows.NewLazySystemDLL("shell32.dll"), windows.NewLazySystemDLL("shcore.dll")
+	advapi32, dwmapi        = windows.NewLazySystemDLL("advapi32.dll"), windows.NewLazySystemDLL("dwmapi.dll")
 
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
@@ -31,242 +28,189 @@ var (
 	procSetProcessDpiAwareness        = shcore.NewProc("SetProcessDpiAwareness")
 	procGetDpiForMonitor              = shcore.NewProc("GetDpiForMonitor")
 	procGetDeviceCaps                 = gdi32.NewProc("GetDeviceCaps")
-
-	procRegisterClassExW         = user32.NewProc("RegisterClassExW")
-	procRegisterWindowMessageW   = user32.NewProc("RegisterWindowMessageW")
-	procCreateWindowExW          = user32.NewProc("CreateWindowExW")
-	procDestroyWindow            = user32.NewProc("DestroyWindow")
-	procDefWindowProcW           = user32.NewProc("DefWindowProcW")
-	procGetMessageW              = user32.NewProc("GetMessageW")
-	procTranslateMessage         = user32.NewProc("TranslateMessage")
-	procDispatchMessageW         = user32.NewProc("DispatchMessageW")
-	procPostMessageW             = user32.NewProc("PostMessageW")
-	procPostQuitMessage          = user32.NewProc("PostQuitMessage")
-	procShowWindow               = user32.NewProc("ShowWindow")
-	procUpdateLayeredWindow      = user32.NewProc("UpdateLayeredWindow")
-	procGetWindowLongPtrW        = user32.NewProc("GetWindowLongPtrW")
-	procSetWindowLongPtrW        = user32.NewProc("SetWindowLongPtrW")
-	procSystemParametersInfoW    = user32.NewProc("SystemParametersInfoW")
-	procGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
-	procEnumDisplayMonitors      = user32.NewProc("EnumDisplayMonitors")
-	procEnumDisplayDevicesW      = user32.NewProc("EnumDisplayDevicesW")
-	procMonitorFromPoint         = user32.NewProc("MonitorFromPoint")
-	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
-	procSetTimer                 = user32.NewProc("SetTimer")
-	procKillTimer                = user32.NewProc("KillTimer")
-	procSetCapture               = user32.NewProc("SetCapture")
-	procReleaseCapture           = user32.NewProc("ReleaseCapture")
-	procGetCursorPos             = user32.NewProc("GetCursorPos")
-	procGetDoubleClickTime       = user32.NewProc("GetDoubleClickTime")
-	procRegisterHotKey           = user32.NewProc("RegisterHotKey")
-	procUnregisterHotKey         = user32.NewProc("UnregisterHotKey")
-	procLoadCursorW              = user32.NewProc("LoadCursorW")
-	procLoadIconW                = user32.NewProc("LoadIconW")
-	procCreateIconFromResourceEx = user32.NewProc("CreateIconFromResourceEx")
-	procDestroyIcon              = user32.NewProc("DestroyIcon")
-	procCreatePopupMenu          = user32.NewProc("CreatePopupMenu")
-	procAppendMenuW              = user32.NewProc("AppendMenuW")
-	procTrackPopupMenu           = user32.NewProc("TrackPopupMenu")
-	procDestroyMenu              = user32.NewProc("DestroyMenu")
-	procSetForegroundWindow      = user32.NewProc("SetForegroundWindow")
-	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
-	procGetWindowRect            = user32.NewProc("GetWindowRect")
-	procIsWindow                 = user32.NewProc("IsWindow")
-	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
-	procIsIconic                 = user32.NewProc("IsIconic")
-	procIsZoomed                 = user32.NewProc("IsZoomed")
-	procGetClassNameW            = user32.NewProc("GetClassNameW")
-	procGetDC                    = user32.NewProc("GetDC")
-	procReleaseDC                = user32.NewProc("ReleaseDC")
-	procDrawTextW                = user32.NewProc("DrawTextW")
-
-	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
-	procDeleteDC           = gdi32.NewProc("DeleteDC")
-	procCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
-	procSelectObject       = gdi32.NewProc("SelectObject")
-	procDeleteObject       = gdi32.NewProc("DeleteObject")
-	procCreateFontW        = gdi32.NewProc("CreateFontW")
-	procGetTextFaceW       = gdi32.NewProc("GetTextFaceW")
-	procSetBkMode          = gdi32.NewProc("SetBkMode")
-	procSetTextColor       = gdi32.NewProc("SetTextColor")
-
-	procGetModuleHandleW      = kernel32.NewProc("GetModuleHandleW")
-	procShellNotifyIconW      = shell32.NewProc("Shell_NotifyIconW")
-	procShellExecuteW         = shell32.NewProc("ShellExecuteW")
-	procRegGetValueW          = advapi32.NewProc("RegGetValueW")
-	procDwmGetWindowAttribute = dwmapi.NewProc("DwmGetWindowAttribute")
+	procRegisterClassExW              = user32.NewProc("RegisterClassExW")
+	procRegisterWindowMessageW        = user32.NewProc("RegisterWindowMessageW")
+	procCreateWindowExW               = user32.NewProc("CreateWindowExW")
+	procDestroyWindow                 = user32.NewProc("DestroyWindow")
+	procDefWindowProcW                = user32.NewProc("DefWindowProcW")
+	procGetMessageW                   = user32.NewProc("GetMessageW")
+	procTranslateMessage              = user32.NewProc("TranslateMessage")
+	procDispatchMessageW              = user32.NewProc("DispatchMessageW")
+	procPostMessageW                  = user32.NewProc("PostMessageW")
+	procPostQuitMessage               = user32.NewProc("PostQuitMessage")
+	procShowWindow                    = user32.NewProc("ShowWindow")
+	procUpdateLayeredWindow           = user32.NewProc("UpdateLayeredWindow")
+	procGetWindowLongPtrW             = user32.NewProc("GetWindowLongPtrW")
+	procSetWindowLongPtrW             = user32.NewProc("SetWindowLongPtrW")
+	procSystemParametersInfoW         = user32.NewProc("SystemParametersInfoW")
+	procGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
+	procEnumDisplayMonitors           = user32.NewProc("EnumDisplayMonitors")
+	procEnumDisplayDevicesW           = user32.NewProc("EnumDisplayDevicesW")
+	procMonitorFromPoint              = user32.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW               = user32.NewProc("GetMonitorInfoW")
+	procSetTimer                      = user32.NewProc("SetTimer")
+	procKillTimer                     = user32.NewProc("KillTimer")
+	procSetCapture                    = user32.NewProc("SetCapture")
+	procReleaseCapture                = user32.NewProc("ReleaseCapture")
+	procGetCursorPos                  = user32.NewProc("GetCursorPos")
+	procGetDoubleClickTime            = user32.NewProc("GetDoubleClickTime")
+	procRegisterHotKey                = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey              = user32.NewProc("UnregisterHotKey")
+	procLoadCursorW                   = user32.NewProc("LoadCursorW")
+	procLoadIconW                     = user32.NewProc("LoadIconW")
+	procCreateIconFromResourceEx      = user32.NewProc("CreateIconFromResourceEx")
+	procDestroyIcon                   = user32.NewProc("DestroyIcon")
+	procCreatePopupMenu               = user32.NewProc("CreatePopupMenu")
+	procAppendMenuW                   = user32.NewProc("AppendMenuW")
+	procTrackPopupMenu                = user32.NewProc("TrackPopupMenu")
+	procDestroyMenu                   = user32.NewProc("DestroyMenu")
+	procSetForegroundWindow           = user32.NewProc("SetForegroundWindow")
+	procGetForegroundWindow           = user32.NewProc("GetForegroundWindow")
+	procGetWindowRect                 = user32.NewProc("GetWindowRect")
+	procIsWindow                      = user32.NewProc("IsWindow")
+	procIsWindowVisible               = user32.NewProc("IsWindowVisible")
+	procIsIconic                      = user32.NewProc("IsIconic")
+	procIsZoomed                      = user32.NewProc("IsZoomed")
+	procGetClassNameW                 = user32.NewProc("GetClassNameW")
+	procGetDC                         = user32.NewProc("GetDC")
+	procReleaseDC                     = user32.NewProc("ReleaseDC")
+	procDrawTextW                     = user32.NewProc("DrawTextW")
+	procCreateCompatibleDC            = gdi32.NewProc("CreateCompatibleDC")
+	procDeleteDC                      = gdi32.NewProc("DeleteDC")
+	procCreateDIBSection              = gdi32.NewProc("CreateDIBSection")
+	procSelectObject                  = gdi32.NewProc("SelectObject")
+	procDeleteObject                  = gdi32.NewProc("DeleteObject")
+	procCreateFontW                   = gdi32.NewProc("CreateFontW")
+	procGetTextFaceW                  = gdi32.NewProc("GetTextFaceW")
+	procSetBkMode                     = gdi32.NewProc("SetBkMode")
+	procSetTextColor                  = gdi32.NewProc("SetTextColor")
+	procGetModuleHandleW              = kernel32.NewProc("GetModuleHandleW")
+	procShellNotifyIconW              = shell32.NewProc("Shell_NotifyIconW")
+	procShellExecuteW                 = shell32.NewProc("ShellExecuteW")
+	procRegGetValueW                  = advapi32.NewProc("RegGetValueW")
+	procDwmGetWindowAttribute         = dwmapi.NewProc("DwmGetWindowAttribute")
 )
 
 const (
-	wsPopup          = 0x80000000
-	wsExTopmost      = 0x00000008
-	wsExTransparent  = 0x00000020
-	wsExToolWindow   = 0x00000080
-	wsExLayered      = 0x00080000
-	wsExNoActivate   = 0x08000000
-	swHide           = 0
-	swShowNormal     = 1
-	swShowNoActivate = 4
-
-	gwlExStyle = ^uintptr(19)
-
-	wmNull           = 0x0000
-	wmDestroy        = 0x0002
-	wmSettingChange  = 0x001A
-	wmDisplayChange  = 0x007E
-	wmNcHitTest      = 0x0084
-	wmTimer          = 0x0113
-	wmMouseMove      = 0x0200
-	wmLButtonDown    = 0x0201
-	wmLButtonUp      = 0x0202
-	wmLButtonDblClk  = 0x0203
-	wmRButtonUp      = 0x0205
-	wmCaptureChanged = 0x0215
-	wmDpiChanged     = 0x02E0
-	wmHotKey         = 0x0312
-	wmAppSync        = 0x8001
-	wmAppQuit        = 0x8002
-	wmAppResetPos    = 0x8003
-	wmTrayCallback   = 0x8010
-
-	htTransparent = ^uintptr(0)
-	htClient      = uintptr(1)
-
-	spiGetWorkArea          = 0x0030
-	smCxSmIcon              = 49
-	smXVirtualScreen        = 76
-	smYVirtualScreen        = 77
-	smCXVirtualScreen       = 78
-	smCYVirtualScreen       = 79
-	monitorDefaultToNearest = 2
-	monitorInfoFlagPrimary  = 1
-	mdtEffectiveDpi         = 0
-	ulwAlpha                = 0x00000002
-	dibRGBColors            = 0
-	biRGB                   = 0
-
-	dwmwaExtendedFrameBounds = 9
-	dwmwaCloaked             = 14
-
-	dtLeft        = 0x00000000
-	dtCenter      = 0x00000001
-	dtVCenter     = 0x00000004
-	dtWordBreak   = 0x00000010
-	dtSingleLine  = 0x00000020
-	dtCalcRect    = 0x00000400
-	dtNoPrefix    = 0x00000800
-	dtEditControl = 0x00002000
-	dtEndEllipsis = 0x00008000
-
-	hkeyCurrentUser = uintptr(0x80000001)
-	rrfRtRegDword   = uintptr(0x00000010)
-
-	modAlt           = 0x0001
-	modShift         = 0x0004
-	modNoRepeat      = 0x4000
-	vkW              = 0x57
-	hotKeyID         = 1
-	timerTickID      = 1
-	timerTrayClickID = 2
-
-	maxOverlayCanvasSide = 2800
+	wsPopup                                             = 0x80000000
+	wsExTopmost, wsExTransparent, wsExToolWindow        = 0x00000008, 0x00000020, 0x00000080
+	wsExLayered, wsExNoActivate                         = 0x00080000, 0x08000000
+	swHide, swShowNormal, swShowNoActivate              = 0, 1, 4
+	gwlExStyle                                          = ^uintptr(19)
+	wmNull, wmDestroy, wmSettingChange, wmDisplayChange = 0x0000, 0x0002, 0x001A, 0x007E
+	wmNcHitTest, wmTimer, wmMouseMove                   = 0x0084, 0x0113, 0x0200
+	wmLButtonDown, wmLButtonUp, wmLButtonDblClk         = 0x0201, 0x0202, 0x0203
+	wmRButtonUp, wmCaptureChanged, wmDpiChanged         = 0x0205, 0x0215, 0x02E0
+	wmHotKey, wmAppSync, wmAppQuit, wmAppResetPos       = 0x0312, 0x8001, 0x8002, 0x8003
+	wmTrayCallback, maxOverlayCanvasSide                = 0x8010, 2800
+	htTransparent, htClient                             = ^uintptr(0), uintptr(1)
+	spiGetWorkArea, smCxSmIcon                          = 0x0030, 49
+	smXVirtualScreen, smYVirtualScreen                  = 76, 77
+	smCXVirtualScreen, smCYVirtualScreen                = 78, 79
+	monitorDefaultToNearest, monitorInfoFlagPrimary     = 2, 1
+	mdtEffectiveDpi, ulwAlpha, dibRGBColors, biRGB      = 0, 0x00000002, 0, 0
+	dwmwaExtendedFrameBounds, dwmwaCloaked              = 9, 14
+	dtLeft, dtCenter, dtVCenter, dtWordBreak            = 0x00000000, 0x00000001, 0x00000004, 0x00000010
+	dtSingleLine, dtCalcRect, dtNoPrefix                = 0x00000020, 0x00000400, 0x00000800
+	dtEditControl, dtEndEllipsis                        = 0x00002000, 0x00008000
+	hkeyCurrentUser, rrfRtRegDword                      = uintptr(0x80000001), uintptr(0x00000010)
+	modAlt, modShift, modNoRepeat, vkW                  = 0x0001, 0x0004, 0x4000, 0x57
+	hotKeyID, timerTickID, timerTrayClickID             = 1, 1, 2
 )
 
 type wndClassExW struct {
-	cbSize        uint32
-	style         uint32
-	lpfnWndProc   uintptr
-	cbClsExtra    int32
-	cbWndExtra    int32
-	hInstance     uintptr
-	hIcon         uintptr
-	hCursor       uintptr
-	hbrBackground uintptr
-	lpszMenuName  *uint16
-	lpszClassName *uint16
-	hIconSm       uintptr
+	cbSize, style                    uint32
+	lpfnWndProc                      uintptr
+	cbClsExtra, cbWndExtra           int32
+	hInstance, hIcon, hCursor, hbrBg uintptr
+	lpszMenuName, lpszClassName      *uint16
+	hIconSm                          uintptr
 }
 
 type winPoint struct{ X, Y int32 }
 type winSize struct{ CX, CY int32 }
 type winRect struct{ Left, Top, Right, Bottom int32 }
-
 type monitorInfo struct {
-	cbSize    uint32
-	rcMonitor winRect
-	rcWork    winRect
-	dwFlags   uint32
+	cbSize            uint32
+	rcMonitor, rcWork winRect
+	dwFlags           uint32
 }
-
 type monitorInfoExW struct {
-	cbSize    uint32
-	rcMonitor winRect
-	rcWork    winRect
-	dwFlags   uint32
-	szDevice  [32]uint16
+	cbSize            uint32
+	rcMonitor, rcWork winRect
+	dwFlags           uint32
+	szDevice          [32]uint16
 }
-
 type displayDeviceW struct {
-	cb           uint32
-	DeviceName   [32]uint16
-	DeviceString [128]uint16
-	StateFlags   uint32
-	DeviceID     [128]uint16
-	DeviceKey    [128]uint16
+	cb                  uint32
+	DeviceName          [32]uint16
+	DeviceString        [128]uint16
+	StateFlags          uint32
+	DeviceID, DeviceKey [128]uint16
 }
-
 type winMsg struct {
-	hwnd    uintptr
-	message uint32
-	wParam  uintptr
-	lParam  uintptr
-	time    uint32
-	pt      winPoint
+	hwnd           uintptr
+	message        uint32
+	wParam, lParam uintptr
+	time           uint32
+	pt             winPoint
 }
-
-type bitmapInfoHeader struct {
-	biSize          uint32
-	biWidth         int32
-	biHeight        int32
-	biPlanes        uint16
-	biBitCount      uint16
-	biCompression   uint32
-	biSizeImage     uint32
-	biXPelsPerMeter int32
-	biYPelsPerMeter int32
-	biClrUsed       uint32
-	biClrImportant  uint32
-}
-
 type bitmapInfo struct {
-	bmiHeader bitmapInfoHeader
+	bmiHeader struct {
+		biSize                           uint32
+		biWidth, biHeight                int32
+		biPlanes, biBitCount             uint16
+		biCompression, biSizeImage       uint32
+		biXPelsPerMeter, biYPelsPerMeter int32
+		biClrUsed, biClrImportant        uint32
+	}
 	bmiColors [1]uint32
 }
-
-type blendFunction struct {
-	BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat byte
-}
-
+type blendFunction struct{ BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat byte }
 type dibSurface struct {
 	dc, bmp, oldBmp uintptr
 	w, h            int
 	pixels          []byte
 }
-
 type logicalBounds struct {
 	left, top, right, bottom float64
 	valid                    bool
 }
-
 type winGlassPalette struct {
-	isDark                    bool
-	fillR, fillG, fillB       uint8
-	fillA                     uint8
-	borderR, borderG, borderB uint8
-	borderA                   uint8
-	textR, textG, textB       uint8
-	shadowOffY, shadowSpread  int
-	shadowAlpha               uint8
+	isDark                                                  bool
+	fillR, fillG, fillB, fillA                              uint8
+	borderR, borderG, borderB, borderA, textR, textG, textB uint8
+	shadowOffY, shadowSpread                                int
+	shadowAlpha                                             uint8
+}
+
+func createOverlayPopupWindow(
+	once *sync.Once, cbOut *uintptr, wndProc func(uintptr, uintptr, uintptr, uintptr) uintptr,
+	hInst, hIcon uintptr, withCursor bool, className, titleName string, exStyle uintptr, w, h int,
+) (uintptr, error) {
+	cls, _ := syscall.UTF16PtrFromString(className)
+	title, _ := syscall.UTF16PtrFromString(titleName)
+	once.Do(func() {
+		*cbOut = syscall.NewCallback(wndProc)
+		var cur uintptr
+		if withCursor {
+			cur, _, _ = procLoadCursorW.Call(0, 32512)
+		}
+		wc := wndClassExW{
+			cbSize: uint32(unsafe.Sizeof(wndClassExW{})), lpfnWndProc: *cbOut,
+			hInstance: hInst, hIcon: hIcon, hIconSm: hIcon, hCursor: cur, lpszClassName: cls,
+		}
+		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		runtime.KeepAlive(&wc)
+		runtime.KeepAlive(cls)
+	})
+	hwnd, _, err := procCreateWindowExW.Call(
+		exStyle, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(title)), uintptr(wsPopup),
+		0, 0, uintptr(w), uintptr(h), 0, 0, hInst, 0,
+	)
+	runtime.KeepAlive(cls)
+	runtime.KeepAlive(title)
+	return hwnd, err
 }
 
 func newDIBSurface(w, h int) *dibSurface {
@@ -296,14 +240,7 @@ func newDIBSurface(w, h int) *dibSurface {
 		return nil
 	}
 	old, _, _ := procSelectObject.Call(memDC, hbmp)
-	return &dibSurface{
-		dc:     memDC,
-		bmp:    hbmp,
-		oldBmp: old,
-		w:      w,
-		h:      h,
-		pixels: unsafe.Slice((*byte)(bits), w*h*4),
-	}
+	return &dibSurface{dc: memDC, bmp: hbmp, oldBmp: old, w: w, h: h, pixels: unsafe.Slice((*byte)(bits), w*h*4)}
 }
 
 func (s *dibSurface) valid() bool {
@@ -312,49 +249,58 @@ func (s *dibSurface) valid() bool {
 }
 
 func (s *dibSurface) destroy() {
-	if s == nil {
-		return
+	if s != nil {
+		if s.dc != 0 && s.oldBmp != 0 {
+			procSelectObject.Call(s.dc, s.oldBmp)
+		}
+		if s.bmp != 0 {
+			procDeleteObject.Call(s.bmp)
+		}
+		if s.dc != 0 {
+			procDeleteDC.Call(s.dc)
+		}
+		*s = dibSurface{}
 	}
-	if s.dc != 0 && s.oldBmp != 0 {
-		procSelectObject.Call(s.dc, s.oldBmp)
-	}
-	if s.bmp != 0 {
-		procDeleteObject.Call(s.bmp)
-	}
-	if s.dc != 0 {
-		procDeleteDC.Call(s.dc)
-	}
-	s.dc, s.bmp, s.oldBmp, s.w, s.h, s.pixels = 0, 0, 0, 0, 0, nil
 }
 
-func shellOpenURLWin32(target string) bool {
+func presentLayeredDC(hwnd uintptr, x, y, w, h int, srcDC uintptr) {
+	screenDC, _, _ := procGetDC.Call(0)
+	ptDst, sz, ptSrc := winPoint{X: int32(x), Y: int32(y)}, winSize{CX: int32(w), CY: int32(h)}, winPoint{}
+	blend := blendFunction{SourceConstantAlpha: 255, AlphaFormat: 1}
+	procUpdateLayeredWindow.Call(
+		hwnd, screenDC, uintptr(unsafe.Pointer(&ptDst)), uintptr(unsafe.Pointer(&sz)),
+		srcDC, uintptr(unsafe.Pointer(&ptSrc)), 0, uintptr(unsafe.Pointer(&blend)), ulwAlpha,
+	)
+	runtime.KeepAlive(&ptDst)
+	runtime.KeepAlive(&sz)
+	runtime.KeepAlive(&ptSrc)
+	runtime.KeepAlive(&blend)
+	if screenDC != 0 {
+		procReleaseDC.Call(0, screenDC)
+	}
+}
+
+func openWinURL(target string) {
 	verb, _ := syscall.UTF16PtrFromString("open")
 	file, _ := syscall.UTF16PtrFromString(target)
 	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, swShowNormal)
 	runtime.KeepAlive(verb)
 	runtime.KeepAlive(file)
-	return r > 32
+	if r <= 32 {
+		openSystemTarget(target)
+	}
 }
 
 func createIconFromNRGBA(img *image.NRGBA) uintptr {
 	if img == nil || img.Bounds().Empty() {
 		return 0
 	}
-	size := img.Bounds().Dx()
 	var buf bytes.Buffer
 	if png.Encode(&buf, img) != nil || buf.Len() == 0 {
 		return 0
 	}
-	b := buf.Bytes()
-	hicon, _, _ := procCreateIconFromResourceEx.Call(
-		uintptr(unsafe.Pointer(&b[0])),
-		uintptr(len(b)),
-		1,
-		0x00030000,
-		uintptr(size),
-		uintptr(size),
-		0,
-	)
+	b, sz := buf.Bytes(), uintptr(img.Bounds().Dx())
+	hicon, _, _ := procCreateIconFromResourceEx.Call(uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 1, 0x00030000, sz, sz, 0)
 	runtime.KeepAlive(b)
 	return hicon
 }
@@ -369,62 +315,38 @@ func createIconFromPNGBytes(raw []byte, size int) uintptr {
 	return createIconFromNRGBA(dst)
 }
 
-func createFontByName(faceName string, heightPx, weight int) uintptr {
-	face, _ := syscall.UTF16PtrFromString(faceName)
-	hFont, _, _ := procCreateFontW.Call(
-		uintptr(uint32(int32(-heightPx))),
-		0,
-		0,
-		0,
-		uintptr(weight),
-		0,
-		0,
-		0,
-		1,
-		0,
-		0,
-		4,
-		0,
-		uintptr(unsafe.Pointer(face)),
-	)
-	runtime.KeepAlive(face)
-	return hFont
-}
-
-func fontFaceMatchesYaHei(hFont uintptr) bool {
-	if hFont == 0 || procGetTextFaceW.Find() != nil {
-		return hFont != 0
-	}
-	screenDC, _, _ := procGetDC.Call(0)
-	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
-	if screenDC != 0 {
-		procReleaseDC.Call(0, screenDC)
-	}
-	if memDC == 0 {
-		return true
-	}
-	defer procDeleteDC.Call(memDC)
-	old, _, _ := procSelectObject.Call(memDC, hFont)
-	defer procSelectObject.Call(memDC, old)
-	var buf [64]uint16
-	n, _, _ := procGetTextFaceW.Call(memDC, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
-	runtime.KeepAlive(&buf)
-	if n == 0 {
-		return true
-	}
-	resolved := strings.ToLower(syscall.UTF16ToString(buf[:n]))
-	return strings.Contains(resolved, "yahei") || strings.Contains(resolved, "雅黑")
-}
-
 func createUIFont(heightPx, weight int) uintptr {
-	hFont := createFontByName("Microsoft YaHei UI", heightPx, weight)
-	if hFont != 0 && fontFaceMatchesYaHei(hFont) {
-		return hFont
+	mkFont := func(name string) uintptr {
+		face, _ := syscall.UTF16PtrFromString(name)
+		f, _, _ := procCreateFontW.Call(uintptr(uint32(int32(-heightPx))), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 4, 0, uintptr(unsafe.Pointer(face)))
+		runtime.KeepAlive(face)
+		return f
 	}
-	if hFont != 0 {
+	if hFont := mkFont("Microsoft YaHei UI"); hFont != 0 {
+		if procGetTextFaceW.Find() != nil {
+			return hFont
+		}
+		screenDC, _, _ := procGetDC.Call(0)
+		memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
+		if screenDC != 0 {
+			procReleaseDC.Call(0, screenDC)
+		}
+		if memDC == 0 {
+			return hFont
+		}
+		old, _, _ := procSelectObject.Call(memDC, hFont)
+		var buf [64]uint16
+		n, _, _ := procGetTextFaceW.Call(memDC, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
+		runtime.KeepAlive(&buf)
+		procSelectObject.Call(memDC, old)
+		procDeleteDC.Call(memDC)
+		resolved := strings.ToLower(syscall.UTF16ToString(buf[:n]))
+		if n == 0 || strings.Contains(resolved, "yahei") || strings.Contains(resolved, "雅黑") {
+			return hFont
+		}
 		procDeleteObject.Call(hFont)
 	}
-	return createFontByName("Segoe UI", heightPx, weight)
+	return mkFont("Segoe UI")
 }
 
 func getPrimaryWorkArea() winRect {
@@ -432,7 +354,7 @@ func getPrimaryWorkArea() winRect {
 	ret, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&rc)), 0)
 	runtime.KeepAlive(&rc)
 	if ret == 0 || rc.Right <= rc.Left || rc.Bottom <= rc.Top {
-		return winRect{Left: 0, Top: 0, Right: 1440, Bottom: 860}
+		return winRect{Right: 1440, Bottom: 860}
 	}
 	return rc
 }
@@ -445,12 +367,7 @@ func getVirtualScreenRect() winRect {
 	if int32(vw) <= 0 || int32(vh) <= 0 {
 		return getPrimaryWorkArea()
 	}
-	return winRect{
-		Left:   int32(vx),
-		Top:    int32(vy),
-		Right:  int32(vx) + int32(vw),
-		Bottom: int32(vy) + int32(vh),
-	}
+	return winRect{Left: int32(vx), Top: int32(vy), Right: int32(vx) + int32(vw), Bottom: int32(vy) + int32(vh)}
 }
 
 func getCursorScreenPos() (winPoint, bool) {
@@ -460,13 +377,4 @@ func getCursorScreenPos() (winPoint, bool) {
 	return pt, ret != 0
 }
 
-func nowSeconds() float64 {
-	return float64(time.Now().UnixNano()) / 1e9
-}
-
-func minUint32(a, b uint32) uint32 {
-	if a < b {
-		return a
-	}
-	return b
-}
+func nowSeconds() float64 { return float64(time.Now().UnixNano()) / 1e9 }

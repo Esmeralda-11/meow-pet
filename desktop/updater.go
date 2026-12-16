@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,9 @@ const (
 	UpdateCheckCooldown      = 24 * time.Hour
 	UpdateStateFilename      = "update-state.json"
 	maxReleaseSummaryRunes   = 160
+	errUpdateConnectMsg      = "暂时无法连接更新服务，请稍后重试"
+	errUpdateNoReleaseMsg    = "暂未发布公开版本"
+	errUpdateRateLimitMsg    = "检查过于频繁，请稍后再试"
 )
 
 type UpdateInfo struct {
@@ -38,18 +42,13 @@ type UpdateInfo struct {
 	DownloadURL    string `json:"downloadUrl,omitempty"`
 	PublishedAt    string `json:"publishedAt,omitempty"`
 	CheckedAt      string `json:"checkedAt,omitempty"`
-	Status         string `json:"status"` // "idle" | "checking" | "up_to_date" | "available" | "no_release" | "error"
+	Status         string `json:"status"`
 	Error          string `json:"error,omitempty"`
 }
 
 type persistedUpdateState struct {
+	UpdateInfo
 	LastCheckedUnix  int64  `json:"lastCheckedUnix"`
-	LatestVersion    string `json:"latestVersion,omitempty"`
-	ReleaseName      string `json:"releaseName,omitempty"`
-	ReleaseNotes     string `json:"releaseNotes,omitempty"`
-	ReleaseURL       string `json:"releaseUrl,omitempty"`
-	DownloadURL      string `json:"downloadUrl,omitempty"`
-	PublishedAt      string `json:"publishedAt,omitempty"`
 	DismissedVersion string `json:"dismissedVersion,omitempty"`
 	NotifiedVersion  string `json:"notifiedVersion,omitempty"`
 }
@@ -77,28 +76,18 @@ type parsedSemver struct {
 }
 
 func NormalizeVersionString(raw string) string {
-	s := strings.TrimSpace(raw)
+	s := trimStr(raw)
 	if len(s) > 0 && (s[0] == 'v' || s[0] == 'V') {
-		s = strings.TrimSpace(s[1:])
+		s = trimStr(s[1:])
 	}
 	if plus := strings.IndexByte(s, '+'); plus >= 0 {
-		s = strings.TrimSpace(s[:plus])
+		s = trimStr(s[:plus])
 	}
 	return s
 }
 
-func isValidPrereleaseSegment(seg string) bool {
-	if seg == "" {
-		return false
-	}
-	for i := 0; i < len(seg); i++ {
-		c := seg[i]
-		isAlphaNum := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-'
-		if !isAlphaNum {
-			return false
-		}
-	}
-	return true
+func isDigitsOnly(s string) bool {
+	return s != "" && strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) < 0
 }
 
 func parseSemver(raw string) parsedSemver {
@@ -109,14 +98,11 @@ func parseSemver(raw string) parsedSemver {
 	corePart := s
 	var preParts []string
 	if dash := strings.IndexByte(s, '-'); dash >= 0 {
-		corePart = s[:dash]
-		preStr := strings.TrimSpace(s[dash+1:])
-		if preStr == "" {
-			return parsedSemver{}
-		}
-		preParts = strings.Split(preStr, ".")
+		corePart, preParts = s[:dash], strings.Split(trimStr(s[dash+1:]), ".")
 		for _, seg := range preParts {
-			if !isValidPrereleaseSegment(seg) {
+			if seg == "" || strings.IndexFunc(seg, func(r rune) bool {
+				return !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '-')
+			}) >= 0 {
 				return parsedSemver{}
 			}
 		}
@@ -125,18 +111,10 @@ func parseSemver(raw string) parsedSemver {
 		return parsedSemver{}
 	}
 	rawSegs := strings.Split(corePart, ".")
-	nums := make([]int, 0, maxInt(3, len(rawSegs)))
+	nums := make([]int, 0, max(3, len(rawSegs)))
 	for _, seg := range rawSegs {
-		if seg == "" {
-			return parsedSemver{}
-		}
-		for i := 0; i < len(seg); i++ {
-			if seg[i] < '0' || seg[i] > '9' {
-				return parsedSemver{}
-			}
-		}
 		n, err := strconv.Atoi(seg)
-		if err != nil || n < 0 {
+		if !isDigitsOnly(seg) || err != nil || n < 0 {
 			return parsedSemver{}
 		}
 		nums = append(nums, n)
@@ -147,143 +125,89 @@ func parseSemver(raw string) parsedSemver {
 	return parsedSemver{nums: nums, pre: preParts, valid: true}
 }
 
-func isDigitsOnly(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
+func sameSemver(a, b string) bool { return a != "" && b != "" && CompareSemver(a, b) == 0 }
 
-func compareDigitsStrings(a, b string) int {
-	ta := strings.TrimLeft(a, "0")
-	tb := strings.TrimLeft(b, "0")
-	if len(ta) != len(tb) {
-		if len(ta) > len(tb) {
-			return 1
-		}
-		return -1
-	}
-	if ta == tb {
-		return 0
-	}
-	if ta > tb {
-		return 1
-	}
-	return -1
-}
-
-// CompareSemver 对比两个语义化版本号（支持可选 v 前缀、二段如 2.1 与预发布后缀如 v2.1.0-beta.1；稳定版 > 同号预发布版）。
 func CompareSemver(a, b string) int {
 	pa, pb := parseSemver(a), parseSemver(b)
 	if !pa.valid && !pb.valid {
-		na, nb := NormalizeVersionString(a), NormalizeVersionString(b)
-		switch {
-		case na > nb:
-			return 1
-		case na < nb:
-			return -1
-		default:
-			return 0
-		}
+		return cmp.Compare(NormalizeVersionString(a), NormalizeVersionString(b))
 	}
-	if pa.valid != pb.valid {
-		if pa.valid {
-			return 1
-		}
+	if !pa.valid {
 		return -1
 	}
-	maxLen := maxInt(len(pa.nums), len(pb.nums))
-	for i := 0; i < maxLen; i++ {
-		va, vb := 0, 0
-		if i < len(pa.nums) {
-			va = pa.nums[i]
-		}
-		if i < len(pb.nums) {
-			vb = pb.nums[i]
-		}
-		if va > vb {
-			return 1
-		}
-		if va < vb {
-			return -1
-		}
-	}
-	if len(pa.pre) == 0 && len(pb.pre) == 0 {
-		return 0
-	}
-	if len(pa.pre) == 0 {
+	if !pb.valid {
 		return 1
 	}
-	if len(pb.pre) == 0 {
+	numAt := func(s []int, i int) int {
+		if i < len(s) {
+			return s[i]
+		}
+		return 0
+	}
+	for i := 0; i < max(len(pa.nums), len(pb.nums)); i++ {
+		if c := cmp.Compare(numAt(pa.nums, i), numAt(pb.nums, i)); c != 0 {
+			return c
+		}
+	}
+	if len(pa.pre) == 0 && len(pb.pre) > 0 {
+		return 1
+	}
+	if len(pa.pre) > 0 && len(pb.pre) == 0 {
 		return -1
 	}
-	minPre := minInt(len(pa.pre), len(pb.pre))
-	for i := 0; i < minPre; i++ {
+	for i := 0; i < min(len(pa.pre), len(pb.pre)); i++ {
 		sa, sb := pa.pre[i], pb.pre[i]
 		if sa == sb {
 			continue
 		}
 		da, db := isDigitsOnly(sa), isDigitsOnly(sb)
 		if da && db {
-			if c := compareDigitsStrings(sa, sb); c != 0 {
+			ta, tb := strings.TrimLeft(sa, "0"), strings.TrimLeft(sb, "0")
+			if c := cmp.Or(cmp.Compare(len(ta), len(tb)), cmp.Compare(ta, tb)); c != 0 {
 				return c
 			}
 			continue
 		}
-		if da != db {
-			if da {
-				return -1
-			}
+		if da {
+			return -1
+		}
+		if db {
 			return 1
 		}
-		if sa > sb {
-			return 1
-		}
-		return -1
+		return cmp.Compare(sa, sb)
 	}
-	if len(pa.pre) > len(pb.pre) {
-		return 1
-	}
-	if len(pa.pre) < len(pb.pre) {
-		return -1
-	}
-	return 0
+	return cmp.Compare(len(pa.pre), len(pb.pre))
 }
 
-// IsAllowedUpdateURL 严格校验更新与下载链接白名单，仅允许官方仓库 GitHub HTTPS 与官方资产分发域名。
-func IsAllowedUpdateURL(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return false
-	}
-	if strings.IndexFunc(s, func(r rune) bool { return r <= 0x20 || r == 0x7f }) >= 0 {
-		return false
+func parseSafeURL(raw string) (*url.URL, bool) {
+	s := trimStr(raw)
+	if s == "" || strings.IndexFunc(s, func(r rune) bool { return r <= 0x20 || r == 0x7f }) >= 0 {
+		return nil, false
 	}
 	u, err := url.Parse(s)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+	return u, err == nil && u.User == nil
+}
+
+func isHTTPSDefaultPort(u *url.URL) bool {
+	return u != nil && u.User == nil && strings.EqualFold(u.Scheme, "https") && (u.Port() == "" || u.Port() == "443")
+}
+
+func IsAllowedUpdateURL(raw string) bool {
+	u, ok := parseSafeURL(raw)
+	if !ok || !isHTTPSDefaultPort(u) {
 		return false
 	}
-	if p := u.Port(); p != "" && p != "443" {
+	lowRaw := strings.ToLower(u.EscapedPath())
+	if strings.Contains(u.Path, "..") || strings.Contains(lowRaw, "..") || strings.Contains(lowRaw, "%2e") ||
+		strings.Contains(u.Path, `\`) || strings.Contains(lowRaw, "%5c") {
 		return false
 	}
-	lowRawPath := strings.ToLower(u.EscapedPath())
-	if strings.Contains(u.Path, "..") || strings.Contains(lowRawPath, "..") || strings.Contains(lowRawPath, "%2e") || strings.Contains(u.Path, `\`) || strings.Contains(lowRawPath, "%5c") {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
 	cleanPath := strings.ToLower(path.Clean("/" + strings.TrimPrefix(u.Path, "/")))
-	switch host {
+	switch strings.ToLower(u.Hostname()) {
 	case "github.com":
 		const repoPrefix = "/esmeralda-11/meow-pet/"
-		if !strings.HasPrefix(strings.ToLower(u.Path), repoPrefix) {
-			return false
-		}
-		return cleanPath == "/esmeralda-11/meow-pet" || strings.HasPrefix(cleanPath, repoPrefix)
+		return strings.HasPrefix(strings.ToLower(u.Path), repoPrefix) &&
+			(cleanPath == "/esmeralda-11/meow-pet" || strings.HasPrefix(cleanPath, repoPrefix))
 	case "objects.githubusercontent.com", "release-assets.githubusercontent.com":
 		return u.Path != "" && u.Path != "/" && cleanPath != "/"
 	default:
@@ -293,114 +217,82 @@ func IsAllowedUpdateURL(raw string) bool {
 
 func SanitizeUpdateURL(raw string) string {
 	if IsAllowedUpdateURL(raw) {
-		return strings.TrimSpace(raw)
+		return trimStr(raw)
 	}
 	return OfficialReleasesPageURL
 }
 
-// SelectPlatformDownloadURL 按运行平台挑选对应 .zip 下载包链接，未命中或不合法时安全回退。
 func SelectPlatformDownloadURL(goos string, assets []githubReleaseAsset, fallbackHTMLURL string) string {
-	plat := strings.ToLower(strings.TrimSpace(goos))
-	if plat == "darwin" || plat == "windows" {
-		// Windows 优先精确匹配含 "windows" 的 .zip，再匹配去除 "darwin" 后含 "win" 的 .zip，避免误伤 darwin 包名
-		if plat == "windows" {
-			for _, a := range assets {
-				low := strings.ToLower(strings.TrimSpace(a.Name))
-				if strings.HasSuffix(low, ".zip") && strings.Contains(low, "windows") && IsAllowedUpdateURL(a.BrowserDownloadURL) {
-					return strings.TrimSpace(a.BrowserDownloadURL)
-				}
+	pickZip := func(match func(low string) bool) string {
+		for _, a := range assets {
+			if low := strings.ToLower(trimStr(a.Name)); strings.HasSuffix(low, ".zip") && match(low) && IsAllowedUpdateURL(a.BrowserDownloadURL) {
+				return trimStr(a.BrowserDownloadURL)
 			}
-			for _, a := range assets {
-				low := strings.ToLower(strings.TrimSpace(a.Name))
-				withoutDarwin := strings.ReplaceAll(low, "darwin", "")
-				if strings.HasSuffix(low, ".zip") && strings.Contains(withoutDarwin, "win") && IsAllowedUpdateURL(a.BrowserDownloadURL) {
-					return strings.TrimSpace(a.BrowserDownloadURL)
-				}
-			}
-		} else {
-			for _, a := range assets {
-				low := strings.ToLower(strings.TrimSpace(a.Name))
-				if strings.HasSuffix(low, ".zip") && (strings.Contains(low, "macos") || strings.Contains(low, "darwin")) && IsAllowedUpdateURL(a.BrowserDownloadURL) {
-					return strings.TrimSpace(a.BrowserDownloadURL)
-				}
-			}
+		}
+		return ""
+	}
+	switch strings.ToLower(trimStr(goos)) {
+	case "windows":
+		if u := firstNonEmpty(
+			pickZip(func(low string) bool { return strings.Contains(low, "windows") }),
+			pickZip(func(low string) bool { return strings.Contains(strings.ReplaceAll(low, "darwin", ""), "win") }),
+		); u != "" {
+			return u
+		}
+	case "darwin":
+		if u := pickZip(func(low string) bool { return strings.Contains(low, "macos") || strings.Contains(low, "darwin") }); u != "" {
+			return u
 		}
 	}
 	return SanitizeUpdateURL(fallbackHTMLURL)
 }
 
 var (
-	mdImageRe       = regexp.MustCompile(`!\[([^\]]*)\]\([^)]+\)`)
-	mdLinkRe        = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+	mdLinkOrImgRe   = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]+\)`)
 	htmlTagRe       = regexp.MustCompile(`<[^>]+>`)
 	mdOrderedListRe = regexp.MustCompile(`^\d+[.)]\s+`)
 	mdSpaceRunRe    = regexp.MustCompile(`\s+`)
+	mdTokenStripper = strings.NewReplacer("**", "", "__", "", "~~", "", "`", "")
 )
 
-// SummarizeReleaseNotes 清理 Markdown 标记与多余空行，提炼 1~2 行不超过 160 字符的简洁纯文本摘要。
 func SummarizeReleaseNotes(raw string) string {
-	norm := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
-	rawLines := strings.Split(norm, "\n")
 	var picked []string
 	inFence := false
-	for _, line := range rawLines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+	for _, line := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n") {
+		t := trimStr(line)
+		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
 			inFence = !inFence
 			continue
 		}
-		if inFence || trimmed == "" {
+		if inFence || t == "" || t == "---" || t == "***" || t == "___" || (strings.HasPrefix(t, "|") && strings.Contains(t, "---")) {
 			continue
 		}
-		if trimmed == "---" || trimmed == "***" || trimmed == "___" {
-			continue
+		for strings.HasPrefix(t, ">") {
+			t = trimStr(strings.TrimPrefix(t, ">"))
 		}
-		if strings.HasPrefix(trimmed, "|") && strings.Contains(trimmed, "---") {
-			continue
-		}
-		for strings.HasPrefix(trimmed, ">") {
-			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
-		}
-		if strings.HasPrefix(trimmed, "#") {
-			trimmed = strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
-		}
+		t = trimStr(strings.TrimLeft(t, "#"))
 		for _, pfx := range []string{"- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "- ", "* ", "+ ", "• "} {
-			if strings.HasPrefix(trimmed, pfx) {
-				trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, pfx))
+			if strings.HasPrefix(t, pfx) {
+				t = trimStr(strings.TrimPrefix(t, pfx))
 				break
 			}
 		}
-		trimmed = mdOrderedListRe.ReplaceAllString(trimmed, "")
-		trimmed = mdImageRe.ReplaceAllString(trimmed, "$1")
-		trimmed = mdLinkRe.ReplaceAllString(trimmed, "$1")
-		trimmed = htmlTagRe.ReplaceAllString(trimmed, "")
-		for _, tok := range []string{"**", "__", "~~", "`"} {
-			trimmed = strings.ReplaceAll(trimmed, tok, "")
+		t = htmlTagRe.ReplaceAllString(mdLinkOrImgRe.ReplaceAllString(mdOrderedListRe.ReplaceAllString(t, ""), "$1"), "")
+		if t = trimStr(mdSpaceRunRe.ReplaceAllString(mdTokenStripper.Replace(t), " ")); t != "" {
+			if picked = append(picked, t); len(picked) >= 2 {
+				break
+			}
 		}
-		trimmed = strings.TrimSpace(mdSpaceRunRe.ReplaceAllString(trimmed, " "))
-		if trimmed == "" {
-			continue
-		}
-		picked = append(picked, trimmed)
-		if len(picked) >= 2 {
-			break
-		}
-	}
-	if len(picked) == 0 {
-		return ""
 	}
 	joined := strings.Join(picked, "\n")
-	runes := []rune(joined)
-	if len(runes) <= maxReleaseSummaryRunes {
-		return joined
+	if runes := []rune(joined); len(runes) > maxReleaseSummaryRunes {
+		return strings.TrimRight(string(runes[:maxReleaseSummaryRunes-1]), " \t\n") + "…"
 	}
-	cut := strings.TrimRight(string(runes[:maxReleaseSummaryRunes-1]), " \t\n")
-	return cut + "…"
+	return joined
 }
 
 type UpdateManager struct {
-	checkMu          sync.Mutex
-	mu               sync.Mutex
+	checkMu, mu      sync.Mutex
 	statePath        string
 	httpClient       *http.Client
 	apiEndpoint      string
@@ -412,40 +304,12 @@ type UpdateManager struct {
 }
 
 func isLoopbackHTTPURL(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if s == "" || strings.IndexFunc(s, func(r rune) bool { return r <= 0x20 || r == 0x7f }) >= 0 {
+	u, ok := parseSafeURL(raw)
+	if !ok || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) {
 		return false
 	}
-	u, err := url.Parse(s)
-	if err != nil || u.User != nil {
-		return false
-	}
-	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
-}
-
-func isAllowedUpdateRedirectTarget(u *url.URL, allowLoopback bool) bool {
-	if u == nil || u.User != nil {
-		return false
-	}
-	if allowLoopback && isLoopbackHTTPURL(u.String()) {
-		return true
-	}
-	if !strings.EqualFold(u.Scheme, "https") {
-		return false
-	}
-	if p := u.Port(); p != "" && p != "443" {
-		return false
-	}
-	switch strings.ToLower(u.Hostname()) {
-	case "api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
-		return true
-	default:
-		return false
-	}
+	h := strings.ToLower(u.Hostname())
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func defaultUpdateHTTPClient() *http.Client {
@@ -455,11 +319,19 @@ func defaultUpdateHTTPClient() *http.Client {
 			if len(via) >= 5 {
 				return fmt.Errorf("更新服务重定向次数过多")
 			}
-			allowLoopback := len(via) > 0 && via[0] != nil && via[0].URL != nil && isLoopbackHTTPURL(via[0].URL.String())
-			if !isAllowedUpdateRedirectTarget(req.URL, allowLoopback) {
-				return fmt.Errorf("拒绝跳转至非官方更新域名")
+			allowLoop := len(via) > 0 && via[0] != nil && via[0].URL != nil && isLoopbackHTTPURL(via[0].URL.String())
+			if u := req.URL; u != nil && u.User == nil {
+				if allowLoop && isLoopbackHTTPURL(u.String()) {
+					return nil
+				}
+				if isHTTPSDefaultPort(u) {
+					switch strings.ToLower(u.Hostname()) {
+					case "api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
+						return nil
+					}
+				}
 			}
-			return nil
+			return fmt.Errorf("拒绝跳转至非官方更新域名")
 		},
 	}
 }
@@ -472,39 +344,22 @@ func NewUpdateManager(homeDir string) *UpdateManager {
 		nowFn:            time.Now,
 		currentVersionFn: func() string { return AppVersion },
 	}
-	m.loadFromDisk()
+	if b, err := os.ReadFile(m.statePath); err == nil {
+		var st persistedUpdateState
+		if json.Unmarshal(b, &st) == nil {
+			st.LatestVersion = NormalizeVersionString(st.LatestVersion)
+			st.DismissedVersion = NormalizeVersionString(st.DismissedVersion)
+			st.NotifiedVersion = NormalizeVersionString(st.NotifiedVersion)
+			if st.ReleaseURL != "" {
+				st.ReleaseURL = SanitizeUpdateURL(st.ReleaseURL)
+			}
+			if st.DownloadURL != "" {
+				st.DownloadURL = SanitizeUpdateURL(st.DownloadURL)
+			}
+			m.persisted = st
+		}
+	}
 	return m
-}
-
-func (m *UpdateManager) loadFromDisk() {
-	if strings.TrimSpace(m.statePath) == "" {
-		return
-	}
-	b, err := os.ReadFile(m.statePath)
-	if err != nil {
-		return
-	}
-	var st persistedUpdateState
-	if json.Unmarshal(b, &st) != nil {
-		return
-	}
-	st.LatestVersion = NormalizeVersionString(st.LatestVersion)
-	st.DismissedVersion = NormalizeVersionString(st.DismissedVersion)
-	st.NotifiedVersion = NormalizeVersionString(st.NotifiedVersion)
-	if st.ReleaseURL != "" {
-		st.ReleaseURL = SanitizeUpdateURL(st.ReleaseURL)
-	}
-	if st.DownloadURL != "" {
-		st.DownloadURL = SanitizeUpdateURL(st.DownloadURL)
-	}
-	m.persisted = st
-}
-
-func (m *UpdateManager) saveLocked() {
-	if strings.TrimSpace(m.statePath) == "" {
-		return
-	}
-	_ = atomicWriteJSON(m.statePath, m.persisted)
 }
 
 func (m *UpdateManager) now() time.Time {
@@ -517,38 +372,35 @@ func (m *UpdateManager) now() time.Time {
 func (m *UpdateManager) currentVersion() string {
 	raw := AppVersion
 	if m.currentVersionFn != nil {
-		if v := strings.TrimSpace(m.currentVersionFn()); v != "" {
-			raw = v
-		}
+		raw = firstNonEmpty(trimStr(m.currentVersionFn()), raw)
 	}
-	if norm := NormalizeVersionString(raw); norm != "" {
-		return norm
-	}
-	return "2.0.0"
-}
-
-func (m *UpdateManager) effectiveGOOS() string {
-	if g := strings.TrimSpace(m.goos); g != "" {
-		return g
-	}
-	return runtime.GOOS
+	return firstNonEmpty(NormalizeVersionString(raw), "2.0.0")
 }
 
 func (m *UpdateManager) effectiveEndpoint() string {
-	if ep := strings.TrimSpace(m.apiEndpoint); ep != "" {
+	if ep := trimStr(m.apiEndpoint); ep != "" {
 		return ep
 	}
-	if envEP := strings.TrimSpace(os.Getenv("MEOW_UPDATE_API_URL")); envEP != "" && isLoopbackHTTPURL(envEP) {
+	if envEP := trimStr(os.Getenv("MEOW_UPDATE_API_URL")); isLoopbackHTTPURL(envEP) {
 		return envEP
 	}
 	return DefaultUpdateAPIEndpoint
 }
 
-func (m *UpdateManager) effectiveHTTPClient() *http.Client {
-	if m.httpClient != nil {
-		return m.httpClient
+func (m *UpdateManager) saveDiskLocked() {
+	if trimStr(m.statePath) != "" {
+		_ = atomicWriteJSON(m.statePath, m.persisted)
 	}
-	return defaultUpdateHTTPClient()
+}
+
+func (m *UpdateManager) availableInfoLocked(curVer, checkedAt, errMsg string) UpdateInfo {
+	info := m.persisted.UpdateInfo
+	info.CurrentVersion, info.HasUpdate, info.Status = curVer, true, "available"
+	info.Dismissed = sameSemver(m.persisted.DismissedVersion, info.LatestVersion)
+	info.ReleaseURL = SanitizeUpdateURL(info.ReleaseURL)
+	info.DownloadURL = SanitizeUpdateURL(firstNonEmpty(info.DownloadURL, info.ReleaseURL))
+	info.CheckedAt, info.Error = checkedAt, errMsg
+	return info
 }
 
 func (m *UpdateManager) snapshotLocked() UpdateInfo {
@@ -564,34 +416,12 @@ func (m *UpdateManager) snapshotLocked() UpdateInfo {
 		checkedAt = time.Unix(st.LastCheckedUnix, 0).UTC().Format(time.RFC3339)
 	}
 	if st.LatestVersion != "" && CompareSemver(st.LatestVersion, curVer) > 0 {
-		return UpdateInfo{
-			CurrentVersion: curVer,
-			LatestVersion:  st.LatestVersion,
-			HasUpdate:      true,
-			Dismissed:      st.DismissedVersion != "" && CompareSemver(st.DismissedVersion, st.LatestVersion) == 0,
-			ReleaseName:    st.ReleaseName,
-			ReleaseNotes:   st.ReleaseNotes,
-			ReleaseURL:     SanitizeUpdateURL(st.ReleaseURL),
-			DownloadURL:    SanitizeUpdateURL(firstNonEmpty(st.DownloadURL, st.ReleaseURL)),
-			PublishedAt:    st.PublishedAt,
-			CheckedAt:      checkedAt,
-			Status:         "available",
-		}
+		return m.availableInfoLocked(curVer, checkedAt, "")
 	}
 	if st.LastCheckedUnix > 0 {
-		return UpdateInfo{
-			CurrentVersion: curVer,
-			LatestVersion:  st.LatestVersion,
-			HasUpdate:      false,
-			CheckedAt:      checkedAt,
-			Status:         "up_to_date",
-		}
+		return UpdateInfo{CurrentVersion: curVer, LatestVersion: st.LatestVersion, CheckedAt: checkedAt, Status: "up_to_date"}
 	}
-	return UpdateInfo{
-		CurrentVersion: curVer,
-		HasUpdate:      false,
-		Status:         "idle",
-	}
+	return UpdateInfo{CurrentVersion: curVer, Status: "idle"}
 }
 
 func (m *UpdateManager) Snapshot() UpdateInfo {
@@ -608,181 +438,123 @@ func (m *UpdateManager) SafeDownloadURL() string {
 func (m *UpdateManager) Dismiss(version string) UpdateInfo {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	target := NormalizeVersionString(version)
-	if target == "" {
-		target = m.persisted.LatestVersion
-	}
-	if target != "" {
-		m.persisted.DismissedVersion = target
-		m.lastManualResult = nil
-		m.saveLocked()
+	if target := firstNonEmpty(NormalizeVersionString(version), m.persisted.LatestVersion); target != "" {
+		m.persisted.DismissedVersion, m.lastManualResult = target, nil
+		m.saveDiskLocked()
 	}
 	return m.snapshotLocked()
 }
 
 func (m *UpdateManager) recordManualOutcomeLocked(status, errMsg string, now time.Time) UpdateInfo {
-	curVer := m.currentVersion()
+	curVer, checkedAt := m.currentVersion(), now.UTC().Format(time.RFC3339)
+	res := UpdateInfo{CurrentVersion: curVer, CheckedAt: checkedAt, Status: status, Error: errMsg}
 	if status == "error" && m.persisted.LatestVersion != "" && CompareSemver(m.persisted.LatestVersion, curVer) > 0 {
-		st := m.persisted
-		res := UpdateInfo{
-			CurrentVersion: curVer,
-			LatestVersion:  st.LatestVersion,
-			HasUpdate:      true,
-			Dismissed:      st.DismissedVersion != "" && CompareSemver(st.DismissedVersion, st.LatestVersion) == 0,
-			ReleaseName:    st.ReleaseName,
-			ReleaseNotes:   st.ReleaseNotes,
-			ReleaseURL:     SanitizeUpdateURL(st.ReleaseURL),
-			DownloadURL:    SanitizeUpdateURL(firstNonEmpty(st.DownloadURL, st.ReleaseURL)),
-			PublishedAt:    st.PublishedAt,
-			CheckedAt:      now.UTC().Format(time.RFC3339),
-			Status:         "available",
-			Error:          errMsg,
-		}
-		m.lastManualResult = &res
-		return res
-	}
-	res := UpdateInfo{
-		CurrentVersion: curVer,
-		HasUpdate:      false,
-		CheckedAt:      now.UTC().Format(time.RFC3339),
-		Status:         status,
-		Error:          errMsg,
+		res = m.availableInfoLocked(curVer, checkedAt, errMsg)
 	}
 	m.lastManualResult = &res
 	return res
 }
 
-// Check 执行新版本检测。当后台静默检测首次发现未被忽略的新版本时，返回非空的 notifyVersion 供控制器轻弹一次气泡。
+func fetchLatestReleasePayload(ctx context.Context, client *http.Client, endpoint, curVer string) (*githubReleasePayload, bool, string, string) {
+	reqCtx, cancel := context.WithTimeout(ctx, UpdateCheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, false, "error", errUpdateConnectMsg
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "MeowPet/"+curVer)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, ctx.Err() == context.Canceled, "error", errUpdateConnectMsg
+	}
+	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	_ = resp.Body.Close()
+	if rerr != nil {
+		return nil, ctx.Err() == context.Canceled, "error", errUpdateConnectMsg
+	}
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, false, "no_release", errUpdateNoReleaseMsg
+	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
+		return nil, false, "error", errUpdateRateLimitMsg
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+		return nil, false, "error", errUpdateConnectMsg
+	}
+	var rel githubReleasePayload
+	if json.Unmarshal(body, &rel) != nil {
+		return nil, false, "error", errUpdateConnectMsg
+	}
+	return &rel, false, "", ""
+}
+
 func (m *UpdateManager) Check(ctx context.Context, manual bool) (UpdateInfo, string) {
 	m.checkMu.Lock()
 	defer m.checkMu.Unlock()
-
 	if ctx == nil {
 		ctx = context.Background()
 	}
-
 	m.mu.Lock()
 	now := m.now()
 	if !manual && m.persisted.LastCheckedUnix > 0 {
-		elapsed := now.Sub(time.Unix(m.persisted.LastCheckedUnix, 0))
-		if elapsed >= 0 && elapsed < UpdateCheckCooldown {
+		if elapsed := now.Sub(time.Unix(m.persisted.LastCheckedUnix, 0)); elapsed >= 0 && elapsed < UpdateCheckCooldown {
 			snap := m.snapshotLocked()
 			m.mu.Unlock()
 			return snap, ""
 		}
 	}
-	curVer := m.currentVersion()
-	endpoint := m.effectiveEndpoint()
-	client := m.effectiveHTTPClient()
-	goos := m.effectiveGOOS()
+	curVer, endpoint, client := m.currentVersion(), m.effectiveEndpoint(), m.httpClient
+	if client == nil {
+		client = defaultUpdateHTTPClient()
+	}
+	goos := firstNonEmpty(trimStr(m.goos), runtime.GOOS)
 	m.mu.Unlock()
 
-	reqCtx, cancel := context.WithTimeout(ctx, UpdateCheckTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if !manual {
-			return m.snapshotLocked(), ""
-		}
-		return m.recordManualOutcomeLocked("error", "暂时无法连接更新服务，请稍后重试", now), ""
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", fmt.Sprintf("MeowPet/%s", curVer))
-
-	resp, err := client.Do(req)
-	if err != nil {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if !manual || ctx.Err() == context.Canceled {
-			return m.snapshotLocked(), ""
-		}
-		return m.recordManualOutcomeLocked("error", "暂时无法连接更新服务，请稍后重试", now), ""
-	}
-	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	_ = resp.Body.Close()
+	rel, canceled, failStatus, failMsg := fetchLatestReleasePayload(ctx, client, endpoint, curVer)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now = m.now()
-
-	if rerr != nil {
-		if !manual || ctx.Err() == context.Canceled {
+	fail := func(st, msg string) (UpdateInfo, string) {
+		if !manual {
 			return m.snapshotLocked(), ""
 		}
-		return m.recordManualOutcomeLocked("error", "暂时无法连接更新服务，请稍后重试", now), ""
+		return m.recordManualOutcomeLocked(st, msg, now), ""
 	}
-
-	switch {
-	case resp.StatusCode == http.StatusNotFound:
-		if !manual {
+	if rel == nil {
+		if canceled {
 			return m.snapshotLocked(), ""
 		}
-		return m.recordManualOutcomeLocked("no_release", "暂未发布公开版本", now), ""
-	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
-		if !manual {
-			return m.snapshotLocked(), ""
-		}
-		return m.recordManualOutcomeLocked("error", "检查过于频繁，请稍后再试", now), ""
-	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		if !manual {
-			return m.snapshotLocked(), ""
-		}
-		return m.recordManualOutcomeLocked("error", "暂时无法连接更新服务，请稍后重试", now), ""
+		return fail(failStatus, failMsg)
 	}
-
-	var rel githubReleasePayload
-	if err := json.Unmarshal(body, &rel); err != nil {
-		if !manual {
-			return m.snapshotLocked(), ""
-		}
-		return m.recordManualOutcomeLocked("error", "暂时无法连接更新服务，请稍后重试", now), ""
-	}
-
-	latestVer := NormalizeVersionString(rel.TagName)
-	latestParsed := parseSemver(latestVer)
-	curVer = m.currentVersion()
-	curParsed := parseSemver(curVer)
+	latestVer, curVer := NormalizeVersionString(rel.TagName), m.currentVersion()
+	latestParsed, curParsed := parseSemver(latestVer), parseSemver(curVer)
 	if rel.Draft || rel.Prerelease || !latestParsed.valid || (len(curParsed.pre) == 0 && len(latestParsed.pre) > 0) {
-		if !manual {
-			return m.snapshotLocked(), ""
-		}
-		return m.recordManualOutcomeLocked("no_release", "暂未发布公开版本", now), ""
+		return fail("no_release", errUpdateNoReleaseMsg)
 	}
-
 	relURL := SanitizeUpdateURL(rel.HTMLURL)
-	dlURL := SanitizeUpdateURL(SelectPlatformDownloadURL(goos, rel.Assets, relURL))
-	relName := firstNonEmpty(strings.TrimSpace(rel.Name), "MeowPet v"+latestVer)
-	notes := SummarizeReleaseNotes(rel.Body)
-
-	m.lastManualResult = nil
-	m.persisted.LastCheckedUnix = now.Unix()
-	m.persisted.LatestVersion = latestVer
-	m.persisted.ReleaseName = relName
-	m.persisted.ReleaseNotes = notes
-	m.persisted.ReleaseURL = relURL
-	m.persisted.DownloadURL = dlURL
-	m.persisted.PublishedAt = strings.TrimSpace(rel.PublishedAt)
-
+	m.lastManualResult, m.persisted.LastCheckedUnix = nil, now.Unix()
+	m.persisted.UpdateInfo = UpdateInfo{
+		LatestVersion: latestVer,
+		ReleaseName:   firstNonEmpty(trimStr(rel.Name), "MeowPet v"+latestVer),
+		ReleaseNotes:  SummarizeReleaseNotes(rel.Body),
+		ReleaseURL:    relURL,
+		DownloadURL:   SanitizeUpdateURL(SelectPlatformDownloadURL(goos, rel.Assets, relURL)),
+		PublishedAt:   trimStr(rel.PublishedAt),
+	}
 	var notifyVer string
 	if CompareSemver(latestVer, curVer) > 0 {
 		if manual {
-			m.persisted.DismissedVersion = ""
-			m.persisted.NotifiedVersion = latestVer
+			m.persisted.DismissedVersion, m.persisted.NotifiedVersion = "", latestVer
 		} else {
-			if m.persisted.DismissedVersion != "" && CompareSemver(m.persisted.DismissedVersion, latestVer) != 0 {
+			if !sameSemver(m.persisted.DismissedVersion, latestVer) {
 				m.persisted.DismissedVersion = ""
 			}
-			isDismissed := m.persisted.DismissedVersion != "" && CompareSemver(m.persisted.DismissedVersion, latestVer) == 0
-			alreadyNotified := m.persisted.NotifiedVersion != "" && CompareSemver(m.persisted.NotifiedVersion, latestVer) == 0
-			if !isDismissed && !alreadyNotified {
-				m.persisted.NotifiedVersion = latestVer
-				notifyVer = latestVer
+			if !sameSemver(m.persisted.DismissedVersion, latestVer) && !sameSemver(m.persisted.NotifiedVersion, latestVer) {
+				m.persisted.NotifiedVersion, notifyVer = latestVer, latestVer
 			}
 		}
 	}
-	m.saveLocked()
+	m.saveDiskLocked()
 	return m.snapshotLocked(), notifyVer
 }

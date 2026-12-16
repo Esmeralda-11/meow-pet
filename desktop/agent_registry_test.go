@@ -23,6 +23,11 @@ func TestAgentRegistryUniquenessAndLookupNormalization(t *testing.T) {
 		"workbuddy",
 		"doubao",
 	}
+	wantCLI := map[string]bool{
+		"claude-code": true,
+		"opencode":    true,
+		"codex":       true,
+	}
 	if len(specs) != len(wantOrder) {
 		t.Fatalf("expected %d registered clients, got %d", len(wantOrder), len(specs))
 	}
@@ -47,15 +52,28 @@ func TestAgentRegistryUniquenessAndLookupNormalization(t *testing.T) {
 		if !validModes[s.Mode] {
 			t.Fatalf("unexpected mode %q for client %q", s.Mode, s.ID)
 		}
+		if len(s.DarwinBundleIDs) == 0 || len(s.WindowsExes) == 0 || len(s.HostMatchTokens) == 0 {
+			t.Fatalf("spec %q missing host activation metadata: %+v", s.ID, s)
+		}
+		if s.IsCLIAgent != wantCLI[s.ID] {
+			t.Fatalf("spec %q IsCLIAgent = %v, want %v", s.ID, s.IsCLIAgent, wantCLI[s.ID])
+		}
 		seenID[s.ID] = true
 		seenName[s.DisplayName] = true
 	}
 
-	// 验证返回副本不可篡改底层全局注册表
+	// 验证返回副本不可篡改底层全局注册表（含新增宿主激活切片）
 	specs[0].ID = "mutated"
 	specs[0].DarwinApps[0] = "Mutated.app"
+	specs[0].DarwinBundleIDs[0] = "com.mutated.bundle"
+	specs[0].WindowsExes[0] = "Mutated.exe"
+	specs[0].HostMatchTokens[0] = "mutated-token"
 	fresh, ok := LookupAgentSpec("antigravity")
-	if !ok || fresh.ID != "antigravity" || fresh.DarwinApps[0] != "Antigravity.app" {
+	if !ok || fresh.ID != "antigravity" ||
+		fresh.DarwinApps[0] != "Antigravity.app" ||
+		fresh.DarwinBundleIDs[0] != "com.google.antigravity" ||
+		fresh.WindowsExes[0] != "Antigravity.exe" ||
+		fresh.HostMatchTokens[0] != "antigravity" {
 		t.Fatalf("registry slice mutated through caller copy: %+v", fresh)
 	}
 
@@ -81,6 +99,97 @@ func TestAgentRegistryUniquenessAndLookupNormalization(t *testing.T) {
 		if _, found := LookupAgentSpec(invalidRaw); found {
 			t.Fatalf("expected LookupAgentSpec(%q) not found", invalidRaw)
 		}
+	}
+}
+
+func TestResolveHostActivationTargetsAllClientsAndTerminals(t *testing.T) {
+	// 1. 校验全部 8 个注册客户端的独立激活目标与 CLI 终端兜底行为
+	clientCases := []struct {
+		clientID  string
+		wantMac0  string
+		wantWin0  string
+		expectCLI bool
+	}{
+		{"antigravity", "com.google.antigravity", "Antigravity.exe", false},
+		{"claude-code", "com.anthropic.claudefordesktop", "Claude.exe", true},
+		{"cursor", "com.todesktop.230313mzl4w4u92", "Cursor.exe", false},
+		{"opencode", "ai.opencode.app", "OpenCode.exe", true},
+		{"codex", "com.openai.codex", "Codex.exe", true},
+		{"qoder", "com.qoder.app", "Qoder.exe", false},
+		{"workbuddy", "com.tencent.workbuddy", "WorkBuddy.exe", false},
+		{"doubao", "com.bot.pc.doubao", "Doubao.exe", false},
+	}
+	for _, tc := range clientCases {
+		got := ResolveHostActivationTargets(AttentionCardState{TargetPID: 99, ClientID: tc.clientID})
+		if got.TargetPID != 99 {
+			t.Fatalf("%s: TargetPID = %d, want 99", tc.clientID, got.TargetPID)
+		}
+		if len(got.DarwinBundleIDs) == 0 || got.DarwinBundleIDs[0] != tc.wantMac0 {
+			t.Fatalf("%s: DarwinBundleIDs = %v, want first %q", tc.clientID, got.DarwinBundleIDs, tc.wantMac0)
+		}
+		if len(got.WindowsExes) == 0 || got.WindowsExes[0] != tc.wantWin0 {
+			t.Fatalf("%s: WindowsExes = %v, want first %q", tc.clientID, got.WindowsExes, tc.wantWin0)
+		}
+		hasITerm := containsString(got.DarwinBundleIDs, "com.googlecode.iterm2")
+		hasWinTerm := containsString(got.WindowsExes, "WindowsTerminal.exe")
+		if hasITerm != tc.expectCLI || hasWinTerm != tc.expectCLI {
+			t.Fatalf("%s: CLI fallback mismatch (expectCLI=%v): mac=%v win=%v",
+				tc.clientID, tc.expectCLI, got.DarwinBundleIDs, got.WindowsExes)
+		}
+	}
+
+	// 2. 校验常见终端 TermProgram（含双端终端与宿主 IDE 别名）解析顺序与大小写去重
+	termCases := []struct {
+		termProgram string
+		wantMac     string
+		wantWin     string
+	}{
+		{"iTerm.app", "com.googlecode.iterm2", ""},
+		{"Apple_Terminal", "com.apple.Terminal", ""},
+		{"WarpTerminal", "dev.warp.Warp-Stable", "warp.exe"},
+		{"WezTerm", "com.github.wez.wezterm", "wezterm-gui.exe"},
+		{"ghostty", "com.mitchellh.ghostty", ""},
+		{"Alacritty", "org.alacritty", "alacritty.exe"},
+		{"kitty", "net.kovidgoyal.kitty", ""},
+		{"vscode", "com.microsoft.VSCode", "Code.exe"},
+		{"code", "com.microsoft.VSCode", "Code.exe"},
+		{"cursor", "com.todesktop.230313mzl4w4u92", "Cursor.exe"},
+		{"230313mzl4w4u92", "com.todesktop.230313mzl4w4u92", "Cursor.exe"},
+		{"wt", "", "WindowsTerminal.exe"},
+		{"wt.exe", "", "WindowsTerminal.exe"},
+		{"WindowsTerminal", "", "WindowsTerminal.exe"},
+		{"pwsh", "", "WindowsTerminal.exe"},
+		{"powershell", "", "WindowsTerminal.exe"},
+		{"cmd", "", "WindowsTerminal.exe"},
+	}
+	for _, tc := range termCases {
+		got := ResolveHostActivationTargets(AttentionCardState{TermProgram: tc.termProgram})
+		if tc.wantMac != "" && (len(got.DarwinBundleIDs) == 0 || got.DarwinBundleIDs[0] != tc.wantMac) {
+			t.Fatalf("TermProgram=%q: DarwinBundleIDs=%v, want first %q", tc.termProgram, got.DarwinBundleIDs, tc.wantMac)
+		}
+		if tc.wantWin != "" && (len(got.WindowsExes) == 0 || got.WindowsExes[0] != tc.wantWin) {
+			t.Fatalf("TermProgram=%q: WindowsExes=%v, want first %q", tc.termProgram, got.WindowsExes, tc.wantWin)
+		}
+	}
+
+	// 3. 校验 TargetBundleID 最高优先级与大小写不敏感去重
+	dupCheck := ResolveHostActivationTargets(AttentionCardState{
+		TargetPID:      7788,
+		TargetBundleID: "COM.GOOGLECODE.ITERM2",
+		TermProgram:    "iTerm.app",
+		ClientID:       "Claude Code",
+	})
+	if len(dupCheck.DarwinBundleIDs) == 0 || dupCheck.DarwinBundleIDs[0] != "COM.GOOGLECODE.ITERM2" {
+		t.Fatalf("expected TargetBundleID preserved first, got %v", dupCheck.DarwinBundleIDs)
+	}
+	itermCount := 0
+	for _, id := range dupCheck.DarwinBundleIDs {
+		if strings.EqualFold(id, "com.googlecode.iterm2") {
+			itermCount++
+		}
+	}
+	if itermCount != 1 {
+		t.Fatalf("expected case-insensitive deduplication for iTerm2 bundle ID, count=%d in %v", itermCount, dupCheck.DarwinBundleIDs)
 	}
 }
 
@@ -226,7 +335,7 @@ func TestLegacyClientFilterJSONIgnoredAndDoubaoHonestGuide(t *testing.T) {
 		t.Fatalf("unmarshal legacy settings with clientFilter failed: %v", err)
 	}
 	st.Sanitize()
-	if st.Temperament != "quiet" || st.MainScale != 0.9 || st.PackID != "dahei" {
+	if st.Temperament != "quiet" || st.MainScale != 0.9 || st.PrimaryCat().PackID != "dahei" {
 		t.Fatalf("unexpected sanitized settings: %+v", st)
 	}
 	outBytes, err := json.Marshal(st)

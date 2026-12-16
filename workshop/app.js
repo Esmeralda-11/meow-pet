@@ -283,8 +283,7 @@ function listStyleRefCandidates() {
       });
     }
   }
-  const hasActive = (Array.isArray(fleetStore.settings?.activeCats) && fleetStore.settings.activeCats.length > 0)
-    || Boolean(fleetStore.settings?.packId && fleetStore.settings?.variantId);
+  const hasActive = Array.isArray(fleetStore.settings?.activeCats) && fleetStore.settings.activeCats.length > 0;
   const activeCats = hasActive ? normalizeActiveCats(fleetStore.settings) : [];
   const primaryCat = activeCats.find((c) => c.primary) || activeCats[0];
   const primaryKey = primaryCat ? `${primaryCat.packId}/${primaryCat.variantId}` : '';

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "meowpet": {
+      "command": "/Applications/MeowPet.app/Contents/MacOS/MeowPet",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "MEOW_PET_CLIENT": "cursor",
+        "MEOW_PET_PORT": "17920"
+      }
+    }
+  }
+}

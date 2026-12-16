@@ -1,18 +1,18 @@
 # MeowPet × 豆包联动说明
 
-不同版本的豆包客户端（支持本地工具的桌面版 vs 纯网页/对话版）开放的权限不同，可以按你的使用环境任选一种方式：
+不同版本的豆包客户端（支持本地工具的桌面/办公版 vs 纯网页/消费端）开放的本机权限不同，可按使用环境任选对应方式：
 
 ## 先启动 MeowPet
 
-双击运行 `MeowPet`（macOS 为 `MeowPet.app`，Windows 为 `MeowPet.exe`），无需安装额外环境。你也可以在猫咪工坊「设置 → AI 助手联动」中一键复制豆包联动说明。
+双击运行 `MeowPet`（macOS 为 `MeowPet.app`，Windows 为 `MeowPet.exe`），无需安装额外环境。
 
-## 三种接入方式
+## 三种协同方式
 
-1. **方式一：MCP 本地工具直连（支持自定义本地工具的桌面版）**
-   - 在豆包的本地工具配置中，命令填写本机 `MeowPet` 可执行文件路径，参数填 `mcp`（可选环境变量 `MEOW_PET_CLIENT=doubao`、`MEOW_PET_PORT=17920`），并在工坊「设置 → AI 助手联动」中打开 **「开启伴读联动」**。
-   - 接通后可直接调用桌宠工具：导入猫咪图片上桌（`meow_pet_import_sheet`）、切换猫咪（`meow_pet_switch_cat`）、发送气泡（`meow_pet_notify`）或打开工坊（`meow_pet_open_workshop`）。
+1. **方式一：工坊一键复制零占位符接力指令（支持本地工具或终端的桌面/办公版）**
+   - 在猫咪工坊「设置 → AI 助手联动」（`http://127.0.0.1:17920/workshop`）点击豆包右侧的复制接力指令，粘贴给桌面版豆包即可自动合并 MCP 配置（`MeowPet mcp`）或建立四节点本地回环事件上报，并打开 **「开启伴读联动」** 开关。
+   - 接通 MCP 后可直接在对话中调用桌宠工具：编排多猫同屏（`meow_pet_switch_cat`，支持编排模式 `mode`: `primary` / `add` / `replace` / `remove`）、导入猫咪图片上桌（`meow_pet_import_sheet`）、发送气泡（`meow_pet_notify`）或打开工坊（`meow_pet_open_workshop`）。
 2. **方式二：工坊提示词接力生图 + 粘贴回传（所有豆包版本通用）**
    - 在浏览器打开本机工坊 `http://127.0.0.1:17920/workshop#create`（或右键桌面小猫选「打开猫咪工坊…」），下载参考图并一键复制提示词发给豆包出图。
    - 出图后，把单张全身图、`2×2` 四格动作图或 `4×2` 八格追蝶轻跑图直接拖回或粘贴到工坊，后台会自动去底、切分并统一所有动作大小，未上传的动作不会触发。
 3. **方式三：本地 HTTP 接口联动（快捷指令或本机脚本）**
-   - 本机脚本可直接向 `http://127.0.0.1:17920/api/event` 发送 JSON（带 `source: "doubao"` 与 `text` 气泡文本）同步状态，或调用 `/api/workshop/import` 导入猫咪。
+   - 本机脚本可直接向 `http://127.0.0.1:17920/api/event` 发送 JSON（带 `"source": "doubao"`、`status` 四节点状态与 `text` 气泡文本）同步伴读状态。详见 `adapters/SHARED-SKILL.md`。

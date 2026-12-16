@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
+	"strings"
 )
 
 var AppVersion = "2.0.0"
@@ -12,10 +14,9 @@ const (
 	DefaultPort      = 17920
 	TemplatePackID   = "dahei"
 	MaxJSONBodyBytes = 160 * 1024 * 1024
-
-	StandardCellW = 192
-	StandardCellH = 208
-	FootBaselineY = 200
+	StandardCellW    = 192
+	StandardCellH    = 208
+	FootBaselineY    = 200
 )
 
 type ActiveCatPlacement struct {
@@ -28,136 +29,110 @@ type ActiveCatPlacement struct {
 }
 
 type PetSettings struct {
-	PackID             string               `json:"packId"`
-	VariantID          string               `json:"variantId"`
-	ActiveCats         []ActiveCatPlacement `json:"activeCats,omitempty"`
-	PetHidden          bool                 `json:"petHidden"`
-	TrayHidden         bool                 `json:"trayHidden"`
-	Roam               string               `json:"roam"`
-	Temperament        string               `json:"temperament"`
-	MainScale          float64              `json:"mainScale"`
-	ShowSpeechBubble   bool                 `json:"showSpeechBubble"`
-	ShowStatusPill     bool                 `json:"showStatusPill"`
-	SoundOn            bool                 `json:"soundOn"`
-	ClickThroughLocked bool                 `json:"clickThroughLocked"`
-
-	SettingsVersion      int  `json:"settingsVersion,omitempty"`
-	PerchOnWindows       bool `json:"perchOnWindows"`
-	PowerSaverFps        int  `json:"powerSaverFps"`
-	HydrationMinutes     int  `json:"hydrationMinutes"`
-	BedtimeHour          int  `json:"bedtimeHour"`
-	GeekCompanionEnabled bool `json:"geekCompanionEnabled"`
+	ActiveCats           []ActiveCatPlacement `json:"activeCats,omitempty"`
+	PetHidden            bool                 `json:"petHidden"`
+	TrayHidden           bool                 `json:"trayHidden"`
+	Roam                 string               `json:"roam"`
+	Temperament          string               `json:"temperament"`
+	MainScale            float64              `json:"mainScale"`
+	ShowSpeechBubble     bool                 `json:"showSpeechBubble"`
+	ShowStatusPill       bool                 `json:"showStatusPill"`
+	SoundOn              bool                 `json:"soundOn"`
+	ClickThroughLocked   bool                 `json:"clickThroughLocked"`
+	SettingsVersion      int                  `json:"settingsVersion,omitempty"`
+	PerchOnWindows       bool                 `json:"perchOnWindows"`
+	PowerSaverFps        int                  `json:"powerSaverFps"`
+	HydrationMinutes     int                  `json:"hydrationMinutes"`
+	BedtimeHour          int                  `json:"bedtimeHour"`
+	GeekCompanionEnabled bool                 `json:"geekCompanionEnabled"`
 }
 
 func (s PetSettings) Clone() PetSettings {
 	out := s
 	if len(s.ActiveCats) > 0 {
-		out.ActiveCats = make([]ActiveCatPlacement, len(s.ActiveCats))
-		copy(out.ActiveCats, s.ActiveCats)
+		out.ActiveCats = append([]ActiveCatPlacement(nil), s.ActiveCats...)
 	}
 	return out
 }
 
-func (s PetSettings) Equal(other PetSettings) bool {
-	if s.PackID != other.PackID || s.VariantID != other.VariantID ||
-		s.PetHidden != other.PetHidden || s.TrayHidden != other.TrayHidden ||
-		s.Roam != other.Roam || s.Temperament != other.Temperament ||
-		s.MainScale != other.MainScale || s.ShowSpeechBubble != other.ShowSpeechBubble ||
-		s.ShowStatusPill != other.ShowStatusPill || s.SoundOn != other.SoundOn ||
-		s.ClickThroughLocked != other.ClickThroughLocked || s.SettingsVersion != other.SettingsVersion ||
-		s.PerchOnWindows != other.PerchOnWindows || s.PowerSaverFps != other.PowerSaverFps ||
-		s.HydrationMinutes != other.HydrationMinutes || s.BedtimeHour != other.BedtimeHour ||
-		s.GeekCompanionEnabled != other.GeekCompanionEnabled || len(s.ActiveCats) != len(other.ActiveCats) {
-		return false
-	}
-	for i := range s.ActiveCats {
-		if s.ActiveCats[i] != other.ActiveCats[i] {
-			return false
+func (s PetSettings) PrimaryCat() ActiveCatPlacement {
+	for _, wantPrim := range []bool{true, false} {
+		for _, ac := range s.ActiveCats {
+			if (!wantPrim || ac.Primary) && trimStr(ac.PackID) != "" && trimStr(ac.VariantID) != "" {
+				return ac
+			}
 		}
 	}
-	return true
+	return ActiveCatPlacement{PackID: "dahei", VariantID: "dahei", Primary: true, AnchorX: 0.90, AnchorY: 1.0}
+}
+
+func (s PetSettings) Equal(other PetSettings) bool {
+	return s.PetHidden == other.PetHidden && s.TrayHidden == other.TrayHidden &&
+		s.Roam == other.Roam && s.Temperament == other.Temperament &&
+		s.MainScale == other.MainScale && s.ShowSpeechBubble == other.ShowSpeechBubble &&
+		s.ShowStatusPill == other.ShowStatusPill && s.SoundOn == other.SoundOn &&
+		s.ClickThroughLocked == other.ClickThroughLocked && s.SettingsVersion == other.SettingsVersion &&
+		s.PerchOnWindows == other.PerchOnWindows && s.PowerSaverFps == other.PowerSaverFps &&
+		s.HydrationMinutes == other.HydrationMinutes && s.BedtimeHour == other.BedtimeHour &&
+		s.GeekCompanionEnabled == other.GeekCompanionEnabled && slices.Equal(s.ActiveCats, other.ActiveCats)
 }
 
 func DefaultPetSettings() PetSettings {
 	return PetSettings{
-		PackID:    "dahei",
-		VariantID: "dahei",
-		ActiveCats: []ActiveCatPlacement{
-			{PackID: "dahei", VariantID: "dahei", Primary: true, AnchorX: 0.90, AnchorY: 1.0},
-		},
-		PetHidden:            false,
-		TrayHidden:           false,
+		ActiveCats:           []ActiveCatPlacement{{PackID: "dahei", VariantID: "dahei", Primary: true, AnchorX: 0.90, AnchorY: 1.0}},
 		Roam:                 "free",
 		Temperament:          "daily",
 		MainScale:            1.0,
 		ShowSpeechBubble:     true,
-		ShowStatusPill:       false,
-		SoundOn:              false,
-		ClickThroughLocked:   false,
-		SettingsVersion:      3,
+		SettingsVersion:      4,
 		PerchOnWindows:       true,
 		PowerSaverFps:        60,
-		HydrationMinutes:     0,
 		BedtimeHour:          -1,
 		GeekCompanionEnabled: true,
 	}
 }
 
-func sanitizeActiveCatPlacements(list []ActiveCatPlacement, fallbackPackID, fallbackVariantID string) []ActiveCatPlacement {
-	fbPack := trimStr(fallbackPackID)
-	if fbPack == "" {
-		fbPack = "dahei"
+func normAnchor(v, def, lo, hi float64) float64 {
+	if !isFiniteFloat(v) || v == 0 {
+		return def
 	}
-	fbVar := trimStr(fallbackVariantID)
-	if fbVar == "" {
-		fbVar = "dahei"
+	return clampFloat(v, lo, hi)
+}
+
+func dedupeActiveCatPlacements(list []ActiveCatPlacement) []ActiveCatPlacement {
+	if len(list) == 0 {
+		return nil
 	}
-	seen := make(map[string]bool, len(list))
-	out := make([]ActiveCatPlacement, 0, maxInt(1, len(list)))
-	primaryIdx := -1
+	seen, out, primIdx := make(map[string]bool, len(list)), make([]ActiveCatPlacement, 0, len(list)), -1
 	for _, raw := range list {
 		pid, vid := trimStr(raw.PackID), trimStr(raw.VariantID)
-		if pid == "" || vid == "" {
+		if pid == "" || vid == "" || seen[pid+"/"+vid] {
 			continue
 		}
-		key := pid + "/" + vid
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		ax, ay := raw.AnchorX, raw.AnchorY
-		if !isFiniteFloat(ax) || ax == 0 {
-			ax = 0.90
-		} else {
-			ax = clampFloat(ax, 0.04, 0.96)
-		}
-		if !isFiniteFloat(ay) || ay == 0 {
-			ay = 1.0
-		} else {
-			ay = clampFloat(ay, 0.05, 1.00)
-		}
-		if raw.Primary && primaryIdx < 0 {
-			primaryIdx = len(out)
+		seen[pid+"/"+vid] = true
+		if raw.Primary && primIdx < 0 {
+			primIdx = len(out)
 		}
 		out = append(out, ActiveCatPlacement{
-			PackID:    pid,
-			VariantID: vid,
-			Primary:   false,
-			DisplayID: trimStr(raw.DisplayID),
-			AnchorX:   ax,
-			AnchorY:   ay,
+			PackID: pid, VariantID: vid, DisplayID: trimStr(raw.DisplayID),
+			AnchorX: normAnchor(raw.AnchorX, 0.90, 0.04, 0.96), AnchorY: normAnchor(raw.AnchorY, 1.0, 0.05, 1.00),
 		})
 	}
 	if len(out) == 0 {
-		return []ActiveCatPlacement{
-			{PackID: fbPack, VariantID: fbVar, Primary: true, AnchorX: 0.90, AnchorY: 1.0},
-		}
+		return nil
 	}
-	if primaryIdx < 0 {
-		primaryIdx = 0
-	}
-	out[primaryIdx].Primary = true
+	out[maxInt(0, primIdx)].Primary = true
 	return out
+}
+
+func sanitizeActiveCatPlacements(list []ActiveCatPlacement, fallbackPackID, fallbackVariantID string) []ActiveCatPlacement {
+	if out := dedupeActiveCatPlacements(list); len(out) > 0 {
+		return out
+	}
+	return []ActiveCatPlacement{{
+		PackID: firstNonEmpty(fallbackPackID, "dahei"), VariantID: firstNonEmpty(fallbackVariantID, "dahei"),
+		Primary: true, AnchorX: 0.90, AnchorY: 1.0,
+	}}
 }
 
 func upsertPrimaryCatPlacement(list []ActiveCatPlacement, packID, variantID string) []ActiveCatPlacement {
@@ -165,35 +140,24 @@ func upsertPrimaryCatPlacement(list []ActiveCatPlacement, packID, variantID stri
 	if pid == "" || vid == "" {
 		return list
 	}
-	clean := sanitizeActiveCatPlacements(list, pid, vid)
-	found := false
+	clean, found := sanitizeActiveCatPlacements(list, pid, vid), false
 	for i := range clean {
-		if clean[i].PackID == pid && clean[i].VariantID == vid {
-			clean[i].Primary = true
-			found = true
-		} else {
-			clean[i].Primary = false
-		}
+		hit := clean[i].PackID == pid && clean[i].VariantID == vid
+		clean[i].Primary, found = hit, found || hit
 	}
 	if !found {
-		clean = append(clean, ActiveCatPlacement{
-			PackID: pid, VariantID: vid, Primary: true, AnchorX: 0.90, AnchorY: 1.0,
-		})
+		clean = append(clean, ActiveCatPlacement{PackID: pid, VariantID: vid, Primary: true, AnchorX: 0.90, AnchorY: 1.0})
 	}
 	return clean
 }
 
 func (s *PetSettings) Sanitize() {
-	if s.SettingsVersion < 3 {
-		s.SettingsVersion = 3
-	}
+	s.SettingsVersion = maxInt(4, s.SettingsVersion)
 	s.MainScale = clampFloat(s.MainScale, 0.35, 1.40)
 	if s.Roam != "free" && s.Roam != "off" {
 		s.Roam = "free"
 	}
-	switch s.Temperament {
-	case "quiet", "daily", "lively":
-	default:
+	if s.Temperament != "quiet" && s.Temperament != "daily" && s.Temperament != "lively" {
 		s.Temperament = "daily"
 	}
 	if s.PowerSaverFps != 24 && s.PowerSaverFps != 60 {
@@ -205,110 +169,62 @@ func (s *PetSettings) Sanitize() {
 	if s.BedtimeHour < -1 || s.BedtimeHour > 23 {
 		s.BedtimeHour = -1
 	}
-	s.PackID = trimStr(s.PackID)
-	if s.PackID == "" {
-		s.PackID = "dahei"
-	}
-	s.VariantID = trimStr(s.VariantID)
-	if s.VariantID == "" {
-		s.VariantID = "dahei"
-	}
-	s.ActiveCats = sanitizeActiveCatPlacements(s.ActiveCats, s.PackID, s.VariantID)
-	for _, ac := range s.ActiveCats {
-		if ac.Primary {
-			s.PackID, s.VariantID = ac.PackID, ac.VariantID
-			break
-		}
-	}
+	s.ActiveCats = sanitizeActiveCatPlacements(s.ActiveCats, "dahei", "dahei")
 }
 
 type PetSettingsPatch struct {
-	PackID             *string               `json:"packId"`
-	VariantID          *string               `json:"variantId"`
-	ActiveCats         *[]ActiveCatPlacement `json:"activeCats,omitempty"`
-	PreserveHidden     bool                  `json:"preserveHidden,omitempty"`
-	PetHidden          *bool                 `json:"petHidden"`
-	TrayHidden         *bool                 `json:"trayHidden"`
-	Roam               *string               `json:"roam"`
-	Temperament        *string               `json:"temperament"`
-	MainScale          *float64              `json:"mainScale"`
-	ShowSpeechBubble   *bool                 `json:"showSpeechBubble"`
-	ShowStatusPill     *bool                 `json:"showStatusPill"`
-	SoundOn            *bool                 `json:"soundOn"`
-	ClickThroughLocked *bool                 `json:"clickThroughLocked"`
+	PackID, VariantID    *string
+	ActiveCats           *[]ActiveCatPlacement
+	PreserveHidden       bool
+	PetHidden            *bool
+	TrayHidden           *bool
+	Roam, Temperament    *string
+	MainScale            *float64
+	ShowSpeechBubble     *bool
+	ShowStatusPill       *bool
+	SoundOn              *bool
+	ClickThroughLocked   *bool
+	PerchOnWindows       *bool
+	PowerSaverFps        *int
+	HydrationMinutes     *int
+	BedtimeHour          *int
+	GeekCompanionEnabled *bool
+}
 
-	PerchOnWindows       *bool `json:"perchOnWindows"`
-	PowerSaverFps        *int  `json:"powerSaverFps"`
-	HydrationMinutes     *int  `json:"hydrationMinutes"`
-	BedtimeHour          *int  `json:"bedtimeHour"`
-	GeekCompanionEnabled *bool `json:"geekCompanionEnabled"`
+func applyPtr[T any](dst, src *T) {
+	if src != nil {
+		*dst = *src
+	}
 }
 
 func (p PetSettingsPatch) Apply(t *PetSettings) {
 	if p.ActiveCats != nil {
-		cp := make([]ActiveCatPlacement, len(*p.ActiveCats))
-		copy(cp, *p.ActiveCats)
-		t.ActiveCats = cp
-		if p.PackID != nil {
-			t.PackID = *p.PackID
-		}
-		if p.VariantID != nil {
-			t.VariantID = *p.VariantID
-		}
+		t.ActiveCats = append([]ActiveCatPlacement(nil), (*p.ActiveCats)...)
 	} else if p.PackID != nil || p.VariantID != nil {
-		base := sanitizeActiveCatPlacements(t.ActiveCats, t.PackID, t.VariantID)
-		nextPack, nextVar := t.PackID, t.VariantID
+		cur := t.PrimaryCat()
+		nextPack, nextVar := cur.PackID, cur.VariantID
 		if p.PackID != nil && trimStr(*p.PackID) != "" {
 			nextPack = trimStr(*p.PackID)
 		}
 		if p.VariantID != nil && trimStr(*p.VariantID) != "" {
 			nextVar = trimStr(*p.VariantID)
 		}
-		t.PackID, t.VariantID = nextPack, nextVar
-		t.ActiveCats = upsertPrimaryCatPlacement(base, nextPack, nextVar)
+		t.ActiveCats = upsertPrimaryCatPlacement(sanitizeActiveCatPlacements(t.ActiveCats, cur.PackID, cur.VariantID), nextPack, nextVar)
 	}
-	if p.PetHidden != nil {
-		t.PetHidden = *p.PetHidden
-	}
-	if p.TrayHidden != nil {
-		t.TrayHidden = *p.TrayHidden
-	}
-	if p.Roam != nil {
-		t.Roam = *p.Roam
-	}
-	if p.Temperament != nil {
-		t.Temperament = *p.Temperament
-	}
-	if p.MainScale != nil {
-		t.MainScale = *p.MainScale
-	}
-	if p.ShowSpeechBubble != nil {
-		t.ShowSpeechBubble = *p.ShowSpeechBubble
-	}
-	if p.ShowStatusPill != nil {
-		t.ShowStatusPill = *p.ShowStatusPill
-	}
-	if p.SoundOn != nil {
-		t.SoundOn = *p.SoundOn
-	}
-	if p.ClickThroughLocked != nil {
-		t.ClickThroughLocked = *p.ClickThroughLocked
-	}
-	if p.PerchOnWindows != nil {
-		t.PerchOnWindows = *p.PerchOnWindows
-	}
-	if p.PowerSaverFps != nil {
-		t.PowerSaverFps = *p.PowerSaverFps
-	}
-	if p.HydrationMinutes != nil {
-		t.HydrationMinutes = *p.HydrationMinutes
-	}
-	if p.BedtimeHour != nil {
-		t.BedtimeHour = *p.BedtimeHour
-	}
-	if p.GeekCompanionEnabled != nil {
-		t.GeekCompanionEnabled = *p.GeekCompanionEnabled
-	}
+	applyPtr(&t.PetHidden, p.PetHidden)
+	applyPtr(&t.TrayHidden, p.TrayHidden)
+	applyPtr(&t.Roam, p.Roam)
+	applyPtr(&t.Temperament, p.Temperament)
+	applyPtr(&t.MainScale, p.MainScale)
+	applyPtr(&t.ShowSpeechBubble, p.ShowSpeechBubble)
+	applyPtr(&t.ShowStatusPill, p.ShowStatusPill)
+	applyPtr(&t.SoundOn, p.SoundOn)
+	applyPtr(&t.ClickThroughLocked, p.ClickThroughLocked)
+	applyPtr(&t.PerchOnWindows, p.PerchOnWindows)
+	applyPtr(&t.PowerSaverFps, p.PowerSaverFps)
+	applyPtr(&t.HydrationMinutes, p.HydrationMinutes)
+	applyPtr(&t.BedtimeHour, p.BedtimeHour)
+	applyPtr(&t.GeekCompanionEnabled, p.GeekCompanionEnabled)
 	t.Sanitize()
 }
 
@@ -339,9 +255,7 @@ type PetVariant struct {
 
 func (v PetVariant) Clone() PetVariant {
 	if len(v.ProvidedPoses) > 0 {
-		cp := make([]string, len(v.ProvidedPoses))
-		copy(cp, v.ProvidedPoses)
-		v.ProvidedPoses = cp
+		v.ProvidedPoses = append([]string(nil), v.ProvidedPoses...)
 	}
 	return v
 }
@@ -362,19 +276,18 @@ type PetPack struct {
 }
 
 func (p PetPack) EnrichedForAPI() PetPack {
-	prefix := "/local-packs/" + p.ID
+	pfx := "/local-packs/" + p.ID
 	if p.IsTemplate {
-		prefix = "/templates/" + p.ID
+		pfx = "/templates/" + p.ID
 	}
 	out := p
 	out.Variants = make([]PetVariant, len(p.Variants))
 	for i, v := range p.Variants {
 		vc := v.Clone()
-		vc.AssetURL = prefix + "/" + trimLeadingSlash(vc.Asset)
+		vc.AssetURL = pfx + "/" + strings.TrimLeft(vc.Asset, "/")
+		vc.ThumbURL = vc.AssetURL
 		if vc.Thumb != "" {
-			vc.ThumbURL = prefix + "/" + trimLeadingSlash(vc.Thumb)
-		} else {
-			vc.ThumbURL = vc.AssetURL
+			vc.ThumbURL = pfx + "/" + strings.TrimLeft(vc.Thumb, "/")
 		}
 		out.Variants[i] = vc
 	}
@@ -383,8 +296,7 @@ func (p PetPack) EnrichedForAPI() PetPack {
 
 func (p PetPack) StrippedForDisk() PetPack {
 	out := p
-	out.IsTemplate = false
-	out.Variants = make([]PetVariant, len(p.Variants))
+	out.IsTemplate, out.Variants = false, make([]PetVariant, len(p.Variants))
 	for i, v := range p.Variants {
 		out.Variants[i] = v.StrippedForDisk()
 	}
@@ -409,10 +321,8 @@ type PetEvent struct {
 }
 
 type ActiveWindowTopBar struct {
-	Valid bool
-	Left  float64
-	Right float64
-	TopY  float64
+	Valid             bool
+	Left, Right, TopY float64
 }
 
 type HealthResponse struct {
@@ -443,23 +353,15 @@ type AppStateSnapshot struct {
 }
 
 type RenderSnapshot struct {
-	Settings     PetSettings
-	Status       string
-	Badge        string
-	ThinkingText string
-	SpeechText   string
-	EventSeq     uint64
-	Attention    AttentionCardState
-	ShouldChime  bool
+	Settings                                PetSettings
+	Status, Badge, ThinkingText, SpeechText string
+	EventSeq                                uint64
+	Attention                               AttentionCardState
+	ShouldChime                             bool
 }
 
 type PackManageRequest struct {
-	PackID         string `json:"packId"`
-	VariantID      string `json:"variantId"`
-	Name           string `json:"name"`
-	VariantName    string `json:"variantName"`
-	TargetPackID   string `json:"targetPackId"`
-	TargetPackName string `json:"targetPackName"`
+	PackID, VariantID, Name, VariantName, TargetPackID, TargetPackName string
 }
 
 type MoveResult struct {
@@ -470,38 +372,15 @@ type MoveResult struct {
 }
 
 type ImportSingleCatRequest struct {
-	Name        string `json:"name"`
-	VariantID   string `json:"variantId"`
-	PackID      string `json:"packId"`
-	PackName    string `json:"packName"`
-	Color       string `json:"color"`
-	ImageBase64 string `json:"imageBase64"`
-	Activate    bool   `json:"activate"`
+	Name, VariantID, PackID, PackName, Color, ImageBase64 string
+	Activate                                              bool
 }
 
 type ImportSpriteRequest struct {
-	PackID            string `json:"packId"`
-	PackName          string `json:"packName"`
-	VariantID         string `json:"variantId"`
-	Name              string `json:"name"`
-	VariantName       string `json:"variantName"`
-	Color             string `json:"color"`
-	Layout            string `json:"layout"`
-	FrameWidth        int    `json:"frameWidth"`
-	FrameHeight       int    `json:"frameHeight"`
-	Cols              int    `json:"cols"`
-	Rows              int    `json:"rows"`
-	Asymmetric        bool   `json:"asymmetric"`
-	WalkFrames        int    `json:"walkFrames,omitempty"`
-	JumpFrames        int    `json:"jumpFrames,omitempty"`
-	DirectionalJump   bool   `json:"directionalJump,omitempty"`
-	FrontJump         bool   `json:"frontJump,omitempty"`
-	SingleImage       bool   `json:"singleImage,omitempty"`
-	PNGBase64         string `json:"pngBase64"`
-	ImageBase64       string `json:"imageBase64"`
-	SpritesheetBase64 string `json:"spritesheetBase64"`
-	ThumbBase64       string `json:"thumbBase64"`
-	Activate          bool   `json:"activate"`
+	PackID, PackName, VariantID, Name, VariantName, Color, Layout string
+	FrameWidth, FrameHeight, Cols, Rows, WalkFrames, JumpFrames   int
+	Asymmetric, DirectionalJump, FrontJump, SingleImage, Activate bool
+	PNGBase64, ImageBase64, SpritesheetBase64, ThumbBase64        string
 }
 
 type BatchPoseSpec struct {
@@ -512,104 +391,88 @@ type BatchPoseSpec struct {
 }
 
 var AllBatchPoseSpecs = [12]BatchPoseSpec{
-	{BatchIndex: 1, Slot: "左上", Key: "idle_open", Label: "正面端坐待机（睁眼）"},
-	{BatchIndex: 1, Slot: "右上", Key: "idle_blink", Label: "正面自然眨眼（平静轻闭）"},
-	{BatchIndex: 1, Slot: "左下", Key: "read", Label: "安静趴卧专注陪伴"},
-	{BatchIndex: 1, Slot: "右下", Key: "sleep", Label: "蜷缩安静熟睡（闭眼）"},
-	{BatchIndex: 2, Slot: "左上", Key: "wave", Label: "正面眯眼呼噜（惬意轻眯）"},
-	{BatchIndex: 2, Slot: "右上", Key: "jump", Label: "欢快轻盈小跳跃起"},
-	{BatchIndex: 2, Slot: "左下", Key: "hold", Label: "正面悬空拎起垂挂"},
-	{BatchIndex: 2, Slot: "右下", Key: "tilt", Label: "晕眩/困惑歪头"},
-	{BatchIndex: 3, Slot: "左上", Key: "walk_right_0", Label: "向右走步态 1"},
-	{BatchIndex: 3, Slot: "右上", Key: "walk_right_1", Label: "向右走步态 2"},
-	{BatchIndex: 3, Slot: "左下", Key: "walk_right_2", Label: "向右走步态 3"},
-	{BatchIndex: 3, Slot: "右下", Key: "walk_right_3", Label: "向右走步态 4"},
+	{1, "左上", "idle_open", "正面端坐待机（睁眼）"},
+	{1, "右上", "idle_blink", "正面自然眨眼（平静轻闭）"},
+	{1, "左下", "read", "安静趴卧专注陪伴"},
+	{1, "右下", "sleep", "蜷缩安静熟睡（闭眼）"},
+	{2, "左上", "wave", "正面眯眼呼噜（惬意轻眯）"},
+	{2, "右上", "jump", "欢快轻盈小跳跃起"},
+	{2, "左下", "hold", "正面悬空拎起垂挂"},
+	{2, "右下", "tilt", "晕眩/困惑歪头"},
+	{3, "左上", "walk_right_0", "向右走步态 1"},
+	{3, "右上", "walk_right_1", "向右走步态 2"},
+	{3, "左下", "walk_right_2", "向右走步态 3"},
+	{3, "右下", "walk_right_3", "向右走步态 4"},
 }
 
-// ExtendedWalkPoseSpecs 为 4×2 八格追蝴蝶轻跑的后 4 帧（第 5~8 帧），兼容旧版 4 格猫包并支持原生 8 帧丝滑步态。
 var ExtendedWalkPoseSpecs = [8]BatchPoseSpec{
-	{BatchIndex: 3, Slot: "下排1", Key: "walk_right_4", Label: "向右走步态 5"},
-	{BatchIndex: 3, Slot: "下排2", Key: "walk_right_5", Label: "向右走步态 6"},
-	{BatchIndex: 3, Slot: "下排3", Key: "walk_right_6", Label: "向右走步态 7"},
-	{BatchIndex: 3, Slot: "下排4", Key: "walk_right_7", Label: "向右走步态 8"},
-	{BatchIndex: 7, Slot: "下排1", Key: "walk_left_4", Label: "向左走步态 5"},
-	{BatchIndex: 7, Slot: "下排2", Key: "walk_left_5", Label: "向左走步态 6"},
-	{BatchIndex: 7, Slot: "下排3", Key: "walk_left_6", Label: "向左走步态 7"},
-	{BatchIndex: 7, Slot: "下排4", Key: "walk_left_7", Label: "向左走步态 8"},
+	{3, "下排1", "walk_right_4", "向右走步态 5"},
+	{3, "下排2", "walk_right_5", "向右走步态 6"},
+	{3, "下排3", "walk_right_6", "向右走步态 7"},
+	{3, "下排4", "walk_right_7", "向右走步态 8"},
+	{7, "下排1", "walk_left_4", "向左走步态 5"},
+	{7, "下排2", "walk_left_5", "向左走步态 6"},
+	{7, "下排3", "walk_left_6", "向左走步态 7"},
+	{7, "下排4", "walk_left_7", "向左走步态 8"},
 }
 
 var OptionalBatchPoseSpecs = [20]BatchPoseSpec{
-	{BatchIndex: 4, Slot: "左上", Key: "yarn_0", Label: "玩毛线蓄力"},
-	{BatchIndex: 4, Slot: "右上", Key: "yarn_1", Label: "玩毛线快拍"},
-	{BatchIndex: 4, Slot: "左下", Key: "yarn_2", Label: "玩毛线扑抓"},
-	{BatchIndex: 4, Slot: "右下", Key: "yarn_3", Label: "玩毛线搂回"},
-	{BatchIndex: 5, Slot: "左上", Key: "gaze_up", Label: "向上好奇张望"},
-	{BatchIndex: 5, Slot: "右上", Key: "gaze_right", Label: "向右好奇张望"},
-	{BatchIndex: 5, Slot: "左下", Key: "gaze_down", Label: "向下好奇张望"},
-	{BatchIndex: 5, Slot: "右下", Key: "gaze_left", Label: "向左好奇张望"},
-	{BatchIndex: 6, Slot: "左上", Key: "gaze_ur", Label: "向右上斜望"},
-	{BatchIndex: 6, Slot: "右上", Key: "gaze_dr", Label: "向右下斜望"},
-	{BatchIndex: 6, Slot: "左下", Key: "gaze_dl", Label: "向左下斜望"},
-	{BatchIndex: 6, Slot: "右下", Key: "gaze_ul", Label: "向左上斜望"},
-	{BatchIndex: 7, Slot: "左上", Key: "walk_left_0", Label: "向左走步态 1"},
-	{BatchIndex: 7, Slot: "右上", Key: "walk_left_1", Label: "向左走步态 2"},
-	{BatchIndex: 7, Slot: "左下", Key: "walk_left_2", Label: "向左走步态 3"},
-	{BatchIndex: 7, Slot: "右下", Key: "walk_left_3", Label: "向左走步态 4"},
-	{BatchIndex: 8, Slot: "左上", Key: "jump_rise", Label: "起跳上升"},
-	{BatchIndex: 8, Slot: "右上", Key: "jump_apex", Label: "空中滞空"},
-	{BatchIndex: 8, Slot: "左下", Key: "jump_fall", Label: "优雅扑落"},
-	{BatchIndex: 8, Slot: "右下", Key: "jump_land", Label: "稳健落地"},
+	{4, "左上", "yarn_0", "玩毛线蓄力"},
+	{4, "右上", "yarn_1", "玩毛线快拍"},
+	{4, "左下", "yarn_2", "玩毛线扑抓"},
+	{4, "右下", "yarn_3", "玩毛线搂回"},
+	{5, "左上", "gaze_up", "向上好奇张望"},
+	{5, "右上", "gaze_right", "向右好奇张望"},
+	{5, "左下", "gaze_down", "向下好奇张望"},
+	{5, "右下", "gaze_left", "向左好奇张望"},
+	{6, "左上", "gaze_ur", "向右上斜望"},
+	{6, "右上", "gaze_dr", "向右下斜望"},
+	{6, "左下", "gaze_dl", "向左下斜望"},
+	{6, "右下", "gaze_ul", "向左上斜望"},
+	{7, "左上", "walk_left_0", "向左走步态 1"},
+	{7, "右上", "walk_left_1", "向左走步态 2"},
+	{7, "左下", "walk_left_2", "向左走步态 3"},
+	{7, "右下", "walk_left_3", "向左走步态 4"},
+	{8, "左上", "jump_rise", "起跳上升"},
+	{8, "右上", "jump_apex", "空中滞空"},
+	{8, "左下", "jump_fall", "优雅扑落"},
+	{8, "右下", "jump_land", "稳健落地"},
 }
 
+var allKnownPoseSpecs = slices.Concat(AllBatchPoseSpecs[:], OptionalBatchPoseSpecs[:], ExtendedWalkPoseSpecs[:])
+
 var LegacyPoseKeyAliases = map[string]string{
-	"walk_right":  "walk_right_0",
-	"walk_left":   "walk_left_0",
-	"yarn":        "yarn_0",
-	"gaze":        "gaze_up",
-	"jump_crouch": "jump_rise",
-	"jump_leap":   "jump_apex",
-	"jump_right":  "jump_apex",
-	"jump_left":   "jump_fall",
+	"walk_right": "walk_right_0", "walk_left": "walk_left_0", "yarn": "yarn_0", "gaze": "gaze_up",
+	"jump_crouch": "jump_rise", "jump_leap": "jump_apex", "jump_right": "jump_apex", "jump_left": "jump_fall",
 }
 
 func CanonicalPoseKey(key string) string {
 	k := trimStr(key)
-	if mapped, ok := LegacyPoseKeyAliases[k]; ok {
+	if mapped := LegacyPoseKeyAliases[k]; mapped != "" {
 		return mapped
 	}
 	return k
 }
 
-func NormalizeBatchIndex(idx int) int {
-	if idx <= 1 {
-		return 1
-	}
-	if idx >= 8 {
-		return 8
-	}
-	return idx
-}
+func NormalizeBatchIndex(idx int) int { return clampInt(idx, 1, 8) }
 
 func BatchPoseSpecsForIndex(batchIndex int) ([4]BatchPoseSpec, int) {
 	norm := NormalizeBatchIndex(batchIndex)
 	var out [4]BatchPoseSpec
 	if norm <= 3 {
-		base := (norm - 1) * 4
-		copy(out[:], AllBatchPoseSpecs[base:base+4])
+		copy(out[:], AllBatchPoseSpecs[(norm-1)*4:])
 	} else {
-		base := (norm - 4) * 4
-		copy(out[:], OptionalBatchPoseSpecs[base:base+4])
+		copy(out[:], OptionalBatchPoseSpecs[(norm-4)*4:])
 	}
 	return out, norm
 }
 
-func BatchPoseSpecsSliceForIndex(batchIndex int, wantCount int) ([]BatchPoseSpec, int) {
+func BatchPoseSpecsSliceForIndex(batchIndex, wantCount int) ([]BatchPoseSpec, int) {
 	base4, norm := BatchPoseSpecsForIndex(batchIndex)
 	if wantCount >= 8 && (norm == 3 || norm == 7) {
 		out := make([]BatchPoseSpec, 0, 8)
-		slots := [4]string{"上排1", "上排2", "上排3", "上排4"}
 		for i, sp := range base4 {
-			sp.Slot = slots[i]
+			sp.Slot = [4]string{"上排1", "上排2", "上排3", "上排4"}[i]
 			out = append(out, sp)
 		}
 		for _, sp := range ExtendedWalkPoseSpecs {
@@ -619,32 +482,12 @@ func BatchPoseSpecsSliceForIndex(batchIndex int, wantCount int) ([]BatchPoseSpec
 		}
 		return out, norm
 	}
-	out := make([]BatchPoseSpec, 4)
-	copy(out, base4[:])
-	return out, norm
+	return append([]BatchPoseSpec(nil), base4[:]...), norm
 }
 
 func IsKnownPoseKey(key string) bool {
 	ck := CanonicalPoseKey(key)
-	if ck == "jump_hop" {
-		return true
-	}
-	for _, spec := range AllBatchPoseSpecs {
-		if spec.Key == ck {
-			return true
-		}
-	}
-	for _, spec := range OptionalBatchPoseSpecs {
-		if spec.Key == ck {
-			return true
-		}
-	}
-	for _, spec := range ExtendedWalkPoseSpecs {
-		if spec.Key == ck {
-			return true
-		}
-	}
-	return false
+	return ck == "jump_hop" || slices.ContainsFunc(allKnownPoseSpecs, func(s BatchPoseSpec) bool { return s.Key == ck })
 }
 
 type FootAnchor struct {
@@ -675,40 +518,23 @@ func (e *CommitPoseEntry) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	if trimmed[0] == '"' {
-		var s string
-		if err := json.Unmarshal(trimmed, &s); err != nil {
-			return err
-		}
-		e.Key, e.ImageBase64 = "", s
-		return nil
+		e.Key = ""
+		return json.Unmarshal(trimmed, &e.ImageBase64)
 	}
-	var obj struct {
-		Key          string `json:"key"`
-		ImageBase64  string `json:"imageBase64"`
-		PNGBase64    string `json:"pngBase64"`
-		ImageDataURL string `json:"imageDataUrl"`
-		DataURL      string `json:"dataUrl"`
-	}
+	var obj struct{ Key, ImageBase64, PNGBase64, ImageDataURL, DataURL string }
 	if err := json.Unmarshal(trimmed, &obj); err != nil {
 		return err
 	}
-	e.Key = trimStr(obj.Key)
-	e.ImageBase64 = firstNonEmpty(obj.ImageBase64, obj.PNGBase64, obj.ImageDataURL, obj.DataURL)
+	e.Key, e.ImageBase64 = trimStr(obj.Key), firstNonEmpty(obj.ImageBase64, obj.PNGBase64, obj.ImageDataURL, obj.DataURL)
 	return nil
 }
 
 type CommitBatchesRequest struct {
-	Name            string            `json:"name"`
-	VariantName     string            `json:"variantName,omitempty"`
-	PackID          string            `json:"packId"`
-	PackName        string            `json:"packName"`
-	VariantID       string            `json:"variantId"`
-	Color           string            `json:"color"`
-	Activate        bool              `json:"activate"`
-	ReplaceAllPoses bool              `json:"replaceAllPoses,omitempty"`
-	ClearedKeys     []string          `json:"clearedKeys,omitempty"`
-	Frames          map[string]string `json:"frames"`
-	Poses           []CommitPoseEntry `json:"poses,omitempty"`
+	Name, VariantName, PackID, PackName, VariantID, Color string
+	Activate, ReplaceAllPoses                             bool
+	ClearedKeys                                           []string
+	Frames                                                map[string]string
+	Poses                                                 []CommitPoseEntry
 }
 
 type CatPosesResponse struct {
@@ -736,15 +562,23 @@ type TrayMenuItem struct {
 	Submenu  []TrayMenuItem `json:"submenu,omitempty"`
 }
 
-func ResolveActiveCatName(snap AppStateSnapshot) string {
-	for _, p := range snap.Packs {
-		if p.ID == snap.Settings.PackID {
+func findVariantName(packs []PetPack, pid, vid string) string {
+	for _, p := range packs {
+		if p.ID == pid {
 			for _, v := range p.Variants {
-				if v.ID == snap.Settings.VariantID && trimStr(v.Name) != "" {
+				if v.ID == vid && trimStr(v.Name) != "" {
 					return trimStr(v.Name)
 				}
 			}
 		}
+	}
+	return ""
+}
+
+func ResolveActiveCatName(snap AppStateSnapshot) string {
+	prim := snap.Settings.PrimaryCat()
+	if name := findVariantName(snap.Packs, prim.PackID, prim.VariantID); name != "" {
+		return name
 	}
 	for _, p := range snap.Packs {
 		for _, v := range p.Variants {
@@ -756,20 +590,4 @@ func ResolveActiveCatName(snap AppStateSnapshot) string {
 	return "大黑"
 }
 
-func trimStr(s string) string {
-	i, j := 0, len(s)
-	for i < j && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
-		i++
-	}
-	for j > i && (s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\r' || s[j-1] == '\n') {
-		j--
-	}
-	return s[i:j]
-}
-
-func trimLeadingSlash(s string) string {
-	for len(s) > 0 && s[0] == '/' {
-		s = s[1:]
-	}
-	return s
-}
+func trimStr(s string) string { return strings.TrimSpace(s) }

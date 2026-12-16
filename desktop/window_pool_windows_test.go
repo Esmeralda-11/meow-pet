@@ -111,7 +111,7 @@ func TestWindowsAsyncPlacementSaveNoSnapBackAndSerializes(t *testing.T) {
 	o.fleet.Reconcile(initial, o.displayRects(), 1.0, func(_, _ string) *SpriteAtlas {
 		return makeTestFleetAtlas("win-race", 52, 140)
 	})
-	o.lastMonSignature = monSig
+	o.lastDispSig = monSig
 	o.lastReconciledScale = 1.0
 	o.lastReconciledCats = append([]ActiveCatPlacement(nil), initial...)
 
@@ -139,16 +139,16 @@ func TestWindowsAsyncPlacementSaveNoSnapBackAndSerializes(t *testing.T) {
 	dragged2 := []ActiveCatPlacement{
 		{PackID: "dahei", VariantID: "dahei", Primary: true, DisplayID: "main-4k", AnchorX: 0.22, AnchorY: 1.0},
 	}
-	o.enqueuePlacementSave(dragged1)
+	o.EnqueuePlacementSave(dragged1)
 	<-startedCh
 	// Queue a newer placement while first save is still blocked on disk I/O.
-	o.enqueuePlacementSave(dragged2)
+	o.EnqueuePlacementSave(dragged2)
 
 	// Simulate wmAppSync reading stale controller snapshot (still at AnchorX=0.90) while disk save is in-flight.
 	staleSettings := DefaultPetSettings()
 	staleSettings.MainScale = 1.0
 	staleSettings.ActiveCats = append([]ActiveCatPlacement(nil), initial...)
-	staleSettings.ActiveCats = o.applyPendingPlacementOverlay(staleSettings.ActiveCats)
+	staleSettings.ActiveCats = o.ApplyPendingPlacementOverlay(staleSettings.ActiveCats)
 
 	if math.Abs(staleSettings.ActiveCats[0].AnchorX-0.22) > 1e-6 {
 		t.Fatalf("pending placement overlay must preserve latest local anchor 0.22, got %.3f", staleSettings.ActiveCats[0].AnchorX)
@@ -158,14 +158,14 @@ func TestWindowsAsyncPlacementSaveNoSnapBackAndSerializes(t *testing.T) {
 	}
 
 	close(blockCh)
-	o.flushPendingPlacementsImmediate()
+	o.FlushPendingPlacementsImmediate()
 
 	savedMu.Lock()
 	defer savedMu.Unlock()
 	if len(savedHistory) != 2 || math.Abs(savedHistory[0]-0.35) > 1e-6 || math.Abs(savedHistory[1]-0.22) > 1e-6 {
 		t.Fatalf("expected serialized monotonic saves [0.35, 0.22], got %v", savedHistory)
 	}
-	afterAck := o.applyPendingPlacementOverlay(initial)
+	afterAck := o.ApplyPendingPlacementOverlay(initial)
 	if math.Abs(afterAck[0].AnchorX-0.90) > 1e-6 {
 		t.Fatalf("after save worker acks, overlay must stop overriding controller snapshot, got %.3f", afterAck[0].AnchorX)
 	}

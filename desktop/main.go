@@ -35,14 +35,15 @@ type AppController struct {
 }
 
 func pinnedKeysForSettings(st PetSettings) []string {
-	keys := make([]string, 0, len(st.ActiveCats)+1)
+	keys := make([]string, 0, maxInt(1, len(st.ActiveCats)))
 	for _, ac := range st.ActiveCats {
 		if k := CatKey(ac.PackID, ac.VariantID); k != "/" {
 			keys = append(keys, k)
 		}
 	}
-	if k := CatKey(st.PackID, st.VariantID); k != "/" {
-		keys = append(keys, k)
+	if len(keys) == 0 {
+		prim := st.PrimaryCat()
+		keys = append(keys, CatKey(prim.PackID, prim.VariantID))
 	}
 	return keys
 }
@@ -116,10 +117,9 @@ func NewAppController(port int, headless bool) *AppController {
 }
 
 func (c *AppController) resetHydrationTimerLocked(now time.Time) {
+	c.nextHydrationAt = time.Time{}
 	if c.settings.HydrationMinutes > 0 {
 		c.nextHydrationAt = now.Add(time.Duration(c.settings.HydrationMinutes) * time.Minute)
-	} else {
-		c.nextHydrationAt = time.Time{}
 	}
 }
 
@@ -137,23 +137,23 @@ func (c *AppController) runCareReminderLoop() {
 }
 
 func (c *AppController) armWatchdogOutsideLock(gen uint64, nextAt time.Time) {
-	var delay time.Duration
-	hasDeadline := !nextAt.IsZero()
-	if hasDeadline {
-		delay = nextAt.Sub(c.companion.Now())
-		if delay < 5*time.Millisecond {
-			delay = 5 * time.Millisecond
-		}
-	}
 	c.timerMu.Lock()
+	defer c.timerMu.Unlock()
 	if c.watchdogTimer != nil {
 		c.watchdogTimer.Stop()
 		c.watchdogTimer = nil
 	}
-	if hasDeadline {
+	if !nextAt.IsZero() {
+		delay := max(5*time.Millisecond, nextAt.Sub(c.companion.Now()))
 		c.watchdogTimer = time.AfterFunc(delay, func() { c.onWatchdogTick(gen) })
 	}
-	c.timerMu.Unlock()
+}
+
+func (c *AppController) finishCompanionAdvance(gen uint64, nextAt time.Time, changed bool) {
+	c.armWatchdogOutsideLock(gen, nextAt)
+	if changed {
+		c.syncOverlay()
+	}
 }
 
 func (c *AppController) onWatchdogTick(gen uint64) {
@@ -171,11 +171,7 @@ func (c *AppController) onWatchdogTick(gen uint64) {
 	c.watchdogGen++
 	nextGen := c.watchdogGen
 	c.mu.Unlock()
-
-	c.armWatchdogOutsideLock(nextGen, nextAt)
-	if changed {
-		c.syncOverlay()
-	}
+	c.finishCompanionAdvance(nextGen, nextAt, changed)
 }
 
 func (c *AppController) CheckCareReminders(now time.Time) string {
@@ -189,21 +185,15 @@ func (c *AppController) CheckCareReminders(now time.Time) string {
 			c.lastBedtimeDate, msg = today, "夜深啦喵～早点保存进度去休息吧，明天我再陪你继续！"
 		}
 	}
-	var nextAt time.Time
-	var changed bool
-	var gen uint64
-	if msg != "" {
-		_, nextAt, changed = c.companion.PushCare(msg, c.settings.ShowSpeechBubble)
-		c.watchdogGen++
-		gen = c.watchdogGen
+	if msg == "" {
+		c.mu.Unlock()
+		return ""
 	}
+	_, nextAt, changed := c.companion.PushCare(msg, c.settings.ShowSpeechBubble)
+	c.watchdogGen++
+	gen := c.watchdogGen
 	c.mu.Unlock()
-	if msg != "" {
-		c.armWatchdogOutsideLock(gen, nextAt)
-		if changed {
-			c.syncOverlay()
-		}
-	}
+	c.finishCompanionAdvance(gen, nextAt, changed)
 	return msg
 }
 
@@ -213,8 +203,7 @@ func (c *AppController) PacksSnapshot() []PetPack { return c.store.Packs() }
 
 func (c *AppController) HealthSnapshot() HealthResponse {
 	c.mu.Lock()
-	comp := c.companion.Snapshot()
-	hidden := c.settings.PetHidden
+	comp, hidden := c.companion.Snapshot(), c.settings.PetHidden
 	c.mu.Unlock()
 	return HealthResponse{
 		OK: true, Engine: EngineName, Version: AppVersion, PID: os.Getpid(), Port: c.port,
@@ -225,10 +214,7 @@ func (c *AppController) HealthSnapshot() HealthResponse {
 
 func (c *AppController) runAutoUpdateLoop() {
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		<-c.quitCh
-		cancel()
-	}()
+	defer cancel()
 	timer := time.NewTimer(5 * time.Second)
 	select {
 	case <-c.quitCh:
@@ -249,16 +235,20 @@ func (c *AppController) runAutoUpdateLoop() {
 	}
 }
 
+func idleUpdateInfo() UpdateInfo {
+	return UpdateInfo{CurrentVersion: firstNonEmpty(NormalizeVersionString(AppVersion), AppVersion), Status: "idle"}
+}
+
 func (c *AppController) UpdateSnapshot() UpdateInfo {
 	if c.updater == nil {
-		return UpdateInfo{CurrentVersion: firstNonEmpty(NormalizeVersionString(AppVersion), AppVersion), Status: "idle"}
+		return idleUpdateInfo()
 	}
 	return c.updater.Snapshot()
 }
 
 func (c *AppController) CheckForUpdates(ctx context.Context, manual bool) UpdateInfo {
 	if c.updater == nil {
-		return UpdateInfo{CurrentVersion: firstNonEmpty(NormalizeVersionString(AppVersion), AppVersion), Status: "idle"}
+		return idleUpdateInfo()
 	}
 	info, notifyVer := c.updater.Check(ctx, manual)
 	if notifyVer != "" {
@@ -278,7 +268,7 @@ func (c *AppController) CheckForUpdates(ctx context.Context, manual bool) Update
 
 func (c *AppController) DismissUpdate(version string) UpdateInfo {
 	if c.updater == nil {
-		return UpdateInfo{CurrentVersion: firstNonEmpty(NormalizeVersionString(AppVersion), AppVersion), Status: "idle"}
+		return idleUpdateInfo()
 	}
 	info := c.updater.Dismiss(version)
 	c.syncOverlay()
@@ -301,11 +291,9 @@ func (c *AppController) OpenUpdateDownload() (string, bool) {
 }
 
 func (c *AppController) StateSnapshot() AppStateSnapshot {
-	packs := c.store.Packs()
-	upd := c.UpdateSnapshot()
+	packs, upd := c.store.Packs(), c.UpdateSnapshot()
 	c.mu.Lock()
-	st := c.settings.Clone()
-	comp := c.companion.Snapshot()
+	st, comp := c.settings.Clone(), c.companion.Snapshot()
 	c.mu.Unlock()
 	return AppStateSnapshot{
 		OK: true, Version: firstNonEmpty(NormalizeVersionString(AppVersion), AppVersion), Update: &upd,
@@ -317,8 +305,7 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 
 func (c *AppController) RenderState() RenderSnapshot {
 	c.mu.Lock()
-	st := c.settings.Clone()
-	comp := c.companion.Snapshot()
+	st, comp := c.settings.Clone(), c.companion.Snapshot()
 	c.mu.Unlock()
 	return RenderSnapshot{
 		Settings: st, Status: comp.Status, Badge: comp.Badge,
@@ -327,20 +314,19 @@ func (c *AppController) RenderState() RenderSnapshot {
 	}
 }
 
-func (c *AppController) CachedAtlasIDs() map[uint64]bool {
-	return c.atlases.CachedIDs()
-}
+func (c *AppController) CachedAtlasIDs() map[uint64]bool { return c.atlases.CachedIDs() }
 
 func (c *AppController) ReloadPacksFromDisk() []PetPack {
 	packs := c.store.ReloadPacks()
 	c.mu.Lock()
 	changed, removed := pruneMissingActiveCats(&c.settings, packs)
 	st := c.settings.Clone()
+	pinned := pinnedKeysForSettings(st)
 	c.mu.Unlock()
 	for i := 0; i+1 < len(removed); i += 2 {
 		c.atlases.InvalidateKey(removed[i], removed[i+1])
 	}
-	c.atlases.SetPinned(pinnedKeysForSettings(st))
+	c.atlases.SetPinned(pinned)
 	if changed {
 		_ = c.store.SaveSettings(st)
 	}
@@ -351,7 +337,6 @@ func (c *AppController) ReloadPacksFromDisk() []PetPack {
 func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings, error) {
 	c.mu.Lock()
 	prev := c.settings.Clone()
-	prevHyd, prevGeek := prev.HydrationMinutes, prev.GeekCompanionEnabled
 	prevKeys := make(map[string]bool, len(prev.ActiveCats))
 	for _, ac := range prev.ActiveCats {
 		prevKeys[CatKey(ac.PackID, ac.VariantID)] = true
@@ -368,13 +353,13 @@ func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings,
 	}
 	c.settings = next.Clone()
 	pinned := pinnedKeysForSettings(next)
-	if next.HydrationMinutes != prevHyd {
+	if next.HydrationMinutes != prev.HydrationMinutes {
 		c.resetHydrationTimerLocked(time.Now())
 	}
 	var muted bool
 	var nextAt time.Time
 	var gen uint64
-	if prevGeek && !next.GeekCompanionEnabled {
+	if prev.GeekCompanionEnabled && !next.GeekCompanionEnabled {
 		_, nextAt = c.companion.MuteExternal(next.SoundOn)
 		c.watchdogGen++
 		gen, muted = c.watchdogGen, true
@@ -412,7 +397,6 @@ func (c *AppController) SavePlacementsSilently(placements []ActiveCatPlacement) 
 	st := c.settings.Clone()
 	pinned := pinnedKeysForSettings(st)
 	c.mu.Unlock()
-
 	c.atlases.SetPinned(pinned)
 	return c.store.SaveSettings(st)
 }
@@ -423,11 +407,7 @@ func (c *AppController) ReceiveEvent(ev PetEvent) {
 	c.watchdogGen++
 	gen := c.watchdogGen
 	c.mu.Unlock()
-
-	c.armWatchdogOutsideLock(gen, nextAt)
-	if changed {
-		c.syncOverlay()
-	}
+	c.finishCompanionAdvance(gen, nextAt, changed)
 }
 
 func (c *AppController) DismissCompanionAttention(revision uint64) CompanionSnapshot {
@@ -436,33 +416,25 @@ func (c *AppController) DismissCompanionAttention(revision uint64) CompanionSnap
 	c.watchdogGen++
 	gen := c.watchdogGen
 	c.mu.Unlock()
-
-	c.armWatchdogOutsideLock(gen, nextAt)
-	if changed {
-		c.syncOverlay()
-	}
+	c.finishCompanionAdvance(gen, nextAt, changed)
 	return snap
 }
 
 func (c *AppController) TriggerTestAttention(clientID, alertLevel, summary string) CompanionSnapshot {
 	c.mu.Lock()
 	ev := PetEvent{
-		Source:     firstNonEmpty(strings.TrimSpace(clientID), "claude-code"),
+		Source:     firstNonEmpty(clientID, "claude-code"),
 		Event:      "PermissionRequest",
 		Status:     "ATTENTION",
-		AlertLevel: firstNonEmpty(strings.TrimSpace(alertLevel), "amber"),
+		AlertLevel: firstNonEmpty(alertLevel, "amber"),
 		Badge:      "待确认",
-		Text:       firstNonEmpty(strings.TrimSpace(summary), "模拟待授权：请求执行终端命令，等待你在编辑器确认"),
+		Text:       firstNonEmpty(summary, "模拟待授权：请求执行终端命令，等待你在编辑器确认"),
 	}
 	snap, nextAt, changed := c.companion.IngestEvent(ev, true, c.settings.SoundOn)
 	c.watchdogGen++
 	gen := c.watchdogGen
 	c.mu.Unlock()
-
-	c.armWatchdogOutsideLock(gen, nextAt)
-	if changed {
-		c.syncOverlay()
-	}
+	c.finishCompanionAdvance(gen, nextAt, changed)
 	return snap
 }
 
@@ -480,13 +452,8 @@ func (c *AppController) NotifyPackMoved(m MoveResult) {
 	changed := false
 	for i := range c.settings.ActiveCats {
 		if c.settings.ActiveCats[i].PackID == m.FromPackID && c.settings.ActiveCats[i].VariantID == m.FromVariantID {
-			c.settings.ActiveCats[i].PackID = m.ToPackID
-			c.settings.ActiveCats[i].VariantID = m.ToVariantID
-			changed = true
+			c.settings.ActiveCats[i].PackID, c.settings.ActiveCats[i].VariantID, changed = m.ToPackID, m.ToVariantID, true
 		}
-	}
-	if c.settings.PackID == m.FromPackID && c.settings.VariantID == m.FromVariantID {
-		c.settings.PackID, c.settings.VariantID, changed = m.ToPackID, m.ToVariantID, true
 	}
 	if changed {
 		c.settings.Sanitize()
@@ -494,7 +461,6 @@ func (c *AppController) NotifyPackMoved(m MoveResult) {
 	st := c.settings.Clone()
 	pinned := pinnedKeysForSettings(st)
 	c.mu.Unlock()
-
 	c.atlases.SetPinned(pinned)
 	if changed {
 		_ = c.store.SaveSettings(st)
@@ -503,27 +469,13 @@ func (c *AppController) NotifyPackMoved(m MoveResult) {
 }
 
 func (c *AppController) NotifyPackMutated(targetPackID, targetVariantID string) {
-	pid, vid := strings.TrimSpace(targetPackID), strings.TrimSpace(targetVariantID)
+	pid, vid := trimStr(targetPackID), trimStr(targetVariantID)
 	if pid != "" && vid != "" {
 		c.atlases.InvalidateKey(pid, vid)
 	} else if pid != "" {
 		c.atlases.InvalidatePack(pid)
 	}
-	packs := c.store.ReloadPacks()
-	c.mu.Lock()
-	changed, removed := pruneMissingActiveCats(&c.settings, packs)
-	st := c.settings.Clone()
-	pinned := pinnedKeysForSettings(st)
-	c.mu.Unlock()
-
-	for i := 0; i+1 < len(removed); i += 2 {
-		c.atlases.InvalidateKey(removed[i], removed[i+1])
-	}
-	c.atlases.SetPinned(pinned)
-	if changed {
-		_ = c.store.SaveSettings(st)
-	}
-	c.syncOverlay()
+	c.ReloadPacksFromDisk()
 }
 
 func (c *AppController) LoadAtlas(packID, variantID string) *SpriteAtlas {
@@ -558,10 +510,8 @@ func (c *AppController) QuitApplication() {
 }
 
 func resolveListenPort() int {
-	if raw := strings.TrimSpace(os.Getenv("MEOW_PET_PORT")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 1024 && n < 65536 {
-			return n
-		}
+	if n, err := strconv.Atoi(trimStr(os.Getenv("MEOW_PET_PORT"))); err == nil && n > 1024 && n < 65536 {
+		return n
 	}
 	return DefaultPort
 }
@@ -570,25 +520,21 @@ func init() { runtime.LockOSThread() }
 
 func main() {
 	port := resolveListenPort()
+	for i, arg := range os.Args[1:] {
+		if arg == "--version" || arg == "-v" || (i == 0 && arg == "version") {
+			fmt.Printf("MeowPet %s (%s)\n", AppVersion, EngineName)
+			return
+		}
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "run":
 		case "mcp":
 			os.Exit(RunMCPServer(os.Stdin, os.Stdout, port))
 		case "hook":
 			os.Exit(RunHookCLI(os.Args[2:], os.Stdin, port))
-		case "version", "--version", "-v":
-			fmt.Printf("MeowPet %s (%s)\n", AppVersion, EngineName)
-			return
 		}
 	}
-	for _, arg := range os.Args[1:] {
-		if arg == "--version" || arg == "-v" {
-			fmt.Printf("MeowPet %s (%s)\n", AppVersion, EngineName)
-			return
-		}
-	}
-	headless := strings.TrimSpace(os.Getenv("MEOW_HEADLESS")) == "1"
+	headless := trimStr(os.Getenv("MEOW_HEADLESS")) == "1"
 	if !headless && WakeExistingInstanceIfRunning(port) {
 		return
 	}
@@ -600,10 +546,10 @@ func main() {
 		if headless {
 			fmt.Fprintf(os.Stderr, "MeowPet 启动本地服务失败 (127.0.0.1:%d): %v\n", port, err)
 		} else {
-			notifyStartupError(
-				"MeowPet 启动失败",
-				fmt.Sprintf("无法绑定本地服务端口 127.0.0.1:%d，可能已被其他程序占用。\n请关闭占用该端口的程序，或设置环境变量 MEOW_PET_PORT 后重试。\n\n详细原因：%v", port, err),
-			)
+			notifyStartupError("MeowPet 启动失败", fmt.Sprintf(
+				"无法绑定本地服务端口 127.0.0.1:%d，可能已被其他程序占用。\n请关闭占用该端口的程序，或设置环境变量 MEOW_PET_PORT 后重试。\n\n详细原因：%v",
+				port, err,
+			))
 		}
 		os.Exit(1)
 	}

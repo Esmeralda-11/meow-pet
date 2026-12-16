@@ -10,16 +10,14 @@ import "C"
 
 import (
 	"fmt"
+	"maps"
 	"math"
-	"strings"
 	"time"
 	"unsafe"
 )
 
 func (o *OverlayHost) startBackgroundTopBarPoller() {
-	o.pollOnce.Do(func() {
-		go o.pollActiveWindowLoop()
-	})
+	o.pollOnce.Do(func() { go o.pollActiveWindowLoop() })
 }
 
 func (o *OverlayHost) pollActiveWindowLoop() {
@@ -38,14 +36,10 @@ func (o *OverlayHost) pollActiveWindowLoop() {
 				continue
 			}
 			n := int(C.meowDarwinGetActiveWindowTopBars(&raw[0], C.MEOW_MAX_SCREENS))
-			next := make(map[string]ActiveWindowTopBar, maxInt(0, n))
+			next := make(map[string]ActiveWindowTopBar, max(0, n))
 			for i := 0; i < n; i++ {
-				id := trimStr(C.GoString(&raw[i].displayID[0]))
-				next[id] = ActiveWindowTopBar{
-					Valid: true,
-					Left:  float64(raw[i].left),
-					Right: float64(raw[i].right),
-					TopY:  float64(raw[i].topY),
+				next[trimStr(C.GoString(&raw[i].displayID[0]))] = ActiveWindowTopBar{
+					Valid: true, Left: float64(raw[i].left), Right: float64(raw[i].right), TopY: float64(raw[i].topY),
 				}
 			}
 			o.topBarMu.Lock()
@@ -69,10 +63,7 @@ func (o *OverlayHost) refreshTrayIconIfNeeded(snap AppStateSnapshot, atlas *Spri
 	ctip := C.CString(tooltip)
 	C.meowDarwinSetTrayIcon(ptr, C.int(w), C.int(h), ctip, boolToCInt(st.TrayHidden))
 	C.free(unsafe.Pointer(ctip))
-	o.trayAtlas = atlas
-	o.trayTooltip = tooltip
-	o.trayHidden = st.TrayHidden
-	o.traySynced = true
+	o.trayAtlas, o.trayTooltip, o.trayHidden, o.traySynced = atlas, tooltip, st.TrayHidden, true
 }
 
 func (o *OverlayHost) ensureAtlasUploaded(a *SpriteAtlas) bool {
@@ -89,16 +80,7 @@ func (o *OverlayHost) ensureAtlasUploaded(a *SpriteAtlas) bool {
 	if len(rgba) == 0 || imgW <= 0 || imgH <= 0 {
 		return false
 	}
-	C.meowDarwinUploadAtlas(
-		C.uint64_t(a.AtlasID),
-		unsafe.Pointer(&rgba[0]),
-		C.int(imgW),
-		C.int(imgH),
-		C.int(cols),
-		C.int(rows),
-		C.int(cellW),
-		C.int(cellH),
-	)
+	C.meowDarwinUploadAtlas(C.uint64_t(a.AtlasID), unsafe.Pointer(&rgba[0]), C.int(imgW), C.int(imgH), C.int(cols), C.int(rows), C.int(cellW), C.int(cellH))
 	o.uploadedAtlases[a.AtlasID] = true
 	a.ReleaseSheetAfterGPUUpload()
 	return true
@@ -108,11 +90,9 @@ func (o *OverlayHost) pruneStaleAtlases() {
 	if len(o.uploadedAtlases) == 0 {
 		return
 	}
-	var keep map[uint64]bool
+	keep := map[uint64]bool{}
 	if o.ctrl != nil {
 		keep = o.ctrl.CachedAtlasIDs()
-	} else {
-		keep = make(map[uint64]bool)
 	}
 	for _, m := range o.fleet.Members {
 		if m != nil && m.Actor != nil && m.Actor.Atlas != nil {
@@ -127,64 +107,30 @@ func (o *OverlayHost) pruneStaleAtlases() {
 	}
 }
 
-func (o *OverlayHost) fleetNeedsReconcile(st PetSettings, dispSig string, force bool) bool {
-	if force || len(o.fleet.Members) == 0 || dispSig != o.lastDispSig || math.Abs(st.MainScale-o.lastReconciledScale) > 1e-4 {
-		return true
-	}
-	if !activeCatSlicesEqual(st.ActiveCats, o.lastReconciledCats) {
-		return true
-	}
-	if o.ctrl != nil {
-		for _, ac := range st.ActiveCats {
-			if o.ctrl.LoadAtlas(ac.PackID, ac.VariantID) != o.lastAtlasByKey[CatKey(ac.PackID, ac.VariantID)] {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func displaysSignatureDarwin(disps []DisplayRect) string {
-	var sb strings.Builder
-	for _, d := range disps {
-		fmt.Fprintf(&sb, "%s:%.0f,%.0f,%.0f,%.0f:%v|", d.ID, d.Left, d.Top, d.Right, d.Bottom, d.Primary)
-	}
-	return sb.String()
-}
+func displaysSignatureDarwin(disps []DisplayRect) string { return formatDisplaysSignature(disps) }
 
 func (o *OverlayHost) refreshScreens() {
 	var raw [C.MEOW_MAX_SCREENS]C.MeowDisplayDesc
 	n := int(C.meowDarwinGetDisplays(&raw[0], C.MEOW_MAX_SCREENS))
-	disps := make([]DisplayRect, 0, maxInt(1, n))
-	frames := make(map[string]darwinRect, maxInt(1, n))
+	disps := make([]DisplayRect, 0, max(1, n))
+	frames := make(map[string]darwinRect, max(1, n))
 	for i := 0; i < n; i++ {
 		id := trimStr(C.GoString(&raw[i].displayID[0]))
 		if id == "" {
 			id = fmt.Sprintf("display-%d", i)
 		}
 		disps = append(disps, DisplayRect{
-			ID:      id,
-			Left:    float64(raw[i].workL),
-			Top:     float64(raw[i].workT),
-			Right:   float64(raw[i].workR),
-			Bottom:  float64(raw[i].workB),
-			Primary: raw[i].primary != 0,
+			ID: id, Left: float64(raw[i].workL), Top: float64(raw[i].workT),
+			Right: float64(raw[i].workR), Bottom: float64(raw[i].workB), Primary: raw[i].primary != 0,
 		})
-		frames[id] = darwinRect{
-			Left:   float64(raw[i].frameL),
-			Top:    float64(raw[i].frameT),
-			Right:  float64(raw[i].frameR),
-			Bottom: float64(raw[i].frameB),
-		}
+		frames[id] = darwinRect{Left: float64(raw[i].frameL), Top: float64(raw[i].frameT), Right: float64(raw[i].frameR), Bottom: float64(raw[i].frameB)}
 	}
-	norm, _ := normalizeFleetDisplays(disps)
-	o.displays = norm
+	o.displays, _ = normalizeFleetDisplays(disps)
 	o.displayFrames = frames
 }
 
 func (o *OverlayHost) displayAtPoint(x, y float64) DisplayRect {
-	norm, primary := normalizeFleetDisplays(o.displays)
-	best := primary
+	norm, best := normalizeFleetDisplays(o.displays)
 	bestD2 := 1e30
 	for _, d := range norm {
 		fr, ok := o.displayFrames[d.ID]
@@ -194,11 +140,9 @@ func (o *OverlayHost) displayAtPoint(x, y float64) DisplayRect {
 		if x >= fr.Left && x < fr.Right && y >= fr.Top && y < fr.Bottom {
 			return d
 		}
-		dx := math.Max(0, math.Max(fr.Left-x, x-fr.Right))
-		dy := math.Max(0, math.Max(fr.Top-y, y-fr.Bottom))
+		dx, dy := math.Max(0, math.Max(fr.Left-x, x-fr.Right)), math.Max(0, math.Max(fr.Top-y, y-fr.Bottom))
 		if d2 := dx*dx + dy*dy; d2 < bestD2 {
-			bestD2 = d2
-			best = d
+			bestD2, best = d2, d
 		}
 	}
 	return best
@@ -207,64 +151,50 @@ func (o *OverlayHost) displayAtPoint(x, y float64) DisplayRect {
 func (o *OverlayHost) snapshotTopBars() map[string]ActiveWindowTopBar {
 	o.topBarMu.RLock()
 	defer o.topBarMu.RUnlock()
-	out := make(map[string]ActiveWindowTopBar, len(o.cachedTopBars))
-	for k, v := range o.cachedTopBars {
-		out[k] = v
+	if o.cachedTopBars == nil {
+		return map[string]ActiveWindowTopBar{}
 	}
-	return out
+	return maps.Clone(o.cachedTopBars)
 }
 
 func (o *OverlayHost) memberByWinID(wid uint32) *FleetMember {
-	if wid == 0 {
-		return nil
-	}
-	if key := o.winToKey[wid]; key != "" {
-		return o.fleet.Member(key)
+	if wid != 0 {
+		if key := o.winToKey[wid]; key != "" {
+			return o.fleet.Member(key)
+		}
 	}
 	return nil
 }
 
 func updateDarwinWindowBounds(ws *darwinWinState, pose PetPose, particles []PetParticle) int {
-	const (
-		bufferPad  = 96.0
-		safeMargin = 28.0
-		minWinW    = 320
-		minWinH    = 280
-	)
+	const bufferPad, safeMargin, minWinW, minWinH = 96.0, 28.0, 320, 280
 	cMinX := math.Min(pose.DrawLeft-18, pose.ShadowX-pose.ShadowRX-10)
 	cMaxX := math.Max(pose.DrawLeft+float64(pose.DrawW)+18, pose.ShadowX+pose.ShadowRX+10)
 	cMinY := math.Min(pose.DrawTop-16, pose.ShadowY-pose.ShadowRY-10)
 	cMaxY := math.Max(pose.DrawTop+float64(pose.DrawH)+16, pose.ShadowY+pose.ShadowRY+12)
 	for _, p := range particles {
-		cMinX = math.Min(cMinX, p.X-p.Size-4)
-		cMaxX = math.Max(cMaxX, p.X+p.Size+4)
-		cMinY = math.Min(cMinY, p.Y-p.Size-4)
-		cMaxY = math.Max(cMaxY, p.Y+p.Size+4)
+		cMinX, cMaxX = math.Min(cMinX, p.X-p.Size-4), math.Max(cMaxX, p.X+p.Size+4)
+		cMinY, cMaxY = math.Min(cMinY, p.Y-p.Size-4), math.Max(cMaxY, p.Y+p.Size+4)
 	}
-	idealW := maxInt(minWinW, ((int(math.Ceil(cMaxX-cMinX+bufferPad*2.0))+31)/32)*32)
-	idealH := maxInt(minWinH, ((int(math.Ceil(cMaxY-cMinY+bufferPad*2.0))+31)/32)*32)
-	winL, winT := float64(ws.winX), float64(ws.winY)
-	winR, winB := float64(ws.winX+ws.winW), float64(ws.winY+ws.winH)
-	inSafe := ws.hasFrame && !ws.wasHidden && ws.winW >= minWinW && ws.winH >= minWinH &&
+	idealW := max(minWinW, ((int(math.Ceil(cMaxX-cMinX+bufferPad*2.0))+31)/32)*32)
+	idealH := max(minWinH, ((int(math.Ceil(cMaxY-cMinY+bufferPad*2.0))+31)/32)*32)
+	winL, winT, winR, winB := float64(ws.winX), float64(ws.winY), float64(ws.winX+ws.winW), float64(ws.winY+ws.winH)
+	if ws.hasFrame && !ws.wasHidden && ws.winW >= minWinW && ws.winH >= minWinH &&
 		(cMinX-winL) >= safeMargin && (winR-cMaxX) >= safeMargin &&
 		(cMinY-winT) >= safeMargin && (winB-cMaxY) >= safeMargin &&
-		ws.winW <= idealW+256 && ws.winH <= idealH+256
-	if inSafe {
+		ws.winW <= idealW+256 && ws.winH <= idealH+256 {
 		return 0
 	}
-	cx, cy := (cMinX+cMaxX)*0.5, (cMinY+cMaxY)*0.5
 	ws.winW, ws.winH = idealW, idealH
-	ws.winX = int(math.Round(cx - float64(idealW)*0.5))
-	ws.winY = int(math.Round(cy - float64(idealH)*0.5))
+	ws.winX = int(math.Round((cMinX+cMaxX)*0.5 - float64(idealW)*0.5))
+	ws.winY = int(math.Round((cMinY+cMaxY)*0.5 - float64(idealH)*0.5))
 	ws.hasFrame = true
 	return 1
 }
 
 func poseRenderSignature(atlas *SpriteAtlas, p PetPose, partCount int) uint64 {
 	var h uint64 = 14695981039346656037
-	mix := func(v uint64) {
-		h = (h ^ v) * 1099511628211
-	}
+	mix := func(v uint64) { h = (h ^ v) * 1099511628211 }
 	if atlas != nil {
 		mix(atlas.AtlasID)
 	}
@@ -286,26 +216,16 @@ func buildCActorLayerDesc(atlas *SpriteAtlas, p PetPose, winX, winY float64) C.M
 	if atlas != nil {
 		d.atlasID = C.uint64_t(atlas.AtlasID)
 	}
-	d.gpuRow = C.int(p.GPURow)
-	d.gpuCol = C.int(p.GPUCol)
-	d.mirrored = boolToCInt(p.Mirrored)
+	d.gpuRow, d.gpuCol, d.mirrored = C.int(p.GPURow), C.int(p.GPUCol), boolToCInt(p.Mirrored)
 	d.tiltRad = C.float(p.TiltDeg * math.Pi / 180.0)
-	d.drawX = C.float(p.DrawLeft - winX)
-	d.drawY = C.float(p.DrawTop - winY)
-	d.drawW = C.float(p.DrawW)
-	d.drawH = C.float(p.DrawH)
-	d.shadowCX = C.float(p.ShadowX - winX)
-	d.shadowCY = C.float(p.ShadowY - winY)
-	d.shadowRX = C.float(p.ShadowRX)
-	d.shadowRY = C.float(p.ShadowRY)
-	d.shadowAlpha = C.float(p.ShadowAlpha)
+	d.drawX, d.drawY, d.drawW, d.drawH = C.float(p.DrawLeft-winX), C.float(p.DrawTop-winY), C.float(p.DrawW), C.float(p.DrawH)
+	d.shadowCX, d.shadowCY = C.float(p.ShadowX-winX), C.float(p.ShadowY-winY)
+	d.shadowRX, d.shadowRY, d.shadowAlpha = C.float(p.ShadowRX), C.float(p.ShadowRY), C.float(p.ShadowAlpha)
 	return d
 }
 
 func (o *OverlayHost) hitTestWindowsBatch(winIDs []uint32, x, y float64, out []int) {
-	for i := range out {
-		out[i] = 0
-	}
+	clear(out)
 	if o == nil || o.hiddenAtomic.Load() || o.lockedAtomic.Load() || !isFiniteFloat(x) || !isFiniteFloat(y) {
 		return
 	}

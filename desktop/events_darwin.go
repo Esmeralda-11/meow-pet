@@ -9,25 +9,20 @@ import "C"
 
 import (
 	"encoding/json"
-	"fmt"
-	"math"
-	"os"
 	"strings"
 	"time"
 	"unsafe"
 )
 
 func (o *OverlayHost) presentHUD(rs RenderSnapshot, prim *FleetMember, mp PetPose, bl, bt, br, bb float64, nowT time.Time) {
-	isDark := C.meowDarwinIsDarkMode() != 0
-	vm, shouldChime, triggerEntrance := o.hudTracker.Eval(rs, nowT, "darwin", isDark)
+	vm, shouldChime, triggerEntrance := o.hudTracker.Eval(rs, nowT, "darwin", C.meowDarwinIsDarkMode() != 0)
 	if shouldChime {
 		if wav := AttentionChimeWAV(); len(wav) > 44 {
 			C.meowDarwinPlayChime(unsafe.Pointer(&wav[0]), C.int(len(wav)))
 		}
 	}
-	if !vm.Visible || vm.Mode == HUDModeNone {
-		var hid C.MeowHUDState
-		hid.hidden = 1
+	if !vm.IsVisible() {
+		hid := C.MeowHUDState{hidden: 1}
 		C.meowDarwinPresentHUD(&hid)
 		return
 	}
@@ -37,40 +32,33 @@ func (o *OverlayHost) presentHUD(rs RenderSnapshot, prim *FleetMember, mp PetPos
 			mon = found
 		}
 	}
-	cTitle := C.CString(vm.Title)
-	cBody := C.CString(vm.Body)
-	cHint := C.CString(vm.UnlockHint)
-	cPill := C.CString(vm.PillText)
-	cBub := C.CString(vm.BubbleText)
+	mainText := vm.Title
+	switch vm.Variant {
+	case HUDVariantPill:
+		mainText = vm.PillText
+	case HUDVariantBubble:
+		mainText = vm.BubbleText
+	}
+	cText, cBody, cHint := C.CString(mainText), C.CString(vm.Body), C.CString(vm.UnlockHint)
 	defer func() {
-		C.free(unsafe.Pointer(cTitle))
+		C.free(unsafe.Pointer(cText))
 		C.free(unsafe.Pointer(cBody))
 		C.free(unsafe.Pointer(cHint))
-		C.free(unsafe.Pointer(cPill))
-		C.free(unsafe.Pointer(cBub))
 	}()
 
-	var hud C.MeowHUDState
-	hud.locked = boolToCInt(o.isLocked)
-	hud.mode = C.int(vm.Mode)
-	hud.collapsedToPill = boolToCInt(vm.CollapsedToPill)
-	hud.showCloseBtn = boolToCInt(vm.ShowCloseButton)
-	hud.showBubbleDot = boolToCInt(vm.ShowBubbleDot)
-	hud.triggerEntrance = boolToCInt(triggerEntrance)
-	hud.revision = C.uint64_t(vm.Revision)
-	hud.headX = C.double(mp.HeadX)
-	hud.headTopY = C.double(mp.HeadTopY)
-	hud.catL, hud.catT, hud.catR, hud.catB = C.double(bl), C.double(bt), C.double(br), C.double(bb)
-	hud.workL, hud.workT, hud.workR, hud.workB = C.double(mon.Left), C.double(mon.Top), C.double(mon.Right), C.double(mon.Bottom)
-	hud.bgR, hud.bgG, hud.bgB = C.int(vm.Palette.Bg.R), C.int(vm.Palette.Bg.G), C.int(vm.Palette.Bg.B)
-	hud.borderR, hud.borderG, hud.borderB = C.int(vm.Palette.Border.R), C.int(vm.Palette.Border.G), C.int(vm.Palette.Border.B)
-	hud.dotR, hud.dotG, hud.dotB = C.int(vm.PillDot.R), C.int(vm.PillDot.G), C.int(vm.PillDot.B)
-	hud.textR, hud.textG, hud.textB = C.int(vm.Palette.Text.R), C.int(vm.Palette.Text.G), C.int(vm.Palette.Text.B)
-	hud.title = cTitle
-	hud.body = cBody
-	hud.unlockHint = cHint
-	hud.pillText = cPill
-	hud.bubbleText = cBub
+	hud := C.MeowHUDState{
+		variant: C.int(vm.Variant), locked: boolToCInt(vm.ClickThrough),
+		collapsedToPill: boolToCInt(vm.CollapsedToPill), showBubbleDot: boolToCInt(vm.ShowBubbleDot),
+		triggerEntrance: boolToCInt(triggerEntrance), revision: C.uint64_t(vm.Revision),
+		headX: C.double(mp.HeadX), headTopY: C.double(mp.HeadTopY),
+		catL: C.double(bl), catT: C.double(bt), catR: C.double(br), catB: C.double(bb),
+		workL: C.double(mon.Left), workT: C.double(mon.Top), workR: C.double(mon.Right), workB: C.double(mon.Bottom),
+		bgR: C.int(vm.Palette.Bg.R), bgG: C.int(vm.Palette.Bg.G), bgB: C.int(vm.Palette.Bg.B),
+		borderR: C.int(vm.Palette.Border.R), borderG: C.int(vm.Palette.Border.G), borderB: C.int(vm.Palette.Border.B),
+		dotR: C.int(vm.PillDot.R), dotG: C.int(vm.PillDot.G), dotB: C.int(vm.PillDot.B),
+		textR: C.int(vm.Palette.Text.R), textG: C.int(vm.Palette.Text.G), textB: C.int(vm.Palette.Text.B),
+		text: cText, body: cBody, unlockHint: cHint,
+	}
 	C.meowDarwinPresentHUD(&hud)
 }
 
@@ -87,10 +75,16 @@ func (o *OverlayHost) resetAllToCorners() {
 	o.renderFleet(true)
 }
 
+func (o *OverlayHost) activeDragMember(wid uint32) *FleetMember {
+	if o.draggingWinID != 0 {
+		wid = o.draggingWinID
+	}
+	return o.memberByWinID(wid)
+}
+
 func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, nowT time.Time) {
 	if kind == int(C.MEOW_PTR_TRAY) {
-		o.menuTargetWinID = 0
-		o.menuTargetKey = ""
+		o.menuTargetWinID, o.menuTargetKey = 0, ""
 		o.popupMenu(true)
 		return
 	}
@@ -100,47 +94,31 @@ func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, now
 	nowSec := float64(nowT.UnixNano()) / 1e9
 	switch kind {
 	case int(C.MEOW_PTR_DOWN):
-		m := o.memberByWinID(wid)
-		if m == nil || m.Actor == nil {
-			return
+		if m := o.memberByWinID(wid); m != nil && m.Actor != nil {
+			o.draggingWinID, o.menuTargetWinID, o.menuTargetKey = wid, wid, m.Key
+			m.Actor.PointerDown(x, y, nowSec)
+			o.ensureTimer(16)
+			o.renderFleet(false)
 		}
-		o.draggingWinID = wid
-		o.menuTargetWinID = wid
-		o.menuTargetKey = m.Key
-		m.Actor.PointerDown(x, y, nowSec)
-		o.ensureTimer(16)
-		o.renderFleet(false)
 	case int(C.MEOW_PTR_DRAG):
-		targetID := wid
-		if o.draggingWinID != 0 {
-			targetID = o.draggingWinID
+		if m := o.activeDragMember(wid); m != nil && m.Actor != nil {
+			disp := o.displayAtPoint(x, y)
+			if m.EffectiveDisplayID != disp.ID {
+				m.EffectiveDisplayID = disp.ID
+				o.fleet.MarkAnchorDirty(nowT)
+			}
+			m.Actor.UpdateDragWorkArea(disp.Left, disp.Top, disp.Right, disp.Bottom)
+			m.Actor.PointerMove(x, y, nowSec)
+			o.ensureTimer(16)
+			o.renderFleet(false)
 		}
-		m := o.memberByWinID(targetID)
-		if m == nil || m.Actor == nil {
-			return
-		}
-		disp := o.displayAtPoint(x, y)
-		if m.EffectiveDisplayID != disp.ID {
-			m.EffectiveDisplayID = disp.ID
-			o.fleet.MarkAnchorDirty(nowT)
-		}
-		m.Actor.UpdateDragWorkArea(disp.Left, disp.Top, disp.Right, disp.Bottom)
-		m.Actor.PointerMove(x, y, nowSec)
-		o.ensureTimer(16)
-		o.renderFleet(false)
 	case int(C.MEOW_PTR_UP):
-		targetID := wid
-		if o.draggingWinID != 0 {
-			targetID = o.draggingWinID
-		}
+		m := o.activeDragMember(wid)
 		o.draggingWinID = 0
-		m := o.memberByWinID(targetID)
 		if m == nil || m.Actor == nil {
 			return
 		}
-		wasHeld := m.Actor.State == StateHeld
-		disp := o.displayAtPoint(x, y)
-		prevDisp := m.EffectiveDisplayID
+		wasHeld, prevDisp, disp := m.Actor.State == StateHeld, m.EffectiveDisplayID, o.displayAtPoint(x, y)
 		m.EffectiveDisplayID = disp.ID
 		m.Actor.UpdateDragWorkArea(disp.Left, disp.Top, disp.Right, disp.Bottom)
 		if wasHeld {
@@ -152,55 +130,30 @@ func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, now
 		}
 		m.Actor.PointerUp(x, y, nowSec)
 		if wasHeld {
-			o.fleet.MarkManualPerch(m.Key, m.Actor.OnWindowPerch)
-			for _, other := range o.fleet.Members {
-				if other != nil && other != m && other.Actor != nil && other.EffectiveDisplayID == m.EffectiveDisplayID &&
-					math.Abs(other.Actor.X-m.Actor.X) < 76.0 && math.Abs(other.Actor.Y-m.Actor.Y) <= 20.0 {
-					o.fleet.RecordCuddle(m.Key, other.Key, nowSec)
-				}
-			}
-			o.fleet.MarkAnchorDirty(nowT)
+			o.RecordManualDrop(m, 76.0, 20.0, nowSec, nowT)
 		} else if prevDisp != disp.ID {
 			o.fleet.MarkAnchorDirty(nowT)
 		}
 		o.ensureTimer(16)
 		o.renderFleet(false)
 	case int(C.MEOW_PTR_RIGHT_UP):
+		o.menuTargetWinID, o.menuTargetKey = 0, ""
 		if m := o.memberByWinID(wid); m != nil {
-			o.menuTargetWinID = wid
-			o.menuTargetKey = m.Key
+			o.menuTargetWinID, o.menuTargetKey = wid, m.Key
 			if m.Actor != nil {
 				m.Actor.LastInteractAt = nowSec
 			}
-		} else {
-			o.menuTargetWinID = 0
-			o.menuTargetKey = ""
 		}
 		o.popupMenu(false)
 	}
 }
 
 func (o *OverlayHost) activateHostOrFallback(rev uint64) {
-	rs := o.ctrl.RenderState()
-	if (!rs.Attention.Visible && normalizeStatus(rs.Status) != "ATTENTION") ||
-		(rev != 0 && rs.Attention.Revision != 0 && rs.Attention.Revision != rev) {
-		return
-	}
-	targets := ResolveHostActivationTargets(rs.Attention)
-	cCSV := C.CString(strings.Join(targets.DarwinBundleIDs, ","))
-	ok := C.meowDarwinActivateHostWindow(C.int(targets.TargetPID), cCSV)
-	C.free(unsafe.Pointer(cCSV))
-	if ok == 0 {
-		targetRev := rev
-		if rs.Attention.Revision != 0 {
-			targetRev = rs.Attention.Revision
-		}
-		o.hudTracker.NotifyActivateFailed(targetRev, time.Now())
-		o.RequestSync()
-		time.AfterFunc(HUDFallbackTipDuration+40*time.Millisecond, func() {
-			o.RequestSync()
-		})
-	}
+	o.HandleHUDAction(o.ctrl, 1, rev, func(t HostActivationTargets) bool {
+		cCSV := C.CString(strings.Join(t.DarwinBundleIDs, ","))
+		defer C.free(unsafe.Pointer(cCSV))
+		return C.meowDarwinActivateHostWindow(C.int(t.TargetPID), cCSV) != 0
+	}, o.RequestSync)
 }
 
 func (o *OverlayHost) resetSingleCatToCorner(targetKey string) {
@@ -212,8 +165,7 @@ func (o *OverlayHost) resetSingleCatToCorner(targetKey string) {
 		return
 	}
 	if o.draggingWinID != 0 && o.winToKey[o.draggingWinID] == targetKey {
-		m.Actor.Pressing = false
-		o.draggingWinID = 0
+		m.Actor.Pressing, o.draggingWinID = false, 0
 		C.meowDarwinCancelDragLock()
 	}
 	o.refreshScreens()
@@ -221,10 +173,8 @@ func (o *OverlayHost) resetSingleCatToCorner(targetKey string) {
 	if !ok {
 		_, disp = normalizeFleetDisplays(o.displays)
 	}
-	m.EffectiveDisplayID = disp.ID
-	m.SoftFallbackToPrimary = false
+	m.EffectiveDisplayID, m.SoftFallbackToPrimary, m.ManualWindowPerch = disp.ID, false, false
 	m.Actor.SetWorkArea(disp.Left, disp.Top, disp.Right, disp.Bottom)
-	m.ManualWindowPerch = false
 	m.Actor.ResetToBottomRight()
 	o.fleet.MarkAnchorDirty(time.Now())
 	o.ensureTimer(16)
@@ -232,37 +182,17 @@ func (o *OverlayHost) resetSingleCatToCorner(targetKey string) {
 }
 
 func (o *OverlayHost) executeMenuAction(act string) {
-	if ApplyMenuSettingsAction(o.ctrl, act, o.menuTargetKey) {
-		return
-	}
-	if tk, ok := resolveMenuTargetKey(act, "reset_cat", o.menuTargetKey); ok {
-		o.resetSingleCatToCorner(tk)
-		return
-	}
-	switch act {
-	case "reset_pos":
-		o.ctrl.ResetCornerPosition()
-	case "open_workshop":
-		u := C.CString(fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort()))
+	DispatchCommonMenuAction(o.ctrl, act, o.menuTargetKey, o.resetSingleCatToCorner, func(rawURL string) {
+		u := C.CString(rawURL)
 		C.meowDarwinOpenURL(u)
 		C.free(unsafe.Pointer(u))
-	case "open_update":
-		if strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) != "1" {
-			u := C.CString(o.ctrl.SafeUpdateDownloadURL())
-			C.meowDarwinOpenURL(u)
-			C.free(unsafe.Pointer(u))
-		}
-	case "quit":
-		o.ctrl.QuitApplication()
-	}
+	})
 }
 
 func (o *OverlayHost) popupMenu(fromStatusItem bool) {
 	snap := o.ctrl.StateSnapshot()
-	var items []TrayMenuItem
-	if fromStatusItem || o.menuTargetKey == "" {
-		items = BuildTrayMenuItems(snap)
-	} else {
+	items := BuildTrayMenuItems(snap)
+	if !fromStatusItem && o.menuTargetKey != "" {
 		items = BuildCatContextMenuItems(snap, o.menuTargetKey)
 	}
 	jb, _ := json.Marshal(items)

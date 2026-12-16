@@ -29,11 +29,14 @@ type rpcRequest struct {
 }
 
 func mcpToolDefs() []map[string]any {
-	sp := func(d string) map[string]any {
-		return map[string]any{"type": "string", "description": d}
-	}
-	bp := func(d string) map[string]any {
-		return map[string]any{"type": "boolean", "description": d}
+	sp := func(d string) map[string]any { return map[string]any{"type": "string", "description": d} }
+	bp := func(d string) map[string]any { return map[string]any{"type": "boolean", "description": d} }
+	ep := func(vals []string, desc string) map[string]any {
+		m := map[string]any{"type": "string", "enum": vals}
+		if desc != "" {
+			m["description"] = desc
+		}
+		return m
 	}
 	sc := func(p map[string]any, req ...string) map[string]any {
 		if len(req) > 0 {
@@ -41,79 +44,34 @@ func mcpToolDefs() []map[string]any {
 		}
 		return map[string]any{"type": "object", "properties": p}
 	}
+	td := func(name, desc string, schema map[string]any) map[string]any {
+		return map[string]any{"name": name, "description": desc, "inputSchema": schema}
+	}
 	return []map[string]any{
-		{
-			"name":        "meow_pet_start",
-			"description": "启动或唤醒桌面猫宠（未运行则自动拉起，已隐藏则现身）",
-			"inputSchema": sc(map[string]any{}),
-		},
-		{
-			"name":        "meow_pet_notify",
-			"description": "向桌面猫宠发送状态气泡、徽章或强提醒通知",
-			"inputSchema": sc(map[string]any{
-				"text":       sp("气泡短句"),
-				"status":     sp("状态"),
-				"alertLevel": sp("提醒级别 normal|amber|terracotta"),
-				"badge":      sp("徽章"),
-				"source":     sp("来源"),
-			}),
-		},
-		{
-			"name":        "meow_pet_state",
-			"description": "读取桌面猫宠在线状态、当前猫咪与设置",
-			"inputSchema": sc(map[string]any{}),
-		},
-		{
-			"name":        "meow_pet_list_cats",
-			"description": "列出全部可用猫咪（含模板大黑、私有猫包、在桌与主猫状态）",
-			"inputSchema": sc(map[string]any{}),
-		},
-		{
-			"name":        "meow_pet_switch_cat",
-			"description": "按标识或中文昵称编排桌面猫咪（增量追加/设主猫/替换清场/下桌），或控制显示/隐藏",
-			"inputSchema": sc(map[string]any{
-				"packId":    sp("猫包标识"),
-				"variantId": sp("角色标识"),
-				"name":      sp("中文昵称"),
-				"mode": map[string]any{
-					"type":        "string",
-					"enum":        []string{"add", "replace", "remove", "primary"},
-					"description": "编排模式（默认增量上桌并设主猫）",
-				},
-				"petHidden": bp("是否隐藏"),
-			}),
-		},
-		{
-			"name":        "meow_pet_import_sheet",
-			"description": "导入本地猫咪图片到工坊并热加载上桌",
-			"inputSchema": sc(map[string]any{
-				"imagePath": sp("本地图片路径"),
-				"name":      sp("猫咪昵称"),
-				"packId":    sp("分组标识"),
-				"packName":  sp("分组名"),
-				"color":     sp("主题色"),
-				"layout": map[string]any{
-					"type": "string",
-					"enum": []string{"codex-v2-8x11", "single-image"},
-				},
-				"cutout": bp("自动抠底"),
-			}, "imagePath", "name"),
-		},
-		{
-			"name":        "meow_pet_open_workshop",
-			"description": "打开猫咪工坊网页",
-			"inputSchema": sc(map[string]any{
-				"tab": map[string]any{
-					"type": "string",
-					"enum": []string{"gallery", "create", "settings"},
-				},
-				"openBrowser": bp("是否打开浏览器"),
-			}),
-		},
+		td("meow_pet_start", "启动或唤醒桌面猫宠（未运行则自动拉起，已隐藏则现身）", sc(map[string]any{})),
+		td("meow_pet_notify", "向桌面猫宠发送状态气泡、徽章或强提醒通知", sc(map[string]any{
+			"text": sp("气泡短句"), "status": sp("状态"),
+			"alertLevel": sp("提醒级别 normal|amber|terracotta"), "badge": sp("徽章"), "source": sp("来源"),
+		})),
+		td("meow_pet_state", "读取桌面猫宠在线状态、当前猫咪与设置", sc(map[string]any{})),
+		td("meow_pet_list_cats", "列出全部可用猫咪（含模板大黑、私有猫包、在桌与主猫状态）", sc(map[string]any{})),
+		td("meow_pet_switch_cat", "按标识或中文昵称编排桌面猫咪（增量追加/设主猫/替换清场/下桌），或控制显示/隐藏", sc(map[string]any{
+			"packId": sp("猫包标识"), "variantId": sp("角色标识"), "name": sp("中文昵称"),
+			"mode":      ep([]string{"add", "replace", "remove", "primary"}, "编排模式（默认增量上桌并设主猫）"),
+			"petHidden": bp("是否隐藏"),
+		})),
+		td("meow_pet_import_sheet", "导入本地猫咪图片到工坊并热加载上桌", sc(map[string]any{
+			"imagePath": sp("本地图片路径"), "name": sp("猫咪昵称"), "packId": sp("分组标识"),
+			"packName": sp("分组名"), "color": sp("主题色"),
+			"layout": ep([]string{"codex-v2-8x11", "single-image"}, ""), "cutout": bp("自动抠底"),
+		}, "imagePath", "name")),
+		td("meow_pet_open_workshop", "打开猫咪工坊网页", sc(map[string]any{
+			"tab": ep([]string{"gallery", "create", "settings"}, ""), "openBrowser": bp("是否打开浏览器"),
+		})),
 	}
 }
 
-func mcpLoopbackJSON(port int, method, path string, body any, timeout time.Duration) (map[string]any, error) {
+func mcpLoopbackJSON(port int, method, p string, body any, timeout time.Duration) (map[string]any, error) {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -122,7 +80,7 @@ func mcpLoopbackJSON(port int, method, path string, body any, timeout time.Durat
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), rd)
+	req, err := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", port, p), rd)
 	if err != nil {
 		return nil, err
 	}
@@ -150,8 +108,7 @@ func mcpLoopbackJSON(port int, method, path string, body any, timeout time.Durat
 
 func ensureEngineOnline(port int, wake bool) (bool, bool) {
 	check := func(to time.Duration) bool {
-		r, err := mcpLoopbackJSON(port, http.MethodGet, "/health", nil, to)
-		if err == nil && r["ok"] == true {
+		if r, err := mcpLoopbackJSON(port, http.MethodGet, "/health", nil, to); err == nil && r["ok"] == true {
 			if wake {
 				_, _ = mcpLoopbackJSON(port, http.MethodPost, "/api/settings", map[string]any{"petHidden": false}, time.Second)
 			}
@@ -163,7 +120,7 @@ func ensureEngineOnline(port int, wake bool) (bool, bool) {
 		return true, false
 	}
 	exe, err := os.Executable()
-	if strings.TrimSpace(os.Getenv("MEOW_MCP_NO_AUTOSTART")) == "1" || err != nil || strings.TrimSpace(exe) == "" {
+	if trimStr(os.Getenv("MEOW_MCP_NO_AUTOSTART")) == "1" || err != nil || trimStr(exe) == "" {
 		return false, false
 	}
 	cmd := exec.Command(exe, "run")
@@ -181,52 +138,50 @@ func ensureEngineOnline(port int, wake bool) (bool, bool) {
 	return false, false
 }
 
-func loadPacksOnlineOrDisk(port int) []PetPack {
-	if res, err := mcpLoopbackJSON(port, http.MethodGet, "/api/packs", nil, 1500*time.Millisecond); err == nil {
-		var packs []PetPack
-		if b, err := json.Marshal(res["packs"]); err == nil && json.Unmarshal(b, &packs) == nil && len(packs) > 0 {
-			return packs
-		}
-	}
-	return NewPackStore().Packs()
-}
-
 func loadStatePacksAndSettings(port int) ([]PetPack, PetSettings) {
 	if res, err := mcpLoopbackJSON(port, http.MethodGet, "/api/state", nil, 1500*time.Millisecond); err == nil {
 		var packs []PetPack
 		var st PetSettings
-		if bp, e1 := json.Marshal(res["packs"]); e1 == nil {
-			_ = json.Unmarshal(bp, &packs)
-		}
-		if bs, e2 := json.Marshal(res["settings"]); e2 == nil && json.Unmarshal(bs, &st) == nil && len(packs) > 0 {
+		bp, _ := json.Marshal(res["packs"])
+		bs, _ := json.Marshal(res["settings"])
+		if json.Unmarshal(bp, &packs) == nil && json.Unmarshal(bs, &st) == nil && len(packs) > 0 {
 			st.Sanitize()
 			return packs, st
 		}
 	}
 	ps := NewPackStore()
-	return loadPacksOnlineOrDisk(port), ps.LoadSettings()
-}
-
-func matchCatByQuery(packs []PetPack, qName string) (string, string) {
-	qLow := strings.ToLower(qName)
-	for _, fuzzy := range []bool{false, true} {
-		for _, p := range packs {
-			for _, v := range p.Variants {
-				vn := strings.ToLower(strings.TrimSpace(v.Name))
-				exactMatch := !fuzzy && (v.Name == qName || v.ID == qName || vn == qLow)
-				fuzzyMatch := fuzzy && (strings.Contains(vn, qLow) || strings.Contains(qLow, vn))
-				if exactMatch || fuzzyMatch {
-					return p.ID, v.ID
-				}
-			}
+	packs := ps.Packs()
+	if res, err := mcpLoopbackJSON(port, http.MethodGet, "/api/packs", nil, 1500*time.Millisecond); err == nil {
+		var online []PetPack
+		if b, _ := json.Marshal(res["packs"]); json.Unmarshal(b, &online) == nil && len(online) > 0 {
+			packs = online
 		}
 	}
-	return "", ""
+	return packs, ps.LoadSettings()
 }
 
 func resolvePackAndVariant(packs []PetPack, packID, varID, qName string) (string, string, error) {
 	if qName != "" && (packID == "" || varID == "") {
-		if packID, varID = matchCatByQuery(packs, qName); packID == "" || varID == "" {
+		qLow := strings.ToLower(qName)
+		for _, fuzzy := range []bool{false, true} {
+			for _, p := range packs {
+				for _, v := range p.Variants {
+					vn := strings.ToLower(trimStr(v.Name))
+					if (!fuzzy && (v.Name == qName || v.ID == qName || vn == qLow)) ||
+						(fuzzy && (strings.Contains(vn, qLow) || strings.Contains(qLow, vn))) {
+						packID, varID = p.ID, v.ID
+						break
+					}
+				}
+				if packID != "" && varID != "" {
+					break
+				}
+			}
+			if packID != "" && varID != "" {
+				break
+			}
+		}
+		if packID == "" || varID == "" {
 			return "", "", fmt.Errorf("未找到名为「%s」的猫咪", qName)
 		}
 	}
@@ -239,13 +194,8 @@ func resolvePackAndVariant(packs []PetPack, packID, varID, qName string) (string
 		}
 	} else if packID == "" && varID != "" {
 		for _, p := range packs {
-			for _, v := range p.Variants {
-				if v.ID == varID {
-					packID = p.ID
-					break
-				}
-			}
-			if packID != "" {
+			if containsVariant(p.Variants, varID) {
+				packID = p.ID
 				break
 			}
 		}
@@ -277,21 +227,19 @@ func buildSwitchActiveCats(cur []ActiveCatPlacement, packID, varID, mode string)
 		}
 		return []ActiveCatPlacement{entry}, nil
 	case "remove":
-		kept := make([]ActiveCatPlacement, 0, len(cur))
-		removedPrimary := false
+		var kept []ActiveCatPlacement
+		rmPrim := false
 		for _, ac := range cur {
 			if CatKey(ac.PackID, ac.VariantID) == targetKey {
-				if ac.Primary {
-					removedPrimary = true
-				}
-				continue
+				rmPrim = rmPrim || ac.Primary
+			} else {
+				kept = append(kept, ac)
 			}
-			kept = append(kept, ac)
 		}
 		if len(kept) == 0 {
 			return nil, errors.New("桌面至少需保留 1 只在场猫咪，不能移除最后一只")
 		}
-		if removedPrimary {
+		if rmPrim {
 			kept[0].Primary = true
 		}
 		return kept, nil
@@ -303,8 +251,8 @@ func buildSwitchActiveCats(cur []ActiveCatPlacement, packID, varID, mode string)
 func executeMCPTool(port int, name string, args map[string]any) (map[string]any, error) {
 	sa := func(keys ...string) string {
 		for _, k := range keys {
-			if s, ok := args[k].(string); ok && strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s)
+			if s, ok := args[k].(string); ok && trimStr(s) != "" {
+				return trimStr(s)
 			}
 		}
 		return ""
@@ -318,24 +266,16 @@ func executeMCPTool(port int, name string, args map[string]any) (map[string]any,
 
 	case "meow_pet_notify":
 		st := sa("status")
-		isAttn := strings.EqualFold(st, "ATTENTION") ||
-			strings.EqualFold(st, "WAITING_USER") ||
-			strings.EqualFold(st, "APPROVAL_REQUIRED")
-		defaultText := "喵～已完成当前步骤"
-		if isAttn {
-			defaultText = "等待你在终端或编辑器中确认操作"
+		defTxt := "喵～已完成当前步骤"
+		if strings.EqualFold(st, "ATTENTION") || strings.EqualFold(st, "WAITING_USER") || strings.EqualFold(st, "APPROVAL_REQUIRED") {
+			defTxt = "等待你在终端或编辑器中确认操作"
 		}
 		pid, bundleID, termProg := extractHostProvenance(os.Getenv, os.Getppid())
 		ev := map[string]any{
-			"source":       firstNonEmpty(sa("source"), os.Getenv("MEOW_PET_CLIENT"), "mcp"),
-			"event":        "Notify",
-			"text":         firstNonEmpty(sa("text"), defaultText),
-			"status":       st,
-			"alertLevel":   sa("alertLevel"),
-			"badge":        sa("badge"),
-			"hostPid":      pid,
-			"hostBundleId": bundleID,
-			"termProgram":  termProg,
+			"source": firstNonEmpty(sa("source"), os.Getenv("MEOW_PET_CLIENT"), "mcp"), "event": "Notify",
+			"text": firstNonEmpty(sa("text"), defTxt), "status": st,
+			"alertLevel": sa("alertLevel"), "badge": sa("badge"),
+			"hostPid": pid, "hostBundleId": bundleID, "termProgram": termProg,
 		}
 		res, err := mcpLoopbackJSON(port, http.MethodPost, "/api/event", ev, 2*time.Second)
 		if err != nil {
@@ -354,8 +294,9 @@ func executeMCPTool(port int, name string, args map[string]any) (map[string]any,
 
 	case "meow_pet_list_cats":
 		packs, st := loadStatePacksAndSettings(port)
+		prim := st.PrimaryCat()
+		primaryKey := CatKey(prim.PackID, prim.VariantID)
 		onDesk := make(map[string]bool, len(st.ActiveCats))
-		primaryKey := CatKey(st.PackID, st.VariantID)
 		for _, ac := range st.ActiveCats {
 			k := CatKey(ac.PackID, ac.VariantID)
 			onDesk[k] = true
@@ -368,14 +309,9 @@ func executeMCPTool(port int, name string, args map[string]any) (map[string]any,
 			for _, v := range p.Variants {
 				k := CatKey(p.ID, v.ID)
 				cats = append(cats, map[string]any{
-					"packId":     p.ID,
-					"packName":   p.Name,
-					"variantId":  v.ID,
-					"name":       v.Name,
-					"layout":     v.Layout,
-					"isTemplate": p.ID == "dahei" || p.IsTemplate,
-					"onDesk":     onDesk[k],
-					"isPrimary":  onDesk[k] && k == primaryKey,
+					"packId": p.ID, "packName": p.Name, "variantId": v.ID, "name": v.Name,
+					"layout": v.Layout, "isTemplate": p.ID == "dahei" || p.IsTemplate,
+					"onDesk": onDesk[k], "isPrimary": onDesk[k] && k == primaryKey,
 				})
 			}
 		}
@@ -406,13 +342,12 @@ func executeMCPTool(port int, name string, args map[string]any) (map[string]any,
 			}
 			return map[string]any{"ok": true, "applied": patch, "settings": res["settings"]}, nil
 		}
-		curCats := sanitizeActiveCatPlacements(curSt.ActiveCats, curSt.PackID, curSt.VariantID)
-		nextCats, merr := buildSwitchActiveCats(curCats, packID, varID, mode)
+		prim := curSt.PrimaryCat()
+		nextCats, merr := buildSwitchActiveCats(sanitizeActiveCatPlacements(curSt.ActiveCats, prim.PackID, prim.VariantID), packID, varID, mode)
 		if merr != nil {
 			return nil, merr
 		}
-		reqBody := map[string]any{"activeCats": nextCats}
-		applied := map[string]any{"packId": packID, "variantId": varID}
+		reqBody, applied := map[string]any{"activeCats": nextCats}, map[string]any{"packId": packID, "variantId": varID}
 		if mode != "" {
 			applied["mode"] = mode
 		}
@@ -437,94 +372,52 @@ func executeMCPTool(port int, name string, args map[string]any) (map[string]any,
 		if err != nil {
 			return nil, err
 		}
-		ext := strings.ToLower(filepath.Ext(absPath))
-		if ext == "" || !strings.Contains("|.png|.jpg|.jpeg|.jfif|.webp|.gif|", "|"+ext+"|") {
+		if ext := strings.ToLower(filepath.Ext(absPath)); ext == "" || !strings.Contains("|.png|.jpg|.jpeg|.jfif|.webp|.gif|", "|"+ext+"|") {
 			return nil, errors.New("仅支持 PNG、JPG/JFIF、WebP 或 GIF 图片")
 		}
 		rawBytes, err := os.ReadFile(absPath)
 		if err != nil {
 			return nil, fmt.Errorf("读取本地图片失败: %w", err)
 		}
-		b64 := base64.StdEncoding.EncodeToString(rawBytes)
-		layout := firstNonEmpty(sa("layout"), "codex-v2-8x11")
-		packID := firstNonEmpty(sa("packId"), "my-cats")
-		packName := firstNonEmpty(sa("packName"), "我的猫咪")
-		colHex := firstNonEmpty(sa("color"), "#5A6B5C")
+		b64, layout := base64.StdEncoding.EncodeToString(rawBytes), firstNonEmpty(sa("layout"), "codex-v2-8x11")
+		baseReq := map[string]any{
+			"name": catName, "packId": firstNonEmpty(sa("packId"), "my-cats"),
+			"packName": firstNonEmpty(sa("packName"), "我的猫咪"),
+			"color":    firstNonEmpty(sa("color"), "#5A6B5C"), "activate": true,
+		}
 		var imp map[string]any
 		if layout == "single-image" {
-			reqPayload := map[string]any{
-				"name":        catName,
-				"packId":      packID,
-				"packName":    packName,
-				"color":       colHex,
-				"imageBase64": b64,
-				"activate":    true,
-			}
-			imp, err = mcpLoopbackJSON(port, http.MethodPost, "/api/workshop/import-cat", reqPayload, 20*time.Second)
+			baseReq["imageBase64"] = b64
+			imp, err = mcpLoopbackJSON(port, http.MethodPost, "/api/workshop/import-cat", baseReq, 20*time.Second)
 		} else {
 			if cut, ok := args["cutout"].(bool); !ok || cut {
-				cutReq := map[string]any{"imageBase64": b64}
-				if cRes, cerr := mcpLoopbackJSON(port, http.MethodPost, "/api/workshop/cutout", cutReq, 20*time.Second); cerr == nil {
-					if durl, _ := cRes["dataUrl"].(string); strings.TrimSpace(durl) != "" {
-						cleanB64 := strings.TrimSpace(durl)
-						if idx := strings.Index(cleanB64, ";base64,"); idx >= 0 {
-							cleanB64 = cleanB64[idx+8:]
-						} else {
-							cleanB64 = strings.TrimPrefix(cleanB64, "data:image/png;base64,")
-						}
-						if cleanB64 != "" {
-							b64 = cleanB64
+				if cRes, cerr := mcpLoopbackJSON(port, http.MethodPost, "/api/workshop/cutout", map[string]any{"imageBase64": b64}, 20*time.Second); cerr == nil {
+					if durl, _ := cRes["dataUrl"].(string); trimStr(durl) != "" {
+						if _, after, ok := strings.Cut(trimStr(durl), ";base64,"); ok && after != "" {
+							b64 = after
 						}
 					}
 				}
 			}
-			reqPayload := map[string]any{
-				"packId":      packID,
-				"packName":    packName,
-				"name":        catName,
-				"variantName": catName,
-				"color":       colHex,
-				"layout":      "codex-v2-8x11",
-				"frameWidth":  StandardCellW,
-				"frameHeight": StandardCellH,
-				"cols":        8,
-				"rows":        11,
-				"asymmetric":  true,
-				"pngBase64":   b64,
-				"activate":    true,
-			}
-			imp, err = mcpLoopbackJSON(port, http.MethodPost, "/api/workshop/import", reqPayload, 20*time.Second)
+			baseReq["variantName"], baseReq["layout"], baseReq["pngBase64"] = catName, "codex-v2-8x11", b64
+			baseReq["frameWidth"], baseReq["frameHeight"] = StandardCellW, StandardCellH
+			baseReq["cols"], baseReq["rows"], baseReq["asymmetric"] = 8, 11, true
+			imp, err = mcpLoopbackJSON(port, http.MethodPost, "/api/workshop/import", baseReq, 20*time.Second)
 		}
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{
-			"ok":        true,
-			"packId":    imp["packId"],
-			"variantId": imp["variantId"],
-			"name":      catName,
-			"layout":    layout,
-			"imported":  imp,
-		}, nil
+		return map[string]any{"ok": true, "packId": imp["packId"], "variantId": imp["variantId"], "name": catName, "layout": layout, "imported": imp}, nil
 
 	case "meow_pet_open_workshop":
 		on, st := ensureEngineOnline(port, false)
-		tab := sa("tab")
-		suffix := ""
-		switch tab {
-		case "gallery", "create", "settings":
-			suffix = "#" + tab
+		suf := ""
+		if tab := sa("tab"); tab == "gallery" || tab == "create" || tab == "settings" {
+			suf = "#" + tab
 		}
-		u := fmt.Sprintf("http://127.0.0.1:%d/workshop%s", port, suffix)
+		u := fmt.Sprintf("http://127.0.0.1:%d/workshop%s", port, suf)
 		openB, ok := args["openBrowser"].(bool)
-		opened := (!ok || openB) && os.Getenv("MEOW_PET_NO_OPEN") != "1" && openURLInBrowser(u)
-		return map[string]any{
-			"ok":      true,
-			"online":  on,
-			"started": st,
-			"url":     u,
-			"opened":  opened,
-		}, nil
+		return map[string]any{"ok": true, "online": on, "started": st, "url": u, "opened": (!ok || openB) && os.Getenv("MEOW_PET_NO_OPEN") != "1" && openURLInBrowser(u)}, nil
 	}
 	return nil, fmt.Errorf("未知工具名称: %s", name)
 }
@@ -561,42 +454,33 @@ func handleMCPPayload(port int, raw []byte) ([]byte, bool) {
 		return reply(map[string]any{"tools": mcpToolDefs()}, nil)
 	case "tools/call":
 		var p struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
+			Name      string
+			Arguments map[string]any
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		toolArgs := p.Arguments
-		if toolArgs == nil {
-			toolArgs = map[string]any{}
+		if p.Arguments == nil {
+			p.Arguments = map[string]any{}
 		}
-		data, err := executeMCPTool(port, p.Name, toolArgs)
+		data, err := executeMCPTool(port, p.Name, p.Arguments)
 		if err != nil {
-			errReply := map[string]any{
-				"isError": true,
-				"content": []map[string]any{{"type": "text", "text": err.Error()}},
-			}
-			return reply(errReply, nil)
+			return reply(map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": err.Error()}}}, nil)
 		}
 		txt, _ := json.MarshalIndent(data, "", "  ")
-		okReply := map[string]any{
-			"content":           []map[string]any{{"type": "text", "text": string(txt)}},
-			"structuredContent": data,
-		}
-		return reply(okReply, nil)
+		return reply(map[string]any{"content": []map[string]any{{"type": "text", "text": string(txt)}}, "structuredContent": data}, nil)
 	}
 	return reply(nil, map[string]any{"code": -32601, "message": "不支持的方法: " + req.Method})
 }
 
 func ServeMCPStream(in io.Reader, out io.Writer, port int) error {
 	br := bufio.NewReader(in)
-	forceCL := strings.EqualFold(strings.TrimSpace(os.Getenv("MEOW_MCP_FRAMING")), "content-length")
+	forceCL := strings.EqualFold(trimStr(os.Getenv("MEOW_MCP_FRAMING")), "content-length")
 	for {
 		line, err := br.ReadString('\n')
-		tr, useCL := strings.TrimSpace(line), forceCL
+		tr, useCL := trimStr(line), forceCL
 		var payload []byte
 		if strings.HasPrefix(strings.ToLower(tr), "content-length:") {
 			useCL = true
-			if n, nerr := strconv.Atoi(strings.TrimSpace(tr[15:])); nerr == nil && n >= 0 && n <= 32*1024*1024 {
+			if n, nerr := strconv.Atoi(trimStr(tr[15:])); nerr == nil && n >= 0 && n <= 32*1024*1024 {
 				for {
 					if hl, herr := br.ReadString('\n'); strings.TrimRight(hl, "\r\n") == "" {
 						break
@@ -632,19 +516,17 @@ func RunMCPServer(in io.Reader, out io.Writer, port int) int {
 }
 
 func extractHostProvenance(getenv func(string) string, ppid int) (int, string, string) {
-	pid := ppid
-	bundleID := strings.TrimSpace(getenv("__CFBundleIdentifier"))
-	termProg := strings.TrimSpace(getenv("TERM_PROGRAM"))
-	if vp := strings.TrimSpace(getenv("VSCODE_PID")); vp != "" {
+	pid, bundleID, termProg := ppid, trimStr(getenv("__CFBundleIdentifier")), trimStr(getenv("TERM_PROGRAM"))
+	if vp := trimStr(getenv("VSCODE_PID")); vp != "" {
 		if n, err := strconv.Atoi(vp); err == nil && n > 0 && pid <= 1 {
 			pid = n
 		}
 		termProg = firstNonEmpty(termProg, "vscode")
 	}
-	if strings.TrimSpace(getenv("CURSOR_TRACE_ID")) != "" && (termProg == "" || termProg == "vscode") {
+	if trimStr(getenv("CURSOR_TRACE_ID")) != "" && (termProg == "" || termProg == "vscode") {
 		termProg = "cursor"
 	}
-	if strings.TrimSpace(getenv("WT_SESSION")) != "" && termProg == "" {
+	if trimStr(getenv("WT_SESSION")) != "" && termProg == "" {
 		termProg = "WindowsTerminal"
 	}
 	return pid, bundleID, termProg
@@ -668,12 +550,9 @@ func scanHookJSONHead(head []byte) map[string]string {
 		if d, ok := t.(json.Delim); ok {
 			if d == '{' || d == '[' {
 				k := top.key
-				if top.isObj && !top.expectKey {
-					top.expectKey = true
-				}
-				top.key = ""
-				inInput := len(stack) == 1 && strings.Contains("|tool_input|toolInput|input|parameters|approval|", "|"+k+"|")
-				stack = append(stack, frame{isObj: d == '{', expectKey: d == '{', inInput: inInput})
+				top.expectKey, top.key = top.isObj, ""
+				inIn := len(stack) == 1 && strings.Contains("|tool_input|toolInput|input|parameters|approval|", "|"+k+"|")
+				stack = append(stack, frame{isObj: d == '{', expectKey: d == '{', inInput: inIn})
 			} else {
 				stack = stack[:len(stack)-1]
 			}
@@ -682,17 +561,13 @@ func scanHookJSONHead(head []byte) map[string]string {
 			top.expectKey = false
 		} else {
 			k := top.key
-			if top.isObj {
-				top.expectKey = true
-			}
-			top.key = ""
-			if vs, ok := t.(string); ok && strings.TrimSpace(vs) != "" {
+			top.expectKey, top.key = top.isObj, ""
+			if vs, ok := t.(string); ok && trimStr(vs) != "" {
 				if len(stack) == 1 {
-					out[k] = strings.TrimSpace(vs)
-				} else if len(stack) == 2 && top.inInput &&
-					strings.Contains("|command|cmd|commandLine|CommandLine|", "|"+k+"|") &&
-					out["command"] == "" {
-					out["command"] = strings.TrimSpace(vs)
+					out[k] = trimStr(vs)
+				} else if len(stack) == 2 && top.inInput && out["command"] == "" &&
+					strings.Contains("|command|cmd|commandLine|CommandLine|", "|"+k+"|") {
+					out["command"] = trimStr(vs)
 				}
 			}
 		}
@@ -705,8 +580,7 @@ func readHookStdinHeadAndDrain(stdin io.Reader) map[string]string {
 		return nil
 	}
 	if f, ok := stdin.(*os.File); ok {
-		fi, err := f.Stat()
-		if err != nil || (fi.Mode()&os.ModeCharDevice) != 0 {
+		if fi, err := f.Stat(); err != nil || (fi.Mode()&os.ModeCharDevice) != 0 {
 			return nil
 		}
 	}
@@ -735,8 +609,7 @@ func readHookStdinHeadAndDrain(stdin io.Reader) map[string]string {
 
 func RunHookCLI(args []string, stdin io.Reader, port int) int {
 	start := time.Now()
-	evArg := ""
-	source := firstNonEmpty(os.Getenv("MEOW_PET_CLIENT"), "hook")
+	evArg, source := "", firstNonEmpty(os.Getenv("MEOW_PET_CLIENT"), "hook")
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if (a == "--source" || a == "--event") && i+1 < len(args) {
@@ -746,10 +619,10 @@ func RunHookCLI(args []string, stdin io.Reader, port int) int {
 			} else {
 				evArg = args[i]
 			}
-		} else if strings.HasPrefix(a, "--source=") {
-			source = a[9:]
-		} else if strings.HasPrefix(a, "--event=") {
-			evArg = a[8:]
+		} else if v, ok := strings.CutPrefix(a, "--source="); ok {
+			source = v
+		} else if v, ok := strings.CutPrefix(a, "--event="); ok {
+			evArg = v
 		} else if !strings.HasPrefix(a, "-") && evArg == "" {
 			evArg = a
 		}
@@ -757,7 +630,7 @@ func RunHookCLI(args []string, stdin io.Reader, port int) int {
 	fields := readHookStdinHeadAndDrain(stdin)
 	sf := func(keys ...string) string {
 		for _, k := range keys {
-			if s := strings.TrimSpace(fields[k]); s != "" {
+			if s := trimStr(fields[k]); s != "" {
 				return s
 			}
 		}
@@ -765,23 +638,15 @@ func RunHookCLI(args []string, stdin io.Reader, port int) int {
 	}
 	pid, bundleID, termProg := extractHostProvenance(os.Getenv, os.Getppid())
 	payload := map[string]any{
-		"source":           firstNonEmpty(sf("source"), source),
-		"sessionId":        sf("session_id", "sessionId"),
-		"event":            firstNonEmpty(evArg, sf("hook_event_name", "event"), "Notify"),
-		"status":           sf("status"),
-		"alertLevel":       sf("alert_level", "alertLevel"),
-		"notificationType": sf("notification_type", "notificationType"),
-		"badge":            sf("badge"),
-		"text":             firstNonEmpty(sf("text"), sf("message")),
-		"toolName":         sf("tool_name", "toolName"),
-		"hostPid":          pid,
-		"hostBundleId":     bundleID,
-		"termProgram":      termProg,
+		"source": firstNonEmpty(sf("source"), source), "sessionId": sf("session_id", "sessionId"),
+		"event": firstNonEmpty(evArg, sf("hook_event_name", "event"), "Notify"), "status": sf("status"),
+		"alertLevel": sf("alert_level", "alertLevel"), "notificationType": sf("notification_type", "notificationType"),
+		"badge": sf("badge"), "text": firstNonEmpty(sf("text"), sf("message")), "toolName": sf("tool_name", "toolName"),
+		"hostPid": pid, "hostBundleId": bundleID, "termProgram": termProg,
 	}
 	if cmd := sf("command"); cmd != "" {
 		payload["toolArgs"] = map[string]string{"command": cmd}
 	}
-	budget := max(25*time.Millisecond, 75*time.Millisecond-time.Since(start))
-	_, _ = mcpLoopbackJSON(port, http.MethodPost, "/api/event", payload, budget)
+	_, _ = mcpLoopbackJSON(port, http.MethodPost, "/api/event", payload, max(25*time.Millisecond, 75*time.Millisecond-time.Since(start)))
 	return 0
 }

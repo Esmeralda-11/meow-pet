@@ -15,10 +15,28 @@ const (
 	normalizeSafeH     = 188.0
 )
 
+var normalizedPoseGroups = [3]string{"walk_right", "walk_left", "yarn"}
+
 type poseCoreMetric struct {
 	valid                                       bool
 	bbox                                        image.Rectangle
 	coreSize, coreH, coreBottom, coreCX, coreCY float64
+}
+
+func poseErodeRadius(w, h int) int              { return max(3, min(w, h)/28) }
+func poseCoreSpan(coreH float64, r int) float64 { return coreH/0.90 + 2.0*float64(r) }
+
+func poseMaxFit(bb image.Rectangle) float64 {
+	return math.Min(normalizeSafeW/float64(max(1, bb.Dx())), normalizeSafeH/float64(max(1, bb.Dy())))
+}
+
+func poseGroupKey(ck string) string {
+	for _, g := range normalizedPoseGroups {
+		if strings.HasPrefix(ck, g) {
+			return g
+		}
+	}
+	return ""
 }
 
 func measurePoseCore(im *image.NRGBA) poseCoreMetric {
@@ -26,102 +44,76 @@ func measurePoseCore(im *image.NRGBA) poseCoreMetric {
 		return poseCoreMetric{}
 	}
 	bb, ok := findOpaqueBoundsInRect(im, im.Bounds(), 16)
-	if !ok {
-		return poseCoreMetric{}
-	}
 	origW, origH := im.Bounds().Dx(), im.Bounds().Dy()
-	if origW <= 0 || origH <= 0 {
+	if !ok || origW <= 0 || origH <= 0 {
 		return poseCoreMetric{}
 	}
-	work := im
-	scaleBackX, scaleBackY := 1.0, 1.0
-	const maxCoreMeasureSide = 512
-	if origW > maxCoreMeasureSide || origH > maxCoreMeasureSide {
-		fit := math.Min(float64(maxCoreMeasureSide)/float64(origW), float64(maxCoreMeasureSide)/float64(origH))
-		sw := maxInt(16, int(math.Round(float64(origW)*fit)))
-		sh := maxInt(16, int(math.Round(float64(origH)*fit)))
+	work, scaleBackX, scaleBackY := im, 1.0, 1.0
+	if origW > 512 || origH > 512 {
+		fit := math.Min(512.0/float64(origW), 512.0/float64(origH))
+		sw, sh := max(16, int(math.Round(float64(origW)*fit))), max(16, int(math.Round(float64(origH)*fit)))
 		down := image.NewNRGBA(image.Rect(0, 0, sw, sh))
 		xdraw.BiLinear.Scale(down, down.Bounds(), im, im.Bounds(), xdraw.Src, nil)
-		work = down
-		scaleBackX = float64(origW) / float64(sw)
-		scaleBackY = float64(origH) / float64(sh)
+		work, scaleBackX, scaleBackY = down, float64(origW)/float64(sw), float64(origH)/float64(sh)
 	}
 	w, h := work.Bounds().Dx(), work.Bounds().Dy()
-	r := maxInt(3, minInt(w, h)/28)
+	r := poseErodeRadius(w, h)
 	hPass, mask, coreCnt := make([]bool, w*h), make([]bool, w*h), 0
 	for y := 0; y < h; y++ {
 		for x, run, row := 0, 0, y*work.Stride; x < w; x++ {
 			if work.Pix[row+x*4+3] >= 128 {
-				run++
+				if run++; x >= r && run >= 2*r+1 {
+					hPass[y*w+(x-r)] = true
+				}
 			} else {
 				run = 0
-			}
-			if x >= r && run >= 2*r+1 {
-				hPass[y*w+(x-r)] = true
 			}
 		}
 	}
 	for x := 0; x < w; x++ {
 		for y, run := 0, 0; y < h; y++ {
 			if hPass[y*w+x] {
-				run++
+				if run++; y >= r && run >= 2*r+1 {
+					mask[(y-r)*w+x] = true
+					coreCnt++
+				}
 			} else {
 				run = 0
-			}
-			if y >= r && run >= 2*r+1 {
-				mask[(y-r)*w+x] = true
-				coreCnt++
 			}
 		}
 	}
 	if coreCnt < 16 {
 		coreCnt = 0
-		for y := 0; y < h; y++ {
-			for x, row := 0, y*work.Stride; x < w; x++ {
-				if work.Pix[row+x*4+3] >= 48 {
-					mask[y*w+x] = true
-					coreCnt++
-				}
+		for i := range mask {
+			if work.Pix[(i/w)*work.Stride+(i%w)*4+3] >= 48 {
+				mask[i] = true
+				coreCnt++
 			}
 		}
 	}
 	if coreCnt == 0 {
 		return poseCoreMetric{}
 	}
-	// 仅保留核心掩码的最大连通域（即猫咪主体），彻底剥离鼻尖前游离的小蝴蝶等小道具，避免蝴蝶晃动拉偏猫体水平中心且对橘/黄猫 100% 安全
-	compID := make([]int, w*h)
-	queue := make([]int, 0, 256)
+	compID, queue := make([]int, w*h), make([]int, 0, 256)
 	bestComp, bestCnt, nextComp := 0, 0, 0
-	for i := range mask {
-		if !mask[i] || compID[i] != 0 {
+	for i, on := range mask {
+		if !on || compID[i] != 0 {
 			continue
 		}
 		nextComp++
-		compID[i] = nextComp
-		queue = append(queue[:0], i)
+		compID[i], queue = nextComp, append(queue[:0], i)
 		for hd := 0; hd < len(queue); hd++ {
-			cur := queue[hd]
-			cx, cy := cur%w, cur/w
-			if cx > 0 && mask[cur-1] && compID[cur-1] == 0 {
-				compID[cur-1] = nextComp
-				queue = append(queue, cur-1)
-			}
-			if cx+1 < w && mask[cur+1] && compID[cur+1] == 0 {
-				compID[cur+1] = nextComp
-				queue = append(queue, cur+1)
-			}
-			if cy > 0 && mask[cur-w] && compID[cur-w] == 0 {
-				compID[cur-w] = nextComp
-				queue = append(queue, cur-w)
-			}
-			if cy+1 < h && mask[cur+w] && compID[cur+w] == 0 {
-				compID[cur+w] = nextComp
-				queue = append(queue, cur+w)
+			cx, cy := queue[hd]%w, queue[hd]/w
+			for _, d := range dirs4 {
+				if nx, ny := cx+d[0], cy+d[1]; nx >= 0 && nx < w && ny >= 0 && ny < h {
+					if ni := ny*w + nx; mask[ni] && compID[ni] == 0 {
+						compID[ni], queue = nextComp, append(queue, ni)
+					}
+				}
 			}
 		}
 		if len(queue) > bestCnt {
-			bestCnt = len(queue)
-			bestComp = nextComp
+			bestComp, bestCnt = nextComp, len(queue)
 		}
 	}
 	if bestComp > 0 && bestCnt > 0 && bestCnt < coreCnt {
@@ -139,7 +131,7 @@ func measurePoseCore(im *image.NRGBA) poseCoreMetric {
 		}
 	}
 	qRow := func(p float64) int {
-		for y, acc, tgt := 0, 0, maxInt(1, int(math.Ceil(float64(coreCnt)*p))); y < h; y++ {
+		for y, acc, tgt := 0, 0, max(1, int(math.Ceil(float64(coreCnt)*p))); y < h; y++ {
 			if acc += rowHist[y]; acc >= tgt {
 				return y
 			}
@@ -147,11 +139,10 @@ func measurePoseCore(im *image.NRGBA) poseCoreMetric {
 		return h - 1
 	}
 	y05, y95, y98 := qRow(0.05), qRow(0.95), qRow(0.98)
-	scaleMean := math.Sqrt(scaleBackX * scaleBackY)
 	return poseCoreMetric{
 		valid:      true,
 		bbox:       bb,
-		coreSize:   math.Max(1.0, math.Sqrt(float64(coreCnt))*scaleMean),
+		coreSize:   math.Max(1.0, math.Sqrt(float64(coreCnt))*math.Sqrt(scaleBackX*scaleBackY)),
 		coreH:      math.Max(1.0, float64(y95-y05+1)*scaleBackY),
 		coreBottom: float64(y98+1) * scaleBackY,
 		coreCX:     (sumX / float64(coreCnt)) * scaleBackX,
@@ -160,7 +151,12 @@ func measurePoseCore(im *image.NRGBA) poseCoreMetric {
 }
 
 func isAirborneCenteredPoseKey(ck string) bool {
-	return ck == "jump" || ck == "hold" || ck == "jump_hop" || ck == "jump_rise" || ck == "jump_apex" || ck == "jump_fall" || ck == "jump_leap" || ck == "jump_right" || ck == "jump_left"
+	switch ck {
+	case "jump", "hold", "jump_hop", "jump_rise", "jump_apex", "jump_fall", "jump_leap", "jump_right", "jump_left":
+		return true
+	default:
+		return false
+	}
 }
 
 func targetCanonicalCoreHForPose(ck string) float64 {
@@ -173,8 +169,7 @@ func targetCanonicalCoreHForPose(ck string) float64 {
 		return CanonicalIdleCoreH * 0.86
 	case ck == "jump_land":
 		return CanonicalIdleCoreH * 0.90
-	case strings.HasPrefix(ck, "walk_right"), strings.HasPrefix(ck, "walk_left"),
-		strings.HasPrefix(ck, "yarn"), isAirborneCenteredPoseKey(ck):
+	case poseGroupKey(ck) != "" || isAirborneCenteredPoseKey(ck):
 		return CanonicalIdleCoreH * 0.88
 	default:
 		return CanonicalIdleCoreH
@@ -185,13 +180,30 @@ func renderNormalizedPoseCell(src *image.NRGBA, m poseCoreMetric, sc float64, ck
 	dw := clampInt(int(math.Round(float64(m.bbox.Dx())*sc)), 1, StandardCellW)
 	dh := clampInt(int(math.Round(float64(m.bbox.Dy())*sc)), 1, StandardCellH)
 	dx := clampInt(int(math.Round(float64(StandardCellW)*0.5-(m.coreCX-float64(m.bbox.Min.X))*sc)), 0, StandardCellW-dw)
-	dy := clampInt(int(math.Round(float64(FootBaselineY)-liftPx-(m.coreBottom-float64(m.bbox.Min.Y))*sc)), 0, StandardCellH-dh)
+	targetY := float64(FootBaselineY) - liftPx - (m.coreBottom-float64(m.bbox.Min.Y))*sc
 	if isAirborneCenteredPoseKey(ck) {
-		dy = clampInt(int(math.Round(float64(StandardCellH)*0.5-(m.coreCY-float64(m.bbox.Min.Y))*sc)), 0, StandardCellH-dh)
+		targetY = float64(StandardCellH)*0.5 - (m.coreCY-float64(m.bbox.Min.Y))*sc
 	}
+	dy := clampInt(int(math.Round(targetY)), 0, StandardCellH-dh)
 	dst := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
 	xdraw.CatmullRom.Scale(dst, image.Rect(dx, dy, dx+dw, dy+dh), src, m.bbox, xdraw.Over, nil)
 	return dst
+}
+
+func pickNormalizeAnchor(keys []string, metrics map[string]poseCoreMetric) (string, poseCoreMetric) {
+	for _, pref := range [5]string{"idle_open", "idle_blink", "wave", "tilt", "gaze_up"} {
+		for _, k := range keys {
+			if CanonicalPoseKey(k) == pref && metrics[k].valid {
+				return k, metrics[k]
+			}
+		}
+	}
+	for _, k := range keys {
+		if metrics[k].valid {
+			return k, metrics[k]
+		}
+	}
+	return "", poseCoreMetric{}
 }
 
 func NormalizeAcrossPoses(poses map[string]*image.NRGBA) (map[string]*image.NRGBA, map[string]float64) {
@@ -205,25 +217,7 @@ func NormalizeAcrossPoses(poses map[string]*image.NRGBA) (map[string]*image.NRGB
 	for _, k := range keys {
 		metrics[k] = measurePoseCore(poses[k])
 	}
-
-	var anchorKey string
-	var anchor poseCoreMetric
-	for _, pref := range []string{"idle_open", "idle_blink", "wave", "tilt", "gaze_up"} {
-		for _, k := range keys {
-			if CanonicalPoseKey(k) == pref && metrics[k].valid {
-				anchorKey, anchor = k, metrics[k]
-				break
-			}
-		}
-		if anchor.valid {
-			break
-		}
-	}
-	for _, k := range keys {
-		if !anchor.valid && metrics[k].valid {
-			anchorKey, anchor = k, metrics[k]
-		}
-	}
+	anchorKey, anchor := pickNormalizeAnchor(keys, metrics)
 	if !anchor.valid {
 		for _, k := range keys {
 			outImgs[k], scales[k] = cloneNRGBACell(poses[k]), 1.0
@@ -231,28 +225,20 @@ func NormalizeAcrossPoses(poses map[string]*image.NRGBA) (map[string]*image.NRGB
 		return outImgs, scales
 	}
 
-	maxFit := func(bb image.Rectangle) float64 {
-		return math.Min(normalizeSafeW/float64(maxInt(1, bb.Dx())), normalizeSafeH/float64(maxInt(1, bb.Dy())))
-	}
 	rawDesired := func(k string, m poseCoreMetric) float64 {
 		if k == anchorKey {
 			return 1.0
 		}
-		mSize := math.Max(1.0, m.coreSize)
-		mH := math.Max(1.0, m.coreH)
-		ck := CanonicalPoseKey(k)
-		switch {
-		case strings.HasPrefix(ck, "walk_right"), strings.HasPrefix(ck, "walk_left"):
-			// 侧身行走腐蚀核仅含头与躯干（四腿偏细被腐蚀），按饱满二维核心质量对齐避免把走姿猫压扁压小
+		mSize, mH, ck := math.Max(1.0, m.coreSize), math.Max(1.0, m.coreH), CanonicalPoseKey(k)
+		switch grp := poseGroupKey(ck); {
+		case grp == "walk_right" || grp == "walk_left":
 			return (1.08 * anchor.coreSize) / mSize
 		case ck == "read":
-			// 趴卧四肢收拢使腐蚀核心更致密，略提质量系数同时严格守住 <=0.74*anchorH 趴卧高度上限
 			return math.Min((1.10*anchor.coreSize)/mSize, (0.74*anchor.coreH)/mH)
 		case ck == "sleep":
-			// 蜷睡圆团实体紧凑，略提质量系数同时严格守住 <=0.64*anchorH 蜷睡高度上限
 			return math.Min((1.04*anchor.coreSize)/mSize, (0.64*anchor.coreH)/mH)
-		case strings.HasPrefix(ck, "yarn"):
-			return (1.00 * anchor.coreSize) / mSize
+		case grp == "yarn":
+			return anchor.coreSize / mSize
 		case ck == "jump_crouch":
 			return math.Min((1.02*anchor.coreSize)/mSize, (0.92*anchor.coreH)/mH)
 		case ck == "jump_land":
@@ -260,92 +246,65 @@ func NormalizeAcrossPoses(poses map[string]*image.NRGBA) (map[string]*image.NRGB
 		case isAirborneCenteredPoseKey(ck):
 			return (0.98 * anchor.coreSize) / mSize
 		default:
-			sc := anchor.coreH / mH
-			if ps := mSize * sc; ps < 0.90*anchor.coreSize {
-				sc = (0.90 * anchor.coreSize) / mSize
-			} else if ps > 1.10*anchor.coreSize {
-				sc = (1.10 * anchor.coreSize) / mSize
-			}
-			return sc
+			return clampFloat(anchor.coreH/mH, (0.90*anchor.coreSize)/mSize, (1.10*anchor.coreSize)/mSize)
 		}
 	}
 
 	desired := make(map[string]float64, len(poses))
-	for _, prefix := range []string{"walk_right", "walk_left", "yarn"} {
+	for _, grp := range normalizedPoseGroups {
 		var gk []string
 		var gs []float64
 		for _, k := range keys {
-			if m := metrics[k]; m.valid && strings.HasPrefix(CanonicalPoseKey(k), prefix) {
-				gk = append(gk, k)
-				gs = append(gs, rawDesired(k, m))
+			if m := metrics[k]; m.valid && poseGroupKey(CanonicalPoseKey(k)) == grp {
+				gk, gs = append(gk, k), append(gs, rawDesired(k, m))
 			}
 		}
 		if len(gs) > 0 {
-			sort.Float64s(gs)
-			med := clampFloat((gs[(len(gs)-1)/2]+gs[len(gs)/2])*0.5, 0.40, 2.40)
+			med := clampFloat(medianChannelFloat(gs), 0.40, 2.40)
 			for _, k := range gk {
 				desired[k] = med
 			}
 		}
 	}
 	for _, k := range keys {
-		m := metrics[k]
-		if !m.valid {
-			continue
-		}
-		if _, ok := desired[k]; !ok {
-			desired[k] = clampFloat(rawDesired(k, m), 0.40, 2.40)
+		if m := metrics[k]; m.valid {
+			if _, ok := desired[k]; !ok {
+				desired[k] = clampFloat(rawDesired(k, m), 0.40, 2.40)
+			}
 		}
 	}
 
-	// 将端坐锚点（含单张动作帧输入）双向对齐到统一端坐核心高度基准 CanonicalIdleCoreH
-	anchorCK := CanonicalPoseKey(anchorKey)
+	anchorCK, anchorImg := CanonicalPoseKey(anchorKey), poses[anchorKey]
 	targetAnchorH := targetCanonicalCoreHForPose(anchorCK)
-	anchorImg := poses[anchorKey]
-	rIn := float64(maxInt(3, minInt(anchorImg.Bounds().Dx(), anchorImg.Bounds().Dy())/28))
-	rOut := float64(maxInt(3, minInt(StandardCellW, StandardCellH)/28))
-	spanIn := anchor.coreH/0.90 + 2.0*rIn
-	spanOut := targetAnchorH/0.90 + 2.0*rOut
+	rIn, rOut := poseErodeRadius(anchorImg.Bounds().Dx(), anchorImg.Bounds().Dy()), poseErodeRadius(StandardCellW, StandardCellH)
 	anchorDesired := math.Max(0.01, desired[anchorKey])
-	maxAnchorK := maxFit(anchor.bbox) / anchorDesired
-	targetK := clampFloat((spanOut/math.Max(1.0, spanIn))/anchorDesired, 0.35, 2.80)
-	targetK = math.Min(targetK, maxAnchorK)
-	if probeSc := math.Min(anchorDesired*targetK, maxFit(anchor.bbox)); probeSc > 0 {
-		probeCell := renderNormalizedPoseCell(anchorImg, anchor, probeSc, anchorCK, 0)
-		if pm := measurePoseCore(probeCell); pm.valid && pm.coreH > 1.0 {
-			corr := (targetAnchorH/0.90 + 2.0*rOut) / (pm.coreH/0.90 + 2.0*rOut)
-			targetK = math.Min(maxAnchorK, clampFloat((probeSc*corr)/anchorDesired, 0.35, 2.80))
+	maxAnchorK := poseMaxFit(anchor.bbox) / anchorDesired
+	globalK := math.Min(maxAnchorK, clampFloat((poseCoreSpan(targetAnchorH, rOut)/math.Max(1.0, poseCoreSpan(anchor.coreH, rIn)))/anchorDesired, 0.35, 2.80))
+	if probeSc := math.Min(anchorDesired*globalK, poseMaxFit(anchor.bbox)); probeSc > 0 {
+		if pm := measurePoseCore(renderNormalizedPoseCell(anchorImg, anchor, probeSc, anchorCK, 0)); pm.valid && pm.coreH > 1.0 {
+			corr := poseCoreSpan(targetAnchorH, rOut) / poseCoreSpan(pm.coreH, rOut)
+			globalK = math.Min(maxAnchorK, clampFloat((probeSc*corr)/anchorDesired, 0.35, 2.80))
 		}
 	}
 
-	globalK := targetK
-	groupCapSc := make(map[string]float64, 3)
-	groupMaxBot := make(map[string]float64, 2)
-	for _, prefix := range []string{"walk_right", "walk_left", "yarn"} {
-		minGroupSc := math.MaxFloat64
-		hasGroup := false
-		maxBot := 0.0
-		allStdCell := true
+	groupCapSc, groupMaxBot := make(map[string]float64, 3), make(map[string]float64, 2)
+	for _, grp := range normalizedPoseGroups {
+		minSc, maxBot, hasGroup, allStd := math.MaxFloat64, 0.0, false, true
 		for _, k := range keys {
-			if m := metrics[k]; m.valid && strings.HasPrefix(CanonicalPoseKey(k), prefix) {
-				scCand := math.Min(desired[k]*globalK, maxFit(m.bbox))
-				if scCand < minGroupSc {
-					minGroupSc = scCand
-				}
+			if m := metrics[k]; m.valid && poseGroupKey(CanonicalPoseKey(k)) == grp {
+				minSc = math.Min(minSc, math.Min(desired[k]*globalK, poseMaxFit(m.bbox)))
 				if im := poses[k]; im != nil && im.Bounds().Dx() == StandardCellW && im.Bounds().Dy() == StandardCellH {
-					if bot := float64(m.bbox.Max.Y); bot > maxBot {
-						maxBot = bot
-					}
+					maxBot = math.Max(maxBot, float64(m.bbox.Max.Y))
 				} else {
-					allStdCell = false
+					allStd = false
 				}
 				hasGroup = true
 			}
 		}
 		if hasGroup {
-			groupCapSc[prefix] = minGroupSc
-			if allStdCell && (prefix == "walk_right" || prefix == "walk_left") && maxBot >= float64(FootBaselineY-14) {
-				groupMaxBot[prefix] = maxBot
+			groupCapSc[grp] = minSc
+			if allStd && grp != "yarn" && maxBot >= float64(FootBaselineY-14) {
+				groupMaxBot[grp] = maxBot
 			}
 		}
 	}
@@ -357,23 +316,18 @@ func NormalizeAcrossPoses(poses map[string]*image.NRGBA) (map[string]*image.NRGB
 			continue
 		}
 		ck := CanonicalPoseKey(k)
-		sc := math.Min(desired[k]*globalK, maxFit(m.bbox))
-		liftPx := 0.0
-		for _, prefix := range []string{"walk_right", "walk_left", "yarn"} {
-			if strings.HasPrefix(ck, prefix) {
-				if gsc, ok := groupCapSc[prefix]; ok {
-					sc = gsc
+		sc, liftPx := math.Min(desired[k]*globalK, poseMaxFit(m.bbox)), 0.0
+		if grp := poseGroupKey(ck); grp != "" {
+			if gsc, ok := groupCapSc[grp]; ok {
+				sc = gsc
+			}
+			if maxBot, ok := groupMaxBot[grp]; ok {
+				if rawLift := maxBot - float64(m.bbox.Max.Y); rawLift >= 3.0 {
+					liftPx = clampFloat(rawLift*sc, 0, 26.0)
 				}
-				if maxBot, ok := groupMaxBot[prefix]; ok {
-					if rawLift := maxBot - float64(m.bbox.Max.Y); rawLift >= 3.0 {
-						liftPx = clampFloat(rawLift*sc, 0, 26.0)
-					}
-				}
-				break
 			}
 		}
-		scales[k] = sc
-		outImgs[k] = renderNormalizedPoseCell(poses[k], m, sc, ck, liftPx)
+		scales[k], outImgs[k] = sc, renderNormalizedPoseCell(poses[k], m, sc, ck, liftPx)
 	}
 	return outImgs, scales
 }

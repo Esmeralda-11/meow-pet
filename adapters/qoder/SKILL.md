@@ -1,24 +1,24 @@
 ---
 name: meow-pet
-description: 控制 MeowPet 桌面小猫，并将猫咪照片生成纯色底全身图直接去底上桌，或引导打开工坊制作 16 动作精绘猫宠。
+description: Qoder / QoderWake IDE 宿主专属桌宠技能：基于 ~/.qoder/mcp.json 标准连接实现编码伴读、IDE 内图片快导与多猫同屏切换。
 ---
 
-# MeowPet Qoder 技能
+# MeowPet Qoder 宿主技能
 
-当用户希望管理桌面小猫，或上传猫咪照片想做成桌宠时，按以下步骤处理。
+通用生图构图规范、完整 MCP 工具定义与四节点状态定义统一遵循公共核心规范 `../SHARED-SKILL.md`，本文件仅说明 Qoder IDE 环境的宿主特性。
 
-## 一、把猫咪照片做成桌面小猫
+## 一、Qoder IDE 宿主接入与协同要点
 
-1. **确认方式与昵称**：
-   - 对话内直出优先选 **单图速成（`layout: "single-image"`）**：1 张干净全身图就能上桌呼吸陪伴，支持拖拽换位、手动放上窗口顶边与摸头冒爱心（单图模式不会硬滑冰）。
-   - 需要走路、玩毛线、跟鼠标转头或完整跳跃动作时，调用 `meow_pet_open_workshop` 打开本机「猫咪工坊」，走 16 动作分批精绘（核心 4+4+8 格 + 5 项可选扩展，未上传的动作不会触发）。
-   - 记录猫咪中文昵称；临时图请写在系统临时目录，入库后的猫咪由程序自动保存到本机 `~/.meow-pet/packs/`（不要在仓库目录内创建分组目录）。
-2. **生图规范**：
-   - 结合用户上传的猫咪照片绘制全身坐姿立绘，背景优先干净纯品红 `#FF00FF`（或与毛色反差大的纯色底，避免浅色/白猫用白底被抠穿）；
-   - 不要画网格线、白边贴纸框、编号文字、地面阴影或水印，四周留约 8% 空白。
-3. **导入上桌**：
-   - 落盘后调用 `meow_pet_import_sheet`（传入 `imagePath`、`name`、`layout: "single-image"` 与 `cutout: true`），自动去底、统一大小并换上桌面。
+1. **配置挂载与伴读节奏**：
+   - Qoder 通过用户级配置文件 `~/.qoder/mcp.json`（Windows 为 `%USERPROFILE%\.qoder\mcp.json`）中的 `mcpServers.meowpet` 条目启动 `MeowPet mcp`（环境变量 `MEOW_PET_CLIENT="qoder"`）。
+   - 若用户未在 Qoder 中额外绑定命令钩子 `MeowPet hook <事件名> --source qoder`，请在长编码任务的四个关键阶段（`THINKING` / `WORKING` / `ATTENTION` / `DONE`）按需调用 `meow_pet_notify` 同步进度；已绑定命令钩子时无需重复发送过程气泡。
+2. **IDE 会话内工作区洁净原则**：
+   - 用户在 IDE 聊天栏拖入猫咪照片时，优先读取原图路径；若需调用生图工具合成单张立绘，务必输出到系统临时目录后再调 `meow_pet_import_sheet`，避免在当前打开的工程目录留下未跟踪图片。
 
-## 二、常用桌宠控制工具
+## 二、IDE 编码桌面多猫编排（`meow_pet_switch_cat`）
 
-- `meow_pet_start`、`meow_pet_state`、`meow_pet_list_cats`、`meow_pet_switch_cat`、`meow_pet_notify`、`meow_pet_import_sheet`、`meow_pet_open_workshop`。
+多只猫咪可同时停留在编辑器窗口顶边或副屏陪伴写代码（仅主猫显示 Qoder 编码气泡）：
+- `mode: "primary"`（默认）：把指定昵称 `name` 的猫咪请上桌并切换为主伴读猫，原在桌猫咪继续保留。
+- `mode: "add"`：在不打断当前主猫的前提下，把另一只猫咪追加到桌面同屏作伴。
+- `mode: "replace"`：收起其他在桌猫咪，仅留目标猫咪单独在场。
+- `mode: "remove"`：将指定猫咪撤下桌面（桌面至少保留 1 只在场猫）。

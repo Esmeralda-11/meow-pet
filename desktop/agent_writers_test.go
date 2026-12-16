@@ -259,6 +259,197 @@ func TestAllSevenAgentWritersLosslessRoundtripAndRelayZeroPlaceholders(t *testin
 	}
 }
 
+func TestAgentAntigravitySixHooksDriftAndPluginManifestUnification(t *testing.T) {
+	env := AgentEnv{
+		HomeDir:        t.TempDir(),
+		MeowHomeDir:    t.TempDir(),
+		ExecutablePath: "/Applications/MeowPet.app/Contents/MacOS/MeowPet",
+		Port:           17940,
+		GOOS:           "darwin",
+	}
+	if _, _, err := env.Connect("antigravity", false); err != nil {
+		t.Fatalf("connect antigravity: %v", err)
+	}
+
+	agDir := filepath.Join(env.HomeDir, ".gemini", "config", "plugins", "meow-pet")
+	pluginRaw, err := os.ReadFile(filepath.Join(agDir, "plugin.json"))
+	if err != nil {
+		t.Fatalf("read plugin.json: %v", err)
+	}
+	var pluginDoc map[string]any
+	if err := json.Unmarshal(pluginRaw, &pluginDoc); err != nil {
+		t.Fatalf("unmarshal plugin.json: %v", err)
+	}
+	if _, hasLogo := pluginDoc["logo"]; hasLogo {
+		t.Fatalf("plugin.json written by connectAntigravity must omit logo: %s", string(pluginRaw))
+	}
+	if pluginDoc["name"] != "meow-pet" ||
+		pluginDoc["displayName"] != "MeowPet" ||
+		pluginDoc["version"] != AppVersion ||
+		pluginDoc["description"] != antigravityPluginDesc ||
+		pluginDoc["mcpServers"] != "./mcp_config.json" ||
+		pluginDoc["hooks"] != "./hooks.json" {
+		t.Fatalf("unexpected plugin.json manifest fields: %+v", pluginDoc)
+	}
+	prompts, _ := pluginDoc["suggestedPrompts"].([]any)
+	if len(prompts) != len(antigravitySuggestedPrompts) {
+		t.Fatalf("expected %d suggestedPrompts, got %+v", len(antigravitySuggestedPrompts), pluginDoc["suggestedPrompts"])
+	}
+
+	// 验证同时落盘 mcp_config.json 与 .mcp.json，且单留任一文件均可正常巡检通过
+	mcpCfgPath := filepath.Join(agDir, "mcp_config.json")
+	dotMCPPath := filepath.Join(agDir, ".mcp.json")
+	if !fileExistsRegular(mcpCfgPath) || !fileExistsRegular(dotMCPPath) {
+		t.Fatalf("expected both mcp_config.json and .mcp.json written in %s", agDir)
+	}
+	_ = os.Remove(dotMCPPath)
+	if st := findClientStatus(env.Status(), "antigravity"); !st.Connected || st.PathDrift {
+		t.Fatalf("expected mcp_config.json alone to keep connected without drift, got %+v", st)
+	}
+	if _, _, err := env.Connect("antigravity", false); err != nil {
+		t.Fatalf("re-connect antigravity: %v", err)
+	}
+	_ = os.Remove(mcpCfgPath)
+	if st := findClientStatus(env.Status(), "antigravity"); !st.Connected || st.PathDrift {
+		t.Fatalf("expected .mcp.json alone to keep connected without drift, got %+v", st)
+	}
+	if _, _, err := env.Connect("antigravity", false); err != nil {
+		t.Fatalf("restore both mcp files: %v", err)
+	}
+
+	// 逐一删除或篡改全部 6 个钩子事件中的任意 1 个，必须立即触发 pathDrift=true，重连后恢复无漂移
+	allSixEvents := []struct {
+		name       string
+		threeLayer bool
+	}{
+		{"SessionStart", false},
+		{"PreInvocation", false},
+		{"PreToolUse", true},
+		{"PostToolUse", true},
+		{"PostInvocation", false},
+		{"Stop", false},
+	}
+	hooksPath := filepath.Join(agDir, "hooks.json")
+
+	for _, ev := range allSixEvents {
+		// (A) 删除该单一钩子事件
+		rawHooks, err := os.ReadFile(hooksPath)
+		if err != nil {
+			t.Fatalf("read hooks.json: %v", err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rawHooks, &doc); err != nil {
+			t.Fatalf("unmarshal hooks.json: %v", err)
+		}
+		lc, _ := doc["meow-pet-lifecycle"].(map[string]any)
+		delete(lc, ev.name)
+		b, _ := json.MarshalIndent(doc, "", "  ")
+		if err := os.WriteFile(hooksPath, b, 0o644); err != nil {
+			t.Fatalf("write mutated hooks.json: %v", err)
+		}
+		if st := findClientStatus(env.Status(), "antigravity"); !st.Connected || !st.PathDrift {
+			t.Fatalf("deleting single Antigravity hook %s must set connected=true & pathDrift=true, got %+v", ev.name, st)
+		}
+		if _, _, err := env.Connect("antigravity", false); err != nil {
+			t.Fatalf("repair after deleting %s: %v", ev.name, err)
+		}
+		if st := findClientStatus(env.Status(), "antigravity"); !st.Connected || st.PathDrift {
+			t.Fatalf("reconnecting after deleting %s must clear pathDrift, got %+v", ev.name, st)
+		}
+
+		// (B) 改歪该单一钩子事件的可执行文件路径
+		rawHooks, _ = os.ReadFile(hooksPath)
+		doc = nil
+		_ = json.Unmarshal(rawHooks, &doc)
+		lc, _ = doc["meow-pet-lifecycle"].(map[string]any)
+		badCmd := `"/Applications/MovedElsewhere/MeowPet" hook ` + ev.name + ` --source antigravity`
+		if ev.threeLayer {
+			lc[ev.name] = []map[string]any{{
+				"matcher": ".*",
+				"hooks":   []map[string]any{{"type": "command", "timeout": 5, "command": badCmd}},
+			}}
+		} else {
+			lc[ev.name] = []map[string]any{{"type": "command", "timeout": 5, "command": badCmd}}
+		}
+		b, _ = json.MarshalIndent(doc, "", "  ")
+		_ = os.WriteFile(hooksPath, b, 0o644)
+
+		if st := findClientStatus(env.Status(), "antigravity"); !st.Connected || !st.PathDrift {
+			t.Fatalf("drifting path on single Antigravity hook %s must set pathDrift=true, got %+v", ev.name, st)
+		}
+		if _, _, err := env.Connect("antigravity", false); err != nil {
+			t.Fatalf("repair after path drift on %s: %v", ev.name, err)
+		}
+		if st := findClientStatus(env.Status(), "antigravity"); !st.Connected || st.PathDrift {
+			t.Fatalf("reconnecting after path drift on %s must clear pathDrift, got %+v", ev.name, st)
+		}
+	}
+}
+
+func TestAgentCodexAgentsMDAnchorDriftAndLosslessRepair(t *testing.T) {
+	env := AgentEnv{
+		HomeDir:        t.TempDir(),
+		MeowHomeDir:    t.TempDir(),
+		ExecutablePath: "/Applications/MeowPet.app/Contents/MacOS/MeowPet",
+		Port:           17941,
+		GOOS:           "darwin",
+	}
+	codexDir := filepath.Join(env.HomeDir, ".codex")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatalf("mkdir .codex: %v", err)
+	}
+	userMarkdown := "# 团队自定义 Codex 准则\n\n- 严禁未经测试提交代码\n- 保持接口向后兼容\n"
+	agentsPath := filepath.Join(codexDir, "AGENTS.md")
+	cfgPath := filepath.Join(codexDir, "config.toml")
+	_ = os.WriteFile(cfgPath, []byte("model = \"gpt-5-codex\"\n"), 0o644)
+	_ = os.WriteFile(agentsPath, []byte(userMarkdown), 0o644)
+
+	if _, _, err := env.Connect("codex", false); err != nil {
+		t.Fatalf("initial connect codex: %v", err)
+	}
+	if st := findClientStatus(env.Status(), "codex"); !st.Connected || st.PathDrift {
+		t.Fatalf("expected codex connected without drift after Connect, got %+v", st)
+	}
+
+	// 1. 删除 AGENTS.md 中的伴读锚点（仅保留用户原有正文）-> 必须触发 pathDrift=true
+	_ = os.WriteFile(agentsPath, []byte(userMarkdown), 0o644)
+	if st := findClientStatus(env.Status(), "codex"); !st.Connected || !st.PathDrift {
+		t.Fatalf("expected codex connected=true & pathDrift=true when AGENTS.md anchor removed, got %+v", st)
+	}
+
+	// 一键重连无损恢复伴读锚点并保留全部用户原有正文，且 config.toml 不重复堆叠锚点
+	if _, _, err := env.Connect("codex", false); err != nil {
+		t.Fatalf("repair connect codex after anchor stripped: %v", err)
+	}
+	if st := findClientStatus(env.Status(), "codex"); !st.Connected || st.PathDrift {
+		t.Fatalf("expected codex pathDrift cleared after repair Connect, got %+v", st)
+	}
+	repairedMD, _ := os.ReadFile(agentsPath)
+	mdStr := string(repairedMD)
+	if !strings.Contains(mdStr, "团队自定义 Codex 准则") ||
+		!strings.Contains(mdStr, "严禁未经测试提交代码") ||
+		strings.Count(mdStr, companionAnchorBegin) != 1 ||
+		strings.Count(mdStr, companionAnchorEnd) != 1 {
+		t.Fatalf("expected lossless AGENTS.md repair with single anchor and full user body, got:\n%s", mdStr)
+	}
+	repairedTOML, _ := os.ReadFile(cfgPath)
+	if strings.Count(string(repairedTOML), codexAnchorBegin) != 1 {
+		t.Fatalf("expected single codex TOML anchor after repair, got:\n%s", string(repairedTOML))
+	}
+
+	// 2. 直接删除整个 .codex/AGENTS.md 文件 -> 同样必须触发 pathDrift=true，重连后恢复
+	_ = os.Remove(agentsPath)
+	if st := findClientStatus(env.Status(), "codex"); !st.Connected || !st.PathDrift {
+		t.Fatalf("expected codex connected=true & pathDrift=true when AGENTS.md missing, got %+v", st)
+	}
+	if _, _, err := env.Connect("codex", false); err != nil {
+		t.Fatalf("repair connect codex after AGENTS.md deleted: %v", err)
+	}
+	if st := findClientStatus(env.Status(), "codex"); !st.Connected || st.PathDrift {
+		t.Fatalf("expected codex pathDrift cleared after recreating AGENTS.md, got %+v", st)
+	}
+}
+
 func findClientStatus(resp AgentStatusResponse, id string) AgentClientStatus {
 	for _, c := range resp.Clients {
 		if c.ID == id {

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -25,21 +24,16 @@ var (
 	procCloseHandle                = kernel32.NewProc("CloseHandle")
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
 
-	hudWndClassOnce     sync.Once
-	hudWndProcCallback  uintptr
-	hostEnumOnce        sync.Once
-	enumHostWndCallback uintptr
-	hostEnumMu          sync.Mutex
-	activeHostEnum      *hostEnumQuery
+	hudWndClassOnce, hostEnumOnce       sync.Once
+	hudWndProcCallback, enumHostWndProc uintptr
+	hostEnumMu                          sync.Mutex
+	activeHostEnum                      *hostEnumQuery
 )
 
 const (
-	sndAsync          = 0x0001
-	sndNodefault      = 0x0002
-	sndMemory         = 0x0004
-	swRestore         = 9
-	processQueryLim   = 0x1000
-	hudCanvasQuantize = 64
+	sndAsync, sndNodefault, sndMemory = 0x0001, 0x0002, 0x0004
+	swRestore, processQueryLim        = 9, 0x1000
+	hudCanvasQuantize                 = 64
 )
 
 type hostEnumQuery struct {
@@ -75,7 +69,7 @@ func queryProcessExeBase(pid uint32) string {
 	return strings.ToLower(filepath.Base(syscall.UTF16ToString(buf[:sz])))
 }
 
-func enumHostWindowProc(hwnd, _ uintptr) uintptr {
+func onEnumHostWindow(hwnd, _ uintptr) uintptr {
 	q := activeHostEnum
 	if q == nil || hwnd == 0 {
 		return 1
@@ -90,23 +84,21 @@ func enumHostWindowProc(hwnd, _ uintptr) uintptr {
 	if _, ok := getVisibleWindowFrameRect(hwnd); !ok {
 		return 1
 	}
-	var wndPID uint32
-	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&wndPID)))
-	runtime.KeepAlive(&wndPID)
-	if int(wndPID) <= 0 || int(wndPID) == q.selfPID {
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	runtime.KeepAlive(&pid)
+	if int(pid) <= 0 || int(pid) == q.selfPID {
 		return 1
 	}
-	if q.targetPID > 0 && int(wndPID) == q.targetPID {
-		q.bestHwnd = hwnd
-		q.bestRank = -1
+	if q.targetPID > 0 && int(pid) == q.targetPID {
+		q.bestHwnd, q.bestRank = hwnd, -1
 		return 0
 	}
 	if len(q.lowerExes) > 0 && q.bestRank > 0 {
-		if exe := queryProcessExeBase(wndPID); exe != "" {
+		if exe := queryProcessExeBase(pid); exe != "" {
 			for i, cand := range q.lowerExes {
 				if i < q.bestRank && exe == cand {
-					q.bestHwnd = hwnd
-					q.bestRank = i
+					q.bestHwnd, q.bestRank = hwnd, i
 					break
 				}
 			}
@@ -119,10 +111,8 @@ func activateWindowsHostWindow(targetPID int, processNames []string) bool {
 	if procEnumWindows.Find() != nil {
 		return false
 	}
-	hostEnumOnce.Do(func() {
-		enumHostWndCallback = syscall.NewCallback(enumHostWindowProc)
-	})
-	lowers := make([]string, 0, len(processNames))
+	hostEnumOnce.Do(func() { enumHostWndProc = syscall.NewCallback(onEnumHostWindow) })
+	var lowers []string
 	for _, n := range processNames {
 		if s := strings.ToLower(strings.TrimSpace(n)); s != "" {
 			lowers = append(lowers, s)
@@ -132,14 +122,9 @@ func activateWindowsHostWindow(targetPID int, processNames []string) bool {
 		return false
 	}
 	hostEnumMu.Lock()
-	q := &hostEnumQuery{
-		selfPID:   os.Getpid(),
-		targetPID: targetPID,
-		bestRank:  len(lowers) + 1,
-		lowerExes: lowers,
-	}
+	q := &hostEnumQuery{selfPID: os.Getpid(), targetPID: targetPID, bestRank: len(lowers) + 1, lowerExes: lowers}
 	activeHostEnum = q
-	procEnumWindows.Call(enumHostWndCallback, 0)
+	procEnumWindows.Call(enumHostWndProc, 0)
 	activeHostEnum = nil
 	best := q.bestHwnd
 	hostEnumMu.Unlock()
@@ -159,17 +144,12 @@ func quantizeHUDCanvasSide(need int) int {
 	if need <= hudCanvasQuantize {
 		return hudCanvasQuantize
 	}
-	quantized := ((need + hudCanvasQuantize - 1) / hudCanvasQuantize) * hudCanvasQuantize
-	return clampInt(quantized, hudCanvasQuantize, maxOverlayCanvasSide)
+	return clampInt(((need+hudCanvasQuantize-1)/hudCanvasQuantize)*hudCanvasQuantize, hudCanvasQuantize, maxOverlayCanvasSide)
 }
 
 func shouldReallocHUDCanvas(curW, curH, needW, needH int) bool {
-	if curW <= 0 || curH <= 0 || needW > curW || needH > curH {
-		return true
-	}
-	qW := quantizeHUDCanvasSide(needW)
-	qH := quantizeHUDCanvasSide(needH)
-	return curW > qW+hudCanvasQuantize || curH > qH+hudCanvasQuantize
+	return curW <= 0 || curH <= 0 || needW > curW || needH > curH ||
+		curW > quantizeHUDCanvasSide(needW)+hudCanvasQuantize || curH > quantizeHUDCanvasSide(needH)+hudCanvasQuantize
 }
 
 func resolveHUDWorkAreaLogical(mons []winMonitor, effectiveDisplayID string, headX, headTopY, dpi float64) (wl, wt, wr, wb float64) {
@@ -179,58 +159,42 @@ func resolveHUDWorkAreaLogical(mons []winMonitor, effectiveDisplayID string, hea
 			return d.Left, d.Top, d.Right, d.Bottom
 		}
 	}
+	px, py := int32(logicalToPhysInt(headX, dpi)), int32(logicalToPhysInt(headTopY, dpi))
 	if len(mons) > 0 {
-		mon := findMonitorForPhysPoint(mons, int32(logicalToPhysInt(headX, dpi)), int32(logicalToPhysInt(headTopY, dpi)))
-		d := mon.toDisplayRect()
+		d := findMonitorForPhysPoint(mons, px, py).toDisplayRect()
 		return d.Left, d.Top, d.Right, d.Bottom
 	}
-	rc := getMonitorWorkAreaForPoint(int32(logicalToPhysInt(headX, dpi)), int32(logicalToPhysInt(headTopY, dpi)))
+	rc := getMonitorWorkAreaForPoint(px, py)
 	return physRectToLogical(rc.Left, rc.Top, rc.Right, rc.Bottom, dpi)
 }
 
+type winHUDRenderKey struct {
+	wx, wy, ww, wh, bouncePx, dpiKey int
+	isDark                           bool
+	vm                               HUDViewModel
+}
+
 type winHUDWindow struct {
-	host                                    *OverlayHost
-	hwnd                                    uintptr
-	canvas                                  *dibSurface
-	winX, winY, winW, winH, pressZone       int
-	visible, locked, isAttention, showClose bool
-	clickThrough, pressingBubble            bool
-	revision                                uint64
-	cardRect, closeRect                     winRect
-	lastHash                                string
+	host                                                           *OverlayHost
+	hwnd                                                           uintptr
+	canvas                                                         *dibSurface
+	winX, winY, winW, winH, pressZone                              int
+	variant                                                        HUDRenderVariant
+	visible, locked, showClose, clickThrough, pressing, hasLastKey bool
+	revision                                                       uint64
+	cardRect, closeRect                                            winRect
+	lastKey                                                        winHUDRenderKey
 }
 
 func newWinHUDWindow(host *OverlayHost) *winHUDWindow {
 	if host == nil || host.hInst == 0 {
 		return nil
 	}
-	cls, _ := syscall.UTF16PtrFromString("MeowPetHUDOverlayClass")
-	hudWndClassOnce.Do(func() {
-		hudWndProcCallback = syscall.NewCallback(hudWndProc)
-		cur, _, _ := procLoadCursorW.Call(0, 32512)
-		wc := wndClassExW{
-			cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
-			lpfnWndProc:   hudWndProcCallback,
-			hInstance:     host.hInst,
-			hCursor:       cur,
-			lpszClassName: cls,
-		}
-		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
-		runtime.KeepAlive(&wc)
-		runtime.KeepAlive(cls)
-	})
-	title, _ := syscall.UTF16PtrFromString("MeowPetHUD")
 	ex := uintptr(wsExLayered | wsExTopmost | wsExToolWindow | wsExNoActivate | wsExTransparent)
-	hwnd, _, _ := procCreateWindowExW.Call(
-		ex,
-		uintptr(unsafe.Pointer(cls)),
-		uintptr(unsafe.Pointer(title)),
-		uintptr(wsPopup),
-		0, 0, 64, 64,
-		0, 0, host.hInst, 0,
+	hwnd, _ := createOverlayPopupWindow(
+		&hudWndClassOnce, &hudWndProcCallback, hudWndProc, host.hInst, 0,
+		true, "MeowPetHUDOverlayClass", "MeowPetHUD", ex, 64, 64,
 	)
-	runtime.KeepAlive(cls)
-	runtime.KeepAlive(title)
 	if hwnd == 0 {
 		return nil
 	}
@@ -255,9 +219,7 @@ func (h *winHUDWindow) hide() {
 	if h == nil || h.hwnd == 0 {
 		return
 	}
-	h.pressingBubble = false
-	h.pressZone = 0
-	h.lastHash = ""
+	h.pressing, h.pressZone, h.hasLastKey, h.variant = false, 0, false, HUDVariantHidden
 	if h.visible {
 		h.visible = false
 		procShowWindow.Call(h.hwnd, swHide)
@@ -271,11 +233,12 @@ func (h *winHUDWindow) setClickThrough(ct bool) {
 	}
 	h.clickThrough = ct
 	ex, _, _ := procGetWindowLongPtrW.Call(h.hwnd, gwlExStyle)
-	nextEx := ex &^ wsExTransparent
 	if ct {
-		nextEx = ex | wsExTransparent
+		ex |= wsExTransparent
+	} else {
+		ex &^= wsExTransparent
 	}
-	procSetWindowLongPtrW.Call(h.hwnd, gwlExStyle, nextEx)
+	procSetWindowLongPtrW.Call(h.hwnd, gwlExStyle, ex)
 }
 
 func ptInWinRect(x, y int, rc winRect) bool {
@@ -283,7 +246,7 @@ func ptInWinRect(x, y int, rc winRect) bool {
 }
 
 func (h *winHUDWindow) hitZone(cx, cy int) int {
-	if !h.visible || h.locked || !h.isAttention || !ptInWinRect(cx, cy, h.cardRect) {
+	if !h.visible || h.locked || h.variant != HUDVariantAttention || !ptInWinRect(cx, cy, h.cardRect) {
 		return 0
 	}
 	if h.showClose && ptInWinRect(cx, cy, h.closeRect) {
@@ -292,9 +255,11 @@ func (h *winHUDWindow) hitZone(cx, cy int) int {
 	return 2
 }
 
-func (h *winHUDWindow) cursorClientPos() (int, int, bool) {
-	pt, ok := getCursorScreenPos()
-	return int(pt.X) - h.winX, int(pt.Y) - h.winY, ok
+func (h *winHUDWindow) cursorZone() int {
+	if pt, ok := getCursorScreenPos(); ok {
+		return h.hitZone(int(pt.X)-h.winX, int(pt.Y)-h.winY)
+	}
+	return 0
 }
 
 func hudWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
@@ -314,35 +279,28 @@ func hudWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		}
 		return htTransparent
 	case wmLButtonDown:
-		if cx, cy, ok := h.cursorClientPos(); ok {
-			if z := h.hitZone(cx, cy); z != 0 {
-				h.pressingBubble = true
-				h.pressZone = z
-				procSetCapture.Call(h.hwnd)
-			}
+		if z := h.cursorZone(); z != 0 {
+			h.pressing, h.pressZone = true, z
+			procSetCapture.Call(h.hwnd)
 		}
 		return 0
 	case wmLButtonUp:
-		wasPress, dz := h.pressingBubble, h.pressZone
-		h.pressingBubble = false
-		h.pressZone = 0
+		wasPress, dz := h.pressing, h.pressZone
+		h.pressing, h.pressZone = false, 0
 		procReleaseCapture.Call()
-		if wasPress && dz != 0 {
-			if cx, cy, ok := h.cursorClientPos(); ok && h.hitZone(cx, cy) == dz {
-				action := 1
-				if dz == 1 {
-					action = 2
-				}
-				o.onHUDAction(action, h.revision)
+		if wasPress && dz != 0 && h.cursorZone() == dz {
+			act := 1
+			if dz == 1 {
+				act = 2
 			}
+			o.onHUDAction(act, h.revision)
 		}
 		return 0
 	case wmCaptureChanged:
-		h.pressingBubble = false
-		h.pressZone = 0
+		h.pressing, h.pressZone = false, 0
 		return 0
 	case wmRButtonUp:
-		if cx, cy, ok := h.cursorClientPos(); ok && h.hitZone(cx, cy) != 0 {
+		if h.cursorZone() != 0 {
 			o.onHUDAction(2, h.revision)
 		}
 		return 0
@@ -354,42 +312,30 @@ func hudWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 }
 
 func (h *winHUDWindow) present(
-	vm HUDViewModel,
-	prim *FleetMember,
-	pose PetPose,
-	bounds logicalBounds,
-	dpi float64,
-	glass winGlassPalette,
-	fonts *winDPIFontSet,
+	vm HUDViewModel, prim *FleetMember, pose PetPose, bounds logicalBounds,
+	dpi float64, glass winGlassPalette, fonts *winDPIFontSet,
 ) {
 	if h == nil || h.hwnd == 0 || h.host == nil {
 		return
 	}
-	if !vm.Visible || vm.Mode == HUDModeNone {
+	if !vm.IsVisible() {
 		h.hide()
 		return
 	}
 	var fontMain, fontSm uintptr
 	if fonts != nil {
-		fontMain = fonts.fontMain
-		fontSm = fonts.fontSm
+		fontMain, fontSm = fonts.fontMain, fonts.fontSm
 	}
 	o := h.host
-	sc := func(pt float64) int {
-		return maxInt(1, int(math.Round(pt*dpi)))
-	}
-	pad := sc(14)
-	bouncePx := 0
+	sc := func(pt float64) int { return max(1, int(math.Round(pt*dpi))) }
+	pad, bouncePx := sc(14), 0
 	if vm.Animating {
 		u := clampFloat(vm.EntranceProgress, 0, 1) - 1.0
 		bouncePx = int(math.Round((1.0 - (1.0 + 2.1*u*u*u + 1.1*u*u)) * 6.0 * dpi))
 	}
 	catL, catT, catR, catB := bounds.left, bounds.top, bounds.right, bounds.bottom
 	if !bounds.valid {
-		catL = pose.DrawLeft
-		catT = pose.DrawTop
-		catR = pose.DrawLeft + float64(pose.DrawW)
-		catB = pose.DrawTop + float64(pose.DrawH)
+		catL, catT, catR, catB = pose.DrawLeft, pose.DrawTop, pose.DrawLeft+float64(pose.DrawW), pose.DrawTop+float64(pose.DrawH)
 	}
 	primDispID := ""
 	if prim != nil {
@@ -397,94 +343,79 @@ func (h *winHUDWindow) present(
 	}
 	wl, wt, wr, wb := resolveHUDWorkAreaLogical(o.getMonitorsSnapshot(), primDispID, pose.HeadX, pose.HeadTopY, dpi)
 
-	var contentW, contentH, titleW, bodyW, bodyH, hintW, pillW, pillH, bubW, bubH, bubTextH int
-	if vm.Mode == HUDModeAttention {
-		if vm.CollapsedToPill {
-			txt := vm.Title
-			if vm.UnlockHint != "" {
-				txt = vm.Title + " · " + vm.UnlockHint
-			}
-			titleW = minInt(sc(206), o.measureText(fontSm, txt))
-			contentW = maxInt(sc(96), sc(10)*2+sc(11)+titleW)
-			contentH = maxInt(24, sc(26))
-		} else {
-			maxBody := sc(210)
-			reserveR := 0
-			if vm.ShowCloseButton {
-				reserveR = sc(28)
-			}
-			titleW = minInt(maxBody-sc(11)-reserveR, o.measureText(fontSm, vm.Title))
-			if vm.Body != "" {
-				bodyW, bodyH = o.measureMultilineText(fontMain, vm.Body, maxBody)
-			}
-			if vm.UnlockHint != "" {
-				hintW = minInt(maxBody, o.measureText(fontSm, vm.UnlockHint))
-			}
-			innerW := clampInt(maxInt(sc(132), maxInt(sc(11)+titleW+reserveR, maxInt(bodyW, hintW))), sc(132), maxBody)
-			hintExtraH := 0
-			if hintW > 0 {
-				hintExtraH = sc(22)
-			}
-			contentW = innerW + sc(11)*2
-			contentH = sc(7) + sc(22) + sc(3) + bodyH + hintExtraH + sc(10)
-		}
-	} else if vm.ShowBubble {
-		dotLead := 0
+	showClose, pal := vm.ShowsCloseButton(), glass
+	var boxW, boxH, cornerRad, titleW, bodyW, bodyH, hintW, bubTextH, dotLead int
+	var pillLabel string
+
+	switch vm.Variant {
+	case HUDVariantPill:
+		pillLabel, boxH, cornerRad = vm.PillText, max(22, sc(24)), sc(12)
+		boxW = clampInt(sc(32)+min(sc(136), o.measureText(fontSm, pillLabel)), sc(54), sc(220))
+	case HUDVariantBubble:
 		if vm.ShowBubbleDot {
 			dotLead = sc(11)
 		}
-		tw, th := o.measureMultilineText(fontMain, vm.BubbleText, sc(210)-sc(22)-dotLead)
-		bubTextH = th
-		bubW = clampInt(tw+sc(22)+dotLead, sc(54), sc(210))
-		bubH = maxInt(sc(28), th+sc(14))
-		contentW = bubW
-		contentH = bubH + sc(5)
-	} else if vm.ShowPill {
-		pillH = maxInt(22, sc(24))
-		pillW = clampInt(sc(20)+sc(12)+minInt(sc(136), o.measureText(fontSm, vm.PillText)), sc(54), sc(220))
-		contentW = pillW
-		contentH = pillH
+		var tw int
+		tw, bubTextH = o.measureMultilineText(fontMain, vm.BubbleText, sc(188)-dotLead)
+		boxW, boxH, cornerRad = clampInt(tw+sc(22)+dotLead, sc(54), sc(210)), max(sc(28), bubTextH+sc(14)), sc(11)
+	case HUDVariantAttention:
+		p := vm.Palette
+		pal = winGlassPalette{
+			isDark: p.IsDark, fillR: p.Bg.R, fillG: p.Bg.G, fillB: p.Bg.B, fillA: 246,
+			borderR: p.Border.R, borderG: p.Border.G, borderB: p.Border.B, borderA: 255,
+			textR: p.Text.R, textG: p.Text.G, textB: p.Text.B,
+			shadowOffY: glass.shadowOffY, shadowSpread: glass.shadowSpread, shadowAlpha: glass.shadowAlpha,
+		}
+		if vm.CollapsedToPill {
+			pillLabel = vm.Title
+			if vm.UnlockHint != "" {
+				pillLabel += " · " + vm.UnlockHint
+			}
+			titleW = min(sc(206), o.measureText(fontSm, pillLabel))
+			boxW, boxH, cornerRad = max(sc(96), sc(31)+titleW), max(24, sc(26)), sc(13)
+		} else {
+			maxBody, reserveR := sc(210), 0
+			if showClose {
+				reserveR = sc(28)
+			}
+			titleW = min(maxBody-sc(11)-reserveR, o.measureText(fontSm, vm.Title))
+			if vm.Body != "" {
+				bodyW, bodyH = o.measureMultilineText(fontMain, vm.Body, maxBody)
+			}
+			hintExtraH := 0
+			if vm.UnlockHint != "" {
+				hintW, hintExtraH = min(maxBody, o.measureText(fontSm, vm.UnlockHint)), sc(22)
+			}
+			innerW := clampInt(max(sc(132), sc(11)+titleW+reserveR, bodyW, hintW), sc(132), maxBody)
+			boxW, boxH, cornerRad = innerW+sc(22), sc(42)+bodyH+hintExtraH, sc(12)
+		}
+	default:
+		h.hide()
+		return
 	}
 
+	probeH := boxH
+	if vm.Variant == HUDVariantBubble {
+		probeH += sc(5)
+	}
 	pl := ComputeHUDPlacement(HUDPlacementInput{
-		HeadX:       pose.HeadX,
-		HeadTopY:    pose.HeadTopY,
-		CatLeft:     catL,
-		CatTop:      catT,
-		CatRight:    catR,
-		CatBottom:   catB,
-		WorkLeft:    wl,
-		WorkTop:     wt,
-		WorkRight:   wr,
-		WorkBottom:  wb,
-		Width:       physToLogical(float64(contentW), dpi),
-		Height:      physToLogical(float64(contentH), dpi),
-		IsAttention: vm.Mode == HUDModeAttention,
+		HeadX: pose.HeadX, HeadTopY: pose.HeadTopY, CatLeft: catL, CatTop: catT, CatRight: catR, CatBottom: catB,
+		WorkLeft: wl, WorkTop: wt, WorkRight: wr, WorkBottom: wb,
+		Width: physToLogical(float64(boxW), dpi), Height: physToLogical(float64(probeH), dpi), IsAttention: vm.IsAttention(),
 	})
 	tailH := 0
-	if vm.Mode == HUDModeNormal && vm.ShowBubble {
-		if pl.ShowTail {
-			tailH = sc(5)
-		} else {
-			contentH -= sc(5)
-		}
+	if vm.Variant == HUDVariantBubble && pl.ShowTail {
+		tailH = sc(5)
 	}
-	wx := logicalToPhysInt(pl.X, dpi) - pad
-	wy := logicalToPhysInt(pl.Y, dpi) - pad
-	ww := contentW + pad*2
-	wh := contentH + pad*2 + sc(8)
-	hash := fmt.Sprintf(
-		"%d:%d:%d:%d|%d:%v:%v:%v:%v:%d|%s|%s|%s|%s|%s|%v|%d|%d:%d:%d|%.2f",
-		wx, wy, ww, wh, vm.Mode, vm.CollapsedToPill, vm.ShowCloseButton, vm.ClickThrough, vm.ShowBubbleDot, bouncePx,
-		vm.AlertLevel, vm.Title, vm.Body, vm.UnlockHint, vm.PillText+vm.BubbleText, glass.isDark, vm.Revision,
-		vm.PillDot.R, vm.PillDot.G, vm.PillDot.B, dpi,
-	)
-	h.locked = vm.ClickThrough && vm.Mode == HUDModeAttention
-	h.isAttention = vm.Mode == HUDModeAttention
-	h.showClose = vm.ShowCloseButton
-	h.revision = vm.Revision
+	wx, wy := logicalToPhysInt(pl.X, dpi)-pad, logicalToPhysInt(pl.Y, dpi)-pad
+	ww, wh := boxW+pad*2, boxH+tailH+pad*2+sc(8)
+
+	vmCmp := vm
+	vmCmp.EntranceProgress = 0
+	key := winHUDRenderKey{wx: wx, wy: wy, ww: ww, wh: wh, bouncePx: bouncePx, dpiKey: discreteDPIKey(dpi), isDark: glass.isDark, vm: vmCmp}
+	h.variant, h.locked, h.showClose, h.revision = vm.Variant, vm.ClickThrough && vm.IsAttention(), showClose, vm.Revision
 	h.setClickThrough(vm.ClickThrough)
-	if h.visible && hash == h.lastHash {
+	if h.visible && h.hasLastKey && key == h.lastKey {
 		return
 	}
 	curW, curH := 0, 0
@@ -500,63 +431,49 @@ func (h *winHUDWindow) present(
 	if !h.canvas.valid() {
 		return
 	}
-	h.lastHash = hash
-	h.winX = wx
-	h.winY = wy
-	h.winW = ww
-	h.winH = wh
-	clearRows := minInt(wh, h.canvas.h)
-	clear(h.canvas.pixels[:clearRows*h.canvas.w*4])
+	h.lastKey, h.hasLastKey = key, true
+	h.winX, h.winY, h.winW, h.winH = wx, wy, ww, wh
+	clear(h.canvas.pixels[:min(wh, h.canvas.h)*h.canvas.w*4])
 
-	ox := pad
-	oy := clampInt(pad+bouncePx, 2, maxInt(2, pad+sc(8)))
-	dotD := maxInt(6, sc(6.5))
-	if vm.Mode == HUDModeAttention {
-		p := vm.Palette
-		cPal := winGlassPalette{
-			isDark:       p.IsDark,
-			fillR:        p.Bg.R,
-			fillG:        p.Bg.G,
-			fillB:        p.Bg.B,
-			fillA:        246,
-			borderR:      p.Border.R,
-			borderG:      p.Border.G,
-			borderB:      p.Border.B,
-			borderA:      255,
-			textR:        p.Text.R,
-			textG:        p.Text.G,
-			textB:        p.Text.B,
-			shadowOffY:   glass.shadowOffY,
-			shadowSpread: glass.shadowSpread,
-			shadowAlpha:  glass.shadowAlpha,
-		}
-		cornerRad := sc(12.0)
-		if vm.CollapsedToPill {
-			cornerRad = sc(13.0)
-		}
-		drawHUDCapsule(h.canvas, ox, oy, contentW, contentH, cornerRad, cPal, 0, 0, sc(5))
-		h.cardRect = winRect{Left: int32(ox), Top: int32(oy), Right: int32(ox + contentW), Bottom: int32(oy + contentH)}
-		h.closeRect = winRect{}
-		if vm.CollapsedToPill {
-			txt := vm.Title
-			if vm.UnlockHint != "" {
-				txt = vm.Title + " · " + vm.UnlockHint
+	ox, oy, dotD := pad, clampInt(pad+bouncePx, 2, max(2, pad+sc(8))), max(6, sc(6.5))
+	tailCX := clampInt(ox+logicalToPhysInt(pl.TailX, dpi), ox+sc(16), ox+boxW-sc(16))
+	drawHUDCapsule(h.canvas, ox, oy, boxW, boxH, cornerRad, pal, tailH, tailCX, sc(5))
+	h.cardRect, h.closeRect = winRect{}, winRect{}
+	drawPillRow := func(dot HUDColorRGB, tr, tg, tb uint8, txOff, padR int) {
+		drawSurfaceCircle(h.canvas, ox+sc(10)+dotD/2, oy+boxH/2, float64(dotD)*0.5, dot.R, dot.G, dot.B, 255)
+		o.renderTextToSurface(h.canvas, fontSm, pillLabel, ox+txOff, oy, boxW-padR, boxH, tr, tg, tb, 255, false, false)
+	}
+
+	switch vm.Variant {
+	case HUDVariantPill:
+		drawPillRow(vm.PillDot, pal.textR, pal.textG, pal.textB, sc(22), sc(30))
+	case HUDVariantBubble:
+		if vm.ShowBubbleDot {
+			dotCY := oy + boxH/2
+			if boxH > sc(36) {
+				dotCY = oy + sc(14)
 			}
-			drawSurfaceCircle(h.canvas, ox+sc(10)+dotD/2, oy+contentH/2, float64(dotD)*0.5, p.Dot.R, p.Dot.G, p.Dot.B, 255)
-			o.renderTextToSurface(h.canvas, fontSm, txt, ox+sc(21), oy, contentW-sc(31), contentH, p.Text.R, p.Text.G, p.Text.B, 255, false, false)
+			drawSurfaceCircle(h.canvas, ox+sc(11)+dotD/2, dotCY, float64(dotD)*0.5, vm.PillDot.R, vm.PillDot.G, vm.PillDot.B, 255)
+		}
+		o.renderTextToSurface(
+			h.canvas, fontMain, vm.BubbleText, ox+sc(11)+dotLead, oy+max(sc(5), (boxH-bubTextH)/2),
+			boxW-sc(22)-dotLead, max(bubTextH+sc(6), boxH-sc(6)), pal.textR, pal.textG, pal.textB, 255, !vm.ShowBubbleDot, true,
+		)
+	case HUDVariantAttention:
+		p := vm.Palette
+		h.cardRect = winRect{Left: int32(ox), Top: int32(oy), Right: int32(ox + boxW), Bottom: int32(oy + boxH)}
+		if vm.CollapsedToPill {
+			drawPillRow(p.Dot, p.Text.R, p.Text.G, p.Text.B, sc(21), sc(31))
 		} else {
 			topH, padX, padTop := sc(22), sc(11), sc(7)
 			drawSurfaceCircle(h.canvas, ox+padX+dotD/2, oy+padTop+topH/2, float64(dotD)*0.5, p.Dot.R, p.Dot.G, p.Dot.B, 255)
 			o.renderTextToSurface(h.canvas, fontSm, vm.Title, ox+padX+sc(11), oy+padTop, titleW+sc(6), topH, p.Text.R, p.Text.G, p.Text.B, 255, false, false)
-			if vm.ShowCloseButton {
-				btnSz := sc(22)
-				bx := ox + contentW - padX - sc(20)
-				by := oy + padTop
+			if showClose {
+				btnSz, bx, by := sc(22), ox+boxW-padX-sc(20), oy+padTop
 				h.closeRect = winRect{Left: int32(bx), Top: int32(by), Right: int32(bx + btnSz), Bottom: int32(by + btnSz)}
-				drawHUDCloseX(h.canvas, bx+btnSz/2, by+btnSz/2, maxInt(3, sc(4)), p.Text.R, p.Text.G, p.Text.B, 200)
+				drawHUDCloseX(h.canvas, bx+btnSz/2, by+btnSz/2, max(3, sc(4)), p.Text, 200)
 			}
-			curY := oy + padTop + topH + sc(3)
-			innerW := contentW - padX*2
+			curY, innerW := oy+padTop+topH+sc(3), boxW-padX*2
 			if vm.Body != "" && bodyH > 0 {
 				o.renderTextToSurface(h.canvas, fontMain, vm.Body, ox+padX, curY, innerW, bodyH+sc(6), p.Text.R, p.Text.G, p.Text.B, 255, false, true)
 				curY += bodyH
@@ -565,84 +482,23 @@ func (h *winHUDWindow) present(
 				o.renderTextToSurface(h.canvas, fontSm, vm.UnlockHint, ox+padX, curY+sc(3), innerW, sc(22), p.Text.R, p.Text.G, p.Text.B, 196, false, false)
 			}
 		}
-	} else if vm.ShowBubble {
-		h.cardRect = winRect{}
-		h.closeRect = winRect{}
-		dotLead := 0
-		if vm.ShowBubbleDot {
-			dotLead = sc(11)
-		}
-		tcx := clampInt(ox+logicalToPhysInt(pl.TailX, dpi), ox+sc(16), ox+bubW-sc(16))
-		drawHUDCapsule(h.canvas, ox, oy, bubW, bubH, sc(11), glass, tailH, tcx, sc(5))
-		if vm.ShowBubbleDot {
-			dotCY := oy + bubH/2
-			if bubH > sc(36) {
-				dotCY = oy + sc(14)
-			}
-			drawSurfaceCircle(h.canvas, ox+sc(11)+dotD/2, dotCY, float64(dotD)*0.5, vm.PillDot.R, vm.PillDot.G, vm.PillDot.B, 255)
-		}
-		textTop := oy + maxInt(sc(5), (bubH-bubTextH)/2)
-		textDrawH := maxInt(bubTextH+sc(6), bubH-sc(6))
-		o.renderTextToSurface(
-			h.canvas,
-			fontMain,
-			vm.BubbleText,
-			ox+sc(11)+dotLead,
-			textTop,
-			bubW-sc(22)-dotLead,
-			textDrawH,
-			glass.textR,
-			glass.textG,
-			glass.textB,
-			255,
-			!vm.ShowBubbleDot,
-			true,
-		)
-	} else if vm.ShowPill {
-		h.cardRect = winRect{}
-		h.closeRect = winRect{}
-		drawHUDCapsule(h.canvas, ox, oy, pillW, pillH, sc(12), glass, 0, 0, sc(5))
-		drawSurfaceCircle(h.canvas, ox+sc(10)+dotD/2, oy+pillH/2, float64(dotD)*0.5, vm.PillDot.R, vm.PillDot.G, vm.PillDot.B, 255)
-		o.renderTextToSurface(h.canvas, fontSm, vm.PillText, ox+sc(22), oy, pillW-sc(30), pillH, glass.textR, glass.textG, glass.textB, 255, false, false)
 	}
 
-	screenDC, _, _ := procGetDC.Call(0)
-	ptDst := winPoint{X: int32(wx), Y: int32(wy)}
-	sz := winSize{CX: int32(ww), CY: int32(wh)}
-	ptSrc := winPoint{X: 0, Y: 0}
-	blend := blendFunction{BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1}
-	procUpdateLayeredWindow.Call(
-		h.hwnd,
-		screenDC,
-		uintptr(unsafe.Pointer(&ptDst)),
-		uintptr(unsafe.Pointer(&sz)),
-		h.canvas.dc,
-		uintptr(unsafe.Pointer(&ptSrc)),
-		0,
-		uintptr(unsafe.Pointer(&blend)),
-		ulwAlpha,
-	)
-	runtime.KeepAlive(&ptDst)
-	runtime.KeepAlive(&sz)
-	runtime.KeepAlive(&ptSrc)
-	runtime.KeepAlive(&blend)
-	if screenDC != 0 {
-		procReleaseDC.Call(0, screenDC)
-	}
+	presentLayeredDC(h.hwnd, wx, wy, ww, wh, h.canvas.dc)
 	if !h.visible {
 		h.visible = true
 		procShowWindow.Call(h.hwnd, swShowNoActivate)
 	}
 }
 
-func drawHUDCloseX(s *dibSurface, cx, cy, half int, r, g, b, a uint8) {
-	rad := float64(half)
+func drawHUDCloseX(s *dibSurface, cx, cy, half int, c HUDColorRGB, a uint8) {
+	lim := float64(half) + 1.0
 	for dy := -half - 2; dy <= half+2; dy++ {
 		for dx := -half - 2; dx <= half+2; dx++ {
 			fx, fy := float64(dx), float64(dy)
-			if math.Abs(fx) <= rad+1.0 && math.Abs(fy) <= rad+1.0 {
+			if math.Abs(fx) <= lim && math.Abs(fy) <= lim {
 				if cov := clampFloat(1.15-math.Min(math.Abs(fx-fy), math.Abs(fx+fy))*0.7071, 0, 1); cov > 0 {
-					blendSurfacePixel(s, cx+dx, cy+dy, r, g, b, uint8(math.Round(cov*float64(a))))
+					blendSurfacePixel(s, cx+dx, cy+dy, c.R, c.G, c.B, uint8(math.Round(cov*float64(a))))
 				}
 			}
 		}
@@ -653,35 +509,32 @@ func drawHUDCapsule(s *dibSurface, x, y, w, h, radius int, pal winGlassPalette, 
 	if w <= 0 || h <= 0 || !s.valid() {
 		return
 	}
-	rad := float64(minInt(radius, minInt(w/2, h/2)))
-	sp := pal.shadowSpread
+	rad, sp, halfBase := float64(min(radius, w/2, h/2)), pal.shadowSpread, float64(max(4, halfBasePx))
 	sdfRect := func(lx, ly float64) float64 {
 		return math.Hypot(math.Max(0, math.Max(rad-lx, lx-(float64(w)-rad))), math.Max(0, math.Max(rad-ly, ly-(float64(h)-rad)))) - rad
 	}
-	if sp > 0 && pal.shadowAlpha > 0 {
-		for py := maxInt(0, y+pal.shadowOffY-sp); py < minInt(s.h, y+pal.shadowOffY+h+tailH+sp); py++ {
-			ly := float64(py-(y+pal.shadowOffY)) + 0.5
-			for px := maxInt(0, x-sp); px < minInt(s.w, x+w+sp); px++ {
-				if dist := sdfRect(float64(px-x)+0.5, ly); dist > 0 && dist < float64(sp) {
+	y0, y1 := max(0, min(y, y+pal.shadowOffY-sp)), min(s.h, max(y+h+tailH, y+pal.shadowOffY+h+tailH+sp))
+	for py := y0; py < y1; py++ {
+		ly, sly, inY := float64(py-y)+0.5, float64(py-(y+pal.shadowOffY))+0.5, py >= y && py < y+h+tailH
+		for px := max(0, x-sp); px < min(s.w, x+w+sp); px++ {
+			lx := float64(px-x) + 0.5
+			if sp > 0 && pal.shadowAlpha > 0 {
+				if dist := sdfRect(lx, sly); dist > 0 && dist < float64(sp) {
 					t := 1.0 - dist/float64(sp)
 					blendSurfacePixel(s, px, py, 10, 12, 16, uint8(math.Round(t*t*float64(pal.shadowAlpha))))
 				}
 			}
-		}
-	}
-	halfBase := float64(maxInt(4, halfBasePx))
-	for py := maxInt(0, y); py < minInt(s.h, y+h+tailH); py++ {
-		ly := float64(py-y) + 0.5
-		for px := maxInt(0, x); px < minInt(s.w, x+w); px++ {
-			sdf := sdfRect(float64(px-x)+0.5, ly)
-			if tailH > 0 && ly >= float64(h)-1.0 {
-				tProg := clampFloat((ly-float64(h))/float64(maxInt(1, tailH)), 0, 1)
-				sdf = math.Min(sdf, math.Max(math.Abs(float64(px)-float64(tailCX))-halfBase*(1.0-tProg), ly-float64(h+tailH)))
-			}
-			if fillCov := clampFloat(0.5-sdf, 0, 1); fillCov > 0 {
-				blendSurfacePixel(s, px, py, pal.fillR, pal.fillG, pal.fillB, uint8(math.Round(fillCov*float64(pal.fillA))))
-				if bCov := clampFloat(1.0-math.Abs(sdf+0.5), 0, 1); bCov > 0 {
-					blendSurfacePixel(s, px, py, pal.borderR, pal.borderG, pal.borderB, uint8(math.Round(bCov*float64(pal.borderA))))
+			if inY && px >= x && px < x+w {
+				sdf := sdfRect(lx, ly)
+				if tailH > 0 && ly >= float64(h)-1.0 {
+					tProg := clampFloat((ly-float64(h))/float64(max(1, tailH)), 0, 1)
+					sdf = math.Min(sdf, math.Max(math.Abs(float64(px)-float64(tailCX))-halfBase*(1.0-tProg), ly-float64(h+tailH)))
+				}
+				if fc := clampFloat(0.5-sdf, 0, 1); fc > 0 {
+					blendSurfacePixel(s, px, py, pal.fillR, pal.fillG, pal.fillB, uint8(math.Round(fc*float64(pal.fillA))))
+					if bc := clampFloat(1.0-math.Abs(sdf+0.5), 0, 1); bc > 0 {
+						blendSurfacePixel(s, px, py, pal.borderR, pal.borderG, pal.borderB, uint8(math.Round(bc*float64(pal.borderA))))
+					}
 				}
 			}
 		}

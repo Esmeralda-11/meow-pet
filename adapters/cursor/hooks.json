@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook preToolUse --source cursor"
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook postToolUse --source cursor"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook postToolUseFailure --source cursor"
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook beforeShellExecution --source cursor"
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook afterShellExecution --source cursor"
+      }
+    ],
+    "stop": [
+      {
+        "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook stop --source cursor"
+      }
+    ]
+  }
+}

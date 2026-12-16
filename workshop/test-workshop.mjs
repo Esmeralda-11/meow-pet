@@ -898,7 +898,7 @@ test('stage-probe 消费后端权威锚点、flipFootAnchor 镜像、旧像素�
         async json() {
           return {
             ok: true,
-            settings: { packId: 'my-cats', variantId: 'walker' },
+            settings: { settingsVersion: 4, activeCats: [{ packId: 'my-cats', variantId: 'walker', primary: true }] },
             packs: [{
               id: 'my-cats', name: '我的猫咪', isTemplate: false,
               variants: [
@@ -1311,7 +1311,7 @@ test('工坊全链路集成回归：1644×640 参考图拼合、8 批次零毒�
   let statePayload = {
     ok: true,
     version: '2.0.0',
-    settings: { packId: 'dahei', variantId: 'dahei', temperament: 'daily', mainScale: 1 },
+    settings: { settingsVersion: 4, activeCats: [{ packId: 'dahei', variantId: 'dahei', primary: true }], temperament: 'daily', mainScale: 1 },
     update: {
       currentVersion: '2.0.0',
       latestVersion: '2.1.0',
@@ -1578,4 +1578,19 @@ test('工坊全链路集成回归：1644×640 参考图拼合、8 批次零毒�
     fillRect(9, 9, 10, 10, [216, 142, 78, 255]);
   });
   assert.notEqual(sampleDominantCatColor(keyBgOrangeCat, '#5A6B5C'), '#5A6B5C');
+
+  // 7) v4 单轨化设置消费：normalizeActiveCats 仅消费 activeCats，忽略已废弃的顶层 packId/variantId
+  const { normalizeActiveCats } = await import('./gallery-panel.js');
+  assert.deepEqual(
+    normalizeActiveCats({ packId: 'legacy-pack', variantId: 'legacy-cat' }),
+    [{ packId: 'dahei', variantId: 'dahei', primary: true }],
+  );
+  assert.deepEqual(
+    normalizeActiveCats({
+      packId: 'legacy-pack',
+      variantId: 'cat-b',
+      activeCats: [{ packId: 'my-cats', variantId: 'cat-a' }, { packId: 'my-cats', variantId: 'cat-b' }],
+    }),
+    [{ packId: 'my-cats', variantId: 'cat-a', primary: true }, { packId: 'my-cats', variantId: 'cat-b', primary: false }],
+  );
 });

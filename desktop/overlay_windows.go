@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"runtime"
@@ -22,18 +23,16 @@ var (
 )
 
 type OverlayHost struct {
-	ctrl                    *AppController
-	ctrlHwnd                uintptr
-	ctrlHwndAtomic          atomic.Uintptr
-	hInst                   uintptr
-	fleet                   *CatFleet
+	ctrl           *AppController
+	ctrlHwnd       uintptr
+	ctrlHwndAtomic atomic.Uintptr
+	hInst          uintptr
+	StageDirector
 	pool                    *winCatPool
 	hudWin                  *winHUDWindow
-	hudTracker              HUDTracker
 	wmTaskbarCreated        uint32
-	classIcon               uintptr
+	classIcon, trayIcon     uintptr
 	classIconOwned          bool
-	trayIcon                uintptr
 	trayIconOwned           bool
 	trayAtlas               *SpriteAtlas
 	trayIconSize            int
@@ -48,32 +47,16 @@ type OverlayHost struct {
 	textBuf     *dibSurface
 	hudDPI      float64
 
-	monMu               sync.RWMutex
-	monitors            []winMonitor
-	lastReconciledCats  []ActiveCatPlacement
-	lastReconciledScale float64
-	lastMonSignature    string
-	lastAtlasByKey      map[string]*SpriteAtlas
+	monMu    sync.RWMutex
+	monitors []winMonitor
 
-	placementSaveMu     sync.Mutex
-	placementSaveCond   *sync.Cond
-	placementSaveSeq    uint64
-	placementAckSeq     uint64
-	pendingSaveCats     []ActiveCatPlacement
-	placementQueuedCats []ActiveCatPlacement
-	placementQueuedSeq  uint64
-	placementWorkerRun  bool
-	savePlacementsFn    func([]ActiveCatPlacement) error
-
-	lastTick       time.Time
-	timerMs        uint32
-	isHidden       bool
-	isLocked       bool
-	temperament    string
-	stopped        atomic.Bool
-	themeCheckedAt float64
-	isDarkTheme    bool
-
+	lastTick             time.Time
+	timerMs              uint32
+	isHidden, isLocked   bool
+	temperament          string
+	stopped              atomic.Bool
+	themeCheckedAt       float64
+	isDarkTheme          bool
 	topBarMu             sync.RWMutex
 	topBarByDisplay      map[string]ActiveWindowTopBar
 	lastPerchedByDisplay map[string]uintptr
@@ -84,155 +67,29 @@ type OverlayHost struct {
 }
 
 func NewOverlayHost(ctrl *AppController) *OverlayHost {
+	var saveFn func([]ActiveCatPlacement) error
+	if ctrl != nil {
+		saveFn = ctrl.SavePlacementsSilently
+	}
 	o := &OverlayHost{
 		ctrl:                 ctrl,
-		fleet:                NewCatFleet(),
+		StageDirector:        newStageDirector(saveFn),
 		hudDPI:               1.0,
 		temperament:          "daily",
 		lastTick:             time.Now(),
-		lastAtlasByKey:       make(map[string]*SpriteAtlas),
 		topBarByDisplay:      make(map[string]ActiveWindowTopBar),
 		lastPerchedByDisplay: make(map[string]uintptr),
 		stopCh:               make(chan struct{}),
 	}
-	o.placementSaveCond = sync.NewCond(&o.placementSaveMu)
 	o.pool = newWinCatPool(o)
 	o.perchAtomic.Store(true)
 	return o
 }
 
-func externalStatusForWinMember(m, prim *FleetMember, geekEnabled bool, status string) string {
-	if m == prim && geekEnabled {
-		return status
-	}
-	return "IDLE"
-}
-
-func (o *OverlayHost) ensurePlacementCondLocked() {
-	if o.placementSaveCond == nil {
-		o.placementSaveCond = sync.NewCond(&o.placementSaveMu)
-	}
-}
-
-func (o *OverlayHost) persistPlacementsBatch(batch []ActiveCatPlacement) {
-	if o.savePlacementsFn != nil {
-		_ = o.savePlacementsFn(batch)
-		return
-	}
-	if o.ctrl != nil {
-		_ = o.ctrl.SavePlacementsSilently(batch)
-	}
-}
-
-func (o *OverlayHost) enqueuePlacementSave(pls []ActiveCatPlacement) {
-	if o == nil || len(pls) == 0 {
-		return
-	}
-	cp := append([]ActiveCatPlacement(nil), pls...)
-	o.lastReconciledCats = append(o.lastReconciledCats[:0], cp...)
-
-	o.placementSaveMu.Lock()
-	o.ensurePlacementCondLocked()
-	o.placementSaveSeq++
-	seq := o.placementSaveSeq
-	o.pendingSaveCats = append(o.pendingSaveCats[:0], cp...)
-	o.placementQueuedCats = cp
-	o.placementQueuedSeq = seq
-	shouldSpawn := !o.placementWorkerRun
-	if shouldSpawn {
-		o.placementWorkerRun = true
-	}
-	o.placementSaveMu.Unlock()
-
-	if shouldSpawn {
-		go o.runPlacementSaveWorker()
-	}
-}
-
-func (o *OverlayHost) runPlacementSaveWorker() {
-	for {
-		o.placementSaveMu.Lock()
-		o.ensurePlacementCondLocked()
-		if len(o.placementQueuedCats) == 0 {
-			o.placementWorkerRun = false
-			o.placementSaveCond.Broadcast()
-			o.placementSaveMu.Unlock()
-			return
-		}
-		batch := o.placementQueuedCats
-		seq := o.placementQueuedSeq
-		o.placementQueuedCats = nil
-		o.placementSaveMu.Unlock()
-
-		o.persistPlacementsBatch(batch)
-
-		o.placementSaveMu.Lock()
-		o.ensurePlacementCondLocked()
-		if seq > o.placementAckSeq {
-			o.placementAckSeq = seq
-		}
-		if o.placementAckSeq >= o.placementSaveSeq {
-			o.pendingSaveCats = nil
-		}
-		if len(o.placementQueuedCats) == 0 {
-			o.placementWorkerRun = false
-			o.placementSaveCond.Broadcast()
-			o.placementSaveMu.Unlock()
-			return
-		}
-		o.placementSaveMu.Unlock()
-	}
-}
-
-func (o *OverlayHost) cancelPendingPlacementOverlay() {
-	if o == nil {
-		return
-	}
-	o.placementSaveMu.Lock()
-	o.ensurePlacementCondLocked()
-	o.placementSaveSeq++
-	o.placementAckSeq = o.placementSaveSeq
-	o.pendingSaveCats = nil
-	o.placementQueuedCats = nil
-	o.placementSaveMu.Unlock()
-}
-
-func (o *OverlayHost) applyPendingPlacementOverlay(cats []ActiveCatPlacement) []ActiveCatPlacement {
-	if o == nil || len(cats) == 0 {
-		return cats
-	}
-	o.placementSaveMu.Lock()
-	if o.placementAckSeq >= o.placementSaveSeq || len(o.pendingSaveCats) == 0 {
-		o.placementSaveMu.Unlock()
-		return cats
-	}
-	pending := append([]ActiveCatPlacement(nil), o.pendingSaveCats...)
-	o.placementSaveMu.Unlock()
-
-	byKey := make(map[string]ActiveCatPlacement, len(pending))
-	for _, p := range pending {
-		byKey[CatKey(p.PackID, p.VariantID)] = p
-	}
-	merged := append([]ActiveCatPlacement(nil), cats...)
-	for i := range merged {
-		if upd, ok := byKey[CatKey(merged[i].PackID, merged[i].VariantID)]; ok {
-			merged[i].DisplayID = upd.DisplayID
-			merged[i].AnchorX = upd.AnchorX
-			merged[i].AnchorY = upd.AnchorY
-		}
-	}
-	return merged
-}
-
 func (o *OverlayHost) getMonitorsSnapshot() []winMonitor {
 	o.monMu.RLock()
 	defer o.monMu.RUnlock()
-	if len(o.monitors) == 0 {
-		return nil
-	}
-	cp := make([]winMonitor, len(o.monitors))
-	copy(cp, o.monitors)
-	return cp
+	return append([]winMonitor(nil), o.monitors...)
 }
 
 func (o *OverlayHost) monitorForDisplayID(id string) winMonitor {
@@ -255,14 +112,13 @@ func (o *OverlayHost) refreshMonitorsAndRescale() string {
 	o.monMu.Unlock()
 	if o.pool != nil {
 		for _, w := range o.pool.byKey {
-			if w == nil || w == o.pool.dragging || w.member == nil || w.member.Actor == nil {
-				continue
-			}
-			if nm, ok := findMonitorByID(mons, w.dispID); ok {
-				if math.Abs(nm.DPIScale-w.dpi) > 1e-4 {
-					rescaleActorForDPIChange(w.member.Actor, w.dpi, nm.DPIScale)
+			if w != nil && w != o.pool.dragging && w.member != nil && w.member.Actor != nil {
+				if nm, ok := findMonitorByID(mons, w.dispID); ok {
+					if math.Abs(nm.DPIScale-w.dpi) > 1e-4 {
+						rescaleActorForDPIChange(w.member.Actor, w.dpi, nm.DPIScale)
+					}
+					w.dpi = sanitizeDPIScale(nm.DPIScale)
 				}
-				w.dpi = sanitizeDPIScale(nm.DPIScale)
 			}
 		}
 	}
@@ -320,31 +176,23 @@ func (o *OverlayHost) pollActiveWindowLoop() {
 			transient := fg == 0 || fg == o.ctrlHwndAtomic.Load() || isOwnProcessWindow(fg, selfPID)
 			if !transient {
 				exStyle, _, _ := procGetWindowLongPtrW.Call(fg, gwlExStyle)
-				if (exStyle&wsExToolWindow) != 0 || isExcludedPerchWindowClass(getWindowClassName(fg)) {
-					transient = true
-				}
+				transient = (exStyle&wsExToolWindow) != 0 || isExcludedPerchWindowClass(getWindowClassName(fg))
 			}
 			o.topBarMu.RLock()
-			prevCopy := make(map[string]uintptr, len(o.lastPerchedByDisplay))
-			for k, v := range o.lastPerchedByDisplay {
-				prevCopy[k] = v
-			}
+			prevCopy := maps.Clone(o.lastPerchedByDisplay)
 			o.topBarMu.RUnlock()
 
 			ownerFn := func(h uintptr, ms []winMonitor) (winMonitor, winRect, bool) {
-				if h == 0 || isOwnProcessWindow(h, selfPID) {
-					return winMonitor{}, winRect{}, false
+				if h != 0 && !isOwnProcessWindow(h, selfPID) {
+					if rc, ok := getVisibleWindowFrameRect(h); ok {
+						return findMonitorForPhysPoint(ms, (rc.Left+rc.Right)/2, rc.Top), rc, true
+					}
 				}
-				rc, ok := getVisibleWindowFrameRect(h)
-				if !ok {
-					return winMonitor{}, winRect{}, false
-				}
-				return findMonitorForPhysPoint(ms, (rc.Left+rc.Right)/2, rc.Top), rc, true
+				return winMonitor{}, winRect{}, false
 			}
 			nextBars, nextHwnds := reconcileTopBarsByDisplay(mons, prevCopy, fg, transient, ownerFn, inspectPerchWindowOnMonitor)
 			o.topBarMu.Lock()
-			o.topBarByDisplay = nextBars
-			o.lastPerchedByDisplay = nextHwnds
+			o.topBarByDisplay, o.lastPerchedByDisplay = nextBars, nextHwnds
 			o.topBarMu.Unlock()
 		}
 	}
@@ -356,70 +204,24 @@ func (o *OverlayHost) snapshotTopBars() map[string]ActiveWindowTopBar {
 	if len(o.topBarByDisplay) == 0 {
 		return nil
 	}
-	cp := make(map[string]ActiveWindowTopBar, len(o.topBarByDisplay))
-	for k, v := range o.topBarByDisplay {
-		cp[k] = v
-	}
-	return cp
+	return maps.Clone(o.topBarByDisplay)
 }
 
 func (o *OverlayHost) topBarForDisplay(dispID string) ActiveWindowTopBar {
-	bars := o.snapshotTopBars()
-	if len(bars) == 0 {
-		return ActiveWindowTopBar{}
-	}
-	if bar := bars[dispID]; bar.Valid {
-		return bar
-	}
-	primMon := primaryWinMonitor(o.getMonitorsSnapshot())
-	if dispID == primMon.ID {
-		if bar := bars[""]; bar.Valid {
-			return bar
-		}
-		if bar := bars["primary"]; bar.Valid {
-			return bar
-		}
-	}
-	return ActiveWindowTopBar{}
+	return resolveDisplayTopBar(o.snapshotTopBars(), dispID, primaryWinMonitor(o.getMonitorsSnapshot()).ID)
 }
 
 func applyWinManualDropTopBar(actor *CatActor, perchAllowed bool, bar ActiveWindowTopBar) {
-	if actor == nil || !perchAllowed {
-		return
+	if actor != nil && perchAllowed {
+		actor.SetActiveWindowTopBar(bar, bar.Valid)
 	}
-	actor.SetActiveWindowTopBar(bar, bar.Valid)
 }
 
 func (o *OverlayHost) onHUDAction(action int, rev uint64) {
-	if o == nil || o.ctrl == nil {
-		return
-	}
-	if action == 2 {
-		go o.ctrl.DismissCompanionAttention(rev)
-		return
-	}
-	if action == 1 {
-		go func(expectRev uint64) {
-			rs := o.ctrl.RenderState()
-			if !rs.Attention.Visible && normalizeStatus(rs.Status) != "ATTENTION" {
-				return
-			}
-			if expectRev != 0 && rs.Attention.Revision != 0 && rs.Attention.Revision != expectRev {
-				return
-			}
-			targets := ResolveHostActivationTargets(rs.Attention)
-			if !activateWindowsHostWindow(targets.TargetPID, targets.WindowsExes) {
-				targetRev := expectRev
-				if rs.Attention.Revision != 0 {
-					targetRev = rs.Attention.Revision
-				}
-				o.hudTracker.NotifyActivateFailed(targetRev, time.Now())
-				o.RequestSync()
-				time.AfterFunc(HUDFallbackTipDuration+40*time.Millisecond, func() {
-					o.RequestSync()
-				})
-			}
-		}(rev)
+	if o != nil {
+		o.HandleHUDAction(o.ctrl, action, rev, func(t HostActivationTargets) bool {
+			return activateWindowsHostWindow(t.TargetPID, t.WindowsExes)
+		}, o.RequestSync)
 	}
 }
 
@@ -439,62 +241,32 @@ func (o *OverlayHost) Run() error {
 		activeOverlayMu.Unlock()
 	}()
 
-	hInst, _, _ := procGetModuleHandleW.Call(0)
-	o.hInst = hInst
+	o.hInst, _, _ = procGetModuleHandleW.Call(0)
 	o.classIcon, o.classIconOwned = o.loadAppIconWithOwnership(32)
-
 	if procRegisterWindowMessageW.Find() == nil {
 		tbMsgName, _ := syscall.UTF16PtrFromString("TaskbarCreated")
 		msgID, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(tbMsgName)))
 		runtime.KeepAlive(tbMsgName)
-		if msgID != 0 {
-			o.wmTaskbarCreated = uint32(msgID)
-		}
+		o.wmTaskbarCreated = uint32(msgID)
 	}
 
-	ctrlClass, _ := syscall.UTF16PtrFromString("MeowPetControlHostClass")
-	ctrlTitle, _ := syscall.UTF16PtrFromString("MeowPetControlHost")
-	ctrlWndClassOnce.Do(func() {
-		ctrlWndProcCallback = syscall.NewCallback(ctrlWndProc)
-		wc := wndClassExW{
-			cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
-			lpfnWndProc:   ctrlWndProcCallback,
-			hInstance:     hInst,
-			hIcon:         o.classIcon,
-			hIconSm:       o.classIcon,
-			lpszClassName: ctrlClass,
-		}
-		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
-		runtime.KeepAlive(&wc)
-		runtime.KeepAlive(ctrlClass)
-	})
-
-	ctrlHwnd, _, err := procCreateWindowExW.Call(
-		uintptr(wsExToolWindow|wsExNoActivate),
-		uintptr(unsafe.Pointer(ctrlClass)),
-		uintptr(unsafe.Pointer(ctrlTitle)),
-		uintptr(wsPopup),
-		0, 0, 0, 0,
-		0, 0, hInst, 0,
+	ctrlHwnd, err := createOverlayPopupWindow(
+		&ctrlWndClassOnce, &ctrlWndProcCallback, ctrlWndProc, o.hInst, o.classIcon,
+		false, "MeowPetControlHostClass", "MeowPetControlHost", uintptr(wsExToolWindow|wsExNoActivate), 0, 0,
 	)
-	runtime.KeepAlive(ctrlClass)
-	runtime.KeepAlive(ctrlTitle)
 	if ctrlHwnd == 0 {
 		return fmt.Errorf("创建常驻控制宿主窗口失败: %v", err)
 	}
 	o.ctrlHwnd = ctrlHwnd
 	o.ctrlHwndAtomic.Store(ctrlHwnd)
 	o.hudWin = newWinHUDWindow(o)
-	o.lastMonSignature = o.refreshMonitorsAndRescale()
-
+	o.lastDispSig = o.refreshMonitorsAndRescale()
 	go o.pollActiveWindowLoop()
 
 	hkRet, _, hkErr := procRegisterHotKey.Call(o.ctrlHwnd, hotKeyID, modAlt|modShift|modNoRepeat, vkW)
-	o.hotKeyRegistered = (hkRet != 0)
-	if !o.hotKeyRegistered {
+	if o.hotKeyRegistered = hkRet != 0; !o.hotKeyRegistered {
 		fmt.Fprintf(os.Stderr, "MeowPet: 注册全局穿透锁定热键 Alt+Shift+W 失败: %v\n", hkErr)
 	}
-
 	o.syncFromController()
 
 	var msg winMsg
@@ -512,13 +284,9 @@ func (o *OverlayHost) Run() error {
 	return nil
 }
 
-func (o *OverlayHost) closeStopCh() {
-	o.stopOnce.Do(func() {
-		close(o.stopCh)
-	})
-}
+func (o *OverlayHost) closeStopCh() { o.stopOnce.Do(func() { close(o.stopCh) }) }
 
-func (o *OverlayHost) teardownCtrlResources() {
+func (o *OverlayHost) releaseCtrlWindow(destroyHwnd bool) {
 	if o.ctrlHwnd == 0 {
 		return
 	}
@@ -530,12 +298,18 @@ func (o *OverlayHost) teardownCtrlResources() {
 		o.hotKeyRegistered = false
 	}
 	o.removeTrayIcon()
+	hwnd := o.ctrlHwnd
+	o.ctrlHwnd = 0
+	o.ctrlHwndAtomic.Store(0)
+	if destroyHwnd {
+		procDestroyWindow.Call(hwnd)
+	}
 }
 
 func (o *OverlayHost) cleanup() {
 	o.stopped.Store(true)
 	o.closeStopCh()
-	o.flushPendingPlacementsImmediate()
+	o.FlushPendingPlacementsImmediate()
 	if o.hudWin != nil {
 		o.hudWin.destroy()
 		o.hudWin = nil
@@ -543,13 +317,7 @@ func (o *OverlayHost) cleanup() {
 	if o.pool != nil {
 		o.pool.destroyAll()
 	}
-	if o.ctrlHwnd != 0 {
-		o.teardownCtrlResources()
-		hwnd := o.ctrlHwnd
-		o.ctrlHwnd = 0
-		o.ctrlHwndAtomic.Store(0)
-		procDestroyWindow.Call(hwnd)
-	}
+	o.releaseCtrlWindow(true)
 	if o.textBuf != nil {
 		o.textBuf.destroy()
 		o.textBuf = nil
@@ -559,34 +327,32 @@ func (o *OverlayHost) cleanup() {
 		if o.classIconOwned {
 			procDestroyIcon.Call(o.classIcon)
 		}
-		o.classIcon = 0
-		o.classIconOwned = false
+		o.classIcon, o.classIconOwned = 0, false
+	}
+}
+
+func (o *OverlayHost) postCtrlMsg(msg uintptr) {
+	if hwnd := o.ctrlHwndAtomic.Load(); hwnd != 0 {
+		procPostMessageW.Call(hwnd, msg, 0, 0)
 	}
 }
 
 func (o *OverlayHost) RequestSync() {
 	if !o.stopped.Load() {
-		if hwnd := o.ctrlHwndAtomic.Load(); hwnd != 0 {
-			procPostMessageW.Call(hwnd, wmAppSync, 0, 0)
-		}
+		o.postCtrlMsg(wmAppSync)
 	}
 }
 
 func (o *OverlayHost) RequestResetPosition() {
 	if !o.stopped.Load() {
-		if hwnd := o.ctrlHwndAtomic.Load(); hwnd != 0 {
-			procPostMessageW.Call(hwnd, wmAppResetPos, 0, 0)
-		}
+		o.postCtrlMsg(wmAppResetPos)
 	}
 }
 
 func (o *OverlayHost) Stop() {
-	if !o.stopped.CompareAndSwap(false, true) {
-		return
-	}
-	o.closeStopCh()
-	if hwnd := o.ctrlHwndAtomic.Load(); hwnd != 0 {
-		procPostMessageW.Call(hwnd, wmAppQuit, 0, 0)
+	if o.stopped.CompareAndSwap(false, true) {
+		o.closeStopCh()
+		o.postCtrlMsg(wmAppQuit)
 	}
 }
 
@@ -620,11 +386,7 @@ func ctrlWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmAppQuit:
 		if o.ctrlHwnd != 0 {
-			o.teardownCtrlResources()
-			h := o.ctrlHwnd
-			o.ctrlHwnd = 0
-			o.ctrlHwndAtomic.Store(0)
-			procDestroyWindow.Call(h)
+			o.releaseCtrlWindow(true)
 		} else {
 			procPostQuitMessage.Call(0)
 		}
@@ -637,8 +399,7 @@ func ctrlWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmHotKey:
 		if wParam == hotKeyID {
-			st := o.ctrl.RenderState().Settings
-			next := !st.ClickThroughLocked
+			next := !o.ctrl.RenderState().Settings.ClickThroughLocked
 			_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &next})
 		}
 		return 0
@@ -646,9 +407,7 @@ func ctrlWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		o.onTrayMessage(lParam)
 		return 0
 	case wmDestroy:
-		o.teardownCtrlResources()
-		o.ctrlHwnd = 0
-		o.ctrlHwndAtomic.Store(0)
+		o.releaseCtrlWindow(false)
 		procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -656,40 +415,19 @@ func ctrlWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
-func (o *OverlayHost) flushPendingPlacementsImmediate() {
-	if o == nil {
-		return
-	}
-	if o.fleet != nil {
-		if pls, ok := o.fleet.FlushDuePlacements(time.Now().Add(AnchorPersistDebounce + time.Second)); ok {
-			o.enqueuePlacementSave(pls)
-		}
-	}
-	o.placementSaveMu.Lock()
-	o.ensurePlacementCondLocked()
-	for o.placementWorkerRun {
-		o.placementSaveCond.Wait()
-	}
-	o.placementSaveMu.Unlock()
-}
-
 func (o *OverlayHost) onDisplayOrDpiChanged() {
-	o.flushPendingPlacementsImmediate()
-	o.lastMonSignature = ""
+	o.FlushPendingPlacementsImmediate()
+	o.lastDispSig = ""
 	o.refreshMonitorsAndRescale()
 	o.syncFromController()
 }
 
 func (o *OverlayHost) resetAllPositions() {
-	if o.pool != nil && o.pool.dragging != nil {
-		if o.pool.dragging.member != nil && o.pool.dragging.member.Actor != nil {
-			o.pool.dragging.member.Actor.Pressing = false
-		}
-		procReleaseCapture.Call()
-		o.pool.dragging = nil
+	if o.pool != nil {
+		o.pool.cancelDragging(true)
 	}
-	o.cancelPendingPlacementOverlay()
-	o.lastMonSignature = o.refreshMonitorsAndRescale()
+	o.CancelPendingPlacementOverlay()
+	o.lastDispSig = o.refreshMonitorsAndRescale()
 	o.fleet.ResetAllToCorners(o.displayRects())
 	o.pool.reconcile(o.fleet.Members, o.isLocked, o.isHidden)
 	o.fleet.MarkAnchorDirty(time.Now())
@@ -699,67 +437,41 @@ func (o *OverlayHost) resetAllPositions() {
 }
 
 func (o *OverlayHost) fleetNeedsReconcile(st PetSettings, monSig string) bool {
-	if len(o.fleet.Members) == 0 || monSig != o.lastMonSignature || math.Abs(st.MainScale-o.lastReconciledScale) > 1e-4 {
-		return true
-	}
-	if !activeCatSlicesEqual(st.ActiveCats, o.lastReconciledCats) {
-		return true
-	}
+	var cachedIDs map[uint64]bool
 	if o.ctrl != nil {
-		cachedIDs := o.ctrl.CachedAtlasIDs()
-		for _, ac := range st.ActiveCats {
-			prev := o.lastAtlasByKey[CatKey(ac.PackID, ac.VariantID)]
-			if prev == nil || !cachedIDs[prev.AtlasID] {
-				return true
-			}
-		}
+		cachedIDs = o.ctrl.CachedAtlasIDs()
 	}
-	return false
+	return o.NeedsReconcile(st, monSig, false, func(_, _ string, prev *SpriteAtlas) bool {
+		return o.ctrl == nil || (prev != nil && cachedIDs[prev.AtlasID])
+	})
 }
 
 func (o *OverlayHost) syncFromController() {
 	snap := o.ctrl.StateSnapshot()
 	st := snap.Settings
-	st.ActiveCats = o.applyPendingPlacementOverlay(st.ActiveCats)
+	st.ActiveCats = o.ApplyPendingPlacementOverlay(st.ActiveCats)
 	o.temperament = st.Temperament
 	o.hiddenAtomic.Store(st.PetHidden)
 	o.perchAtomic.Store(st.PerchOnWindows)
 
 	if len(o.getMonitorsSnapshot()) == 0 {
-		o.lastMonSignature = o.refreshMonitorsAndRescale()
+		o.lastDispSig = o.refreshMonitorsAndRescale()
 	}
 	monSig := monitorsSignature(o.getMonitorsSnapshot())
 	if o.fleetNeedsReconcile(st, monSig) {
-		o.fleet.Reconcile(st.ActiveCats, o.displayRects(), st.MainScale, o.loadCatAtlas)
-		o.lastMonSignature = monSig
-		o.lastReconciledScale = st.MainScale
-		o.lastReconciledCats = append(o.lastReconciledCats[:0], st.ActiveCats...)
-		clear(o.lastAtlasByKey)
-		for _, m := range o.fleet.Members {
-			if m != nil && m.Actor != nil {
-				o.lastAtlasByKey[m.Key] = m.Actor.Atlas
-			}
-		}
+		o.ReconcileFleet(st, o.displayRects(), monSig, snap.Status, o.loadCatAtlas)
 		o.pool.reconcile(o.fleet.Members, st.ClickThroughLocked, st.PetHidden)
-	}
-
-	prim := o.fleet.PrimaryMember()
-	var trayAtlas *SpriteAtlas
-	if prim != nil && prim.Actor != nil && prim.Actor.Atlas != nil {
-		trayAtlas = prim.Actor.Atlas
 	} else {
-		trayAtlas = o.loadCatAtlas(st.PackID, st.VariantID)
+		o.SyncMemberStatusAndScale(st, snap.Status)
 	}
-	o.syncTrayTooltipAndVisibility(snap, trayAtlas)
+	o.syncTrayTooltipAndVisibility(snap, o.ResolveTrayAtlas(snap, o.loadCatAtlas))
 
 	if st.ClickThroughLocked != o.isLocked {
 		o.isLocked = st.ClickThroughLocked
 		o.pool.setLockedAll(o.isLocked)
 	}
-
 	if st.PetHidden != o.isHidden {
-		o.isHidden = st.PetHidden
-		if o.isHidden {
+		if o.isHidden = st.PetHidden; o.isHidden {
 			if o.ctrlHwnd != 0 {
 				procKillTimer.Call(o.ctrlHwnd, timerTickID)
 			}
@@ -772,48 +484,19 @@ func (o *OverlayHost) syncFromController() {
 			return
 		}
 	}
-
-	for _, m := range o.fleet.Members {
-		if m != nil && m.Actor != nil {
-			m.Actor.Scale = st.MainScale
-			m.Actor.SetExternalStatus(externalStatusForWinMember(m, prim, st.GeekCompanionEnabled, snap.Status))
-		}
-	}
-
 	if !o.isHidden {
 		nowT := time.Now()
 		o.renderScene(o.ctrl.RenderState(), nowT, true)
-		o.updateTimerCadence(st.PowerSaverFps, nowT)
+		o.ensureTimer(uint32(o.FrameIntervalNow(st.PowerSaverFps, nowT, o.pool != nil && o.pool.dragging != nil)))
 	}
 }
 
 func (o *OverlayHost) ensureTimer(intervalMs uint32) {
-	if o.isHidden || o.ctrlHwnd == 0 || o.timerMs == intervalMs {
-		return
+	if !o.isHidden && o.ctrlHwnd != 0 && o.timerMs != intervalMs {
+		procKillTimer.Call(o.ctrlHwnd, timerTickID)
+		procSetTimer.Call(o.ctrlHwnd, timerTickID, uintptr(intervalMs), 0)
+		o.timerMs = intervalMs
 	}
-	procKillTimer.Call(o.ctrlHwnd, timerTickID)
-	procSetTimer.Call(o.ctrlHwnd, timerTickID, uintptr(intervalMs), 0)
-	o.timerMs = intervalMs
-}
-
-func (o *OverlayHost) fleetMotionFlags(nowT time.Time) (interactive, highFreq, dirty bool) {
-	nowSec := float64(nowT.UnixNano()) / 1e9
-	interactive = o.pool != nil && o.pool.dragging != nil
-	highFreq = o.hudTracker.IsAnimating(nowT)
-	for _, m := range o.fleet.Members {
-		if m == nil || m.Actor == nil {
-			continue
-		}
-		interactive = interactive || m.Actor.IsInteractiveMotion()
-		highFreq = highFreq || m.Actor.IsHighFreqActive(nowSec)
-		dirty = dirty || m.Actor.IsVisuallyDirty()
-	}
-	return interactive, highFreq, dirty
-}
-
-func (o *OverlayHost) updateTimerCadence(fps int, nowT time.Time) {
-	interactive, highFreq, _ := o.fleetMotionFlags(nowT)
-	o.ensureTimer(uint32(FrameIntervalMsForMotion(fps, interactive, highFreq)))
 }
 
 func (o *OverlayHost) onTick() {
@@ -821,45 +504,32 @@ func (o *OverlayHost) onTick() {
 		return
 	}
 	nowT := time.Now()
-	dt := nowT.Sub(o.lastTick).Seconds()
+	dt, nowSec := nowT.Sub(o.lastTick).Seconds(), float64(nowT.UnixNano())/1e9
 	o.lastTick = nowT
-	nowSec := float64(nowT.UnixNano()) / 1e9
 
 	rs := o.ctrl.RenderState()
-	st := rs.Settings
-	o.temperament = st.Temperament
-	o.perchAtomic.Store(st.PerchOnWindows)
-	o.fleet.DistributeWindowPerch(o.snapshotTopBars(), st.PerchOnWindows)
+	o.temperament = rs.Settings.Temperament
+	o.perchAtomic.Store(rs.Settings.PerchOnWindows)
 
 	pt, hasCursor := getCursorScreenPos()
 	if o.pool.dragging != nil && hasCursor {
 		o.syncDraggingCatMonitor(o.pool.dragging, pt)
 	}
-
-	prim := o.fleet.PrimaryMember()
-	for _, m := range o.fleet.Members {
-		if m == nil || m.Actor == nil {
-			continue
+	o.StepFleet(dt, nowSec, o.snapshotTopBars(), rs, func(m *FleetMember) (float64, float64, bool) {
+		if hasCursor && o.pool.dragging == nil {
+			if w := o.pool.byKey[m.Key]; w != nil {
+				lx, ly := w.physToLogical(pt.X, pt.Y)
+				return lx, ly, true
+			}
 		}
-		m.Actor.SetExternalStatus(externalStatusForWinMember(m, prim, st.GeekCompanionEnabled, rs.Status))
-		if w := o.pool.byKey[m.Key]; w != nil && hasCursor && o.pool.dragging == nil {
-			lx, ly := w.physToLogical(pt.X, pt.Y)
-			m.Actor.UpdateCursor(lx, ly, nowSec)
-		}
-		m.Actor.Step(dt, nowSec, st.Roam, st.Temperament)
-	}
-
-	o.fleet.ApplySteadyAntiOverlap(nowSec)
-
+		return 0, 0, false
+	})
 	if pls, ok := o.fleet.FlushDuePlacements(nowT); ok {
-		o.enqueuePlacementSave(pls)
+		o.EnqueuePlacementSave(pls)
 	}
-
-	hudAnim := o.hudTracker.IsAnimating(nowT)
-	hudDue := o.hudTracker.PollDue(rs, nowT)
-	interactive, highFreq, anyDirty := o.fleetMotionFlags(nowT)
-	o.ensureTimer(uint32(FrameIntervalMsForMotion(st.PowerSaverFps, interactive, highFreq || hudAnim)))
-	if anyDirty || interactive || hudAnim || hudDue {
+	iv, shouldRender, _ := o.EvalTickCadence(rs, nowT, o.pool != nil && o.pool.dragging != nil)
+	o.ensureTimer(uint32(iv))
+	if shouldRender {
 		o.renderScene(rs, nowT, false)
 	}
 }
@@ -869,33 +539,28 @@ func (o *OverlayHost) renderScene(rs RenderSnapshot, nowT time.Time, forceCats b
 		return
 	}
 	nowSec := float64(nowT.UnixNano()) / 1e9
-	vr := o.virtualRect
-	if vr.Right <= vr.Left || vr.Bottom <= vr.Top {
-		vr = getVirtualScreenRect()
-		o.virtualRect = vr
+	if o.virtualRect.Right <= o.virtualRect.Left || o.virtualRect.Bottom <= o.virtualRect.Top {
+		o.virtualRect = getVirtualScreenRect()
 	}
 	for _, m := range o.fleet.Members {
 		if m != nil {
 			if w := o.pool.byKey[m.Key]; w != nil {
-				w.render(nowSec, rs.Settings.Temperament, vr, forceCats)
+				w.render(nowSec, rs.Settings.Temperament, o.virtualRect, forceCats)
 			}
 		}
 	}
 
 	prim := o.fleet.PrimaryMember()
-	primDPI := 1.0
+	primDPI, hasPrim := 1.0, false
 	var primPose PetPose
 	var primBounds logicalBounds
-	hasPrim := false
 	if prim != nil && prim.Actor != nil {
 		if pw := o.pool.byKey[prim.Key]; pw != nil {
 			primDPI = sanitizeDPIScale(pw.dpi)
 			if !pw.hasPose {
 				pw.refreshLogicalPose(nowSec, rs.Settings.Temperament)
 			}
-			primPose = pw.lastLogicalPose
-			primBounds = pw.lastLogicalBounds
-			hasPrim = true
+			primPose, primBounds, hasPrim = pw.lastLogicalPose, pw.lastLogicalBounds, true
 		}
 	}
 	pal := o.currentGlassPalette(nowSec, primDPI)
@@ -904,12 +569,11 @@ func (o *OverlayHost) renderScene(rs RenderSnapshot, nowT time.Time, forceCats b
 		playWindowsAttentionChime()
 	}
 	if o.hudWin != nil {
-		if !hasPrim || !vm.Visible || vm.Mode == HUDModeNone {
+		if !hasPrim || !isHUDViewVisible(vm) {
 			o.hudWin.hide()
 			_ = o.syncHUDTextResources(primDPI, false)
 		} else {
-			fonts := o.syncHUDTextResources(primDPI, true)
-			o.hudWin.present(vm, prim, primPose, primBounds, primDPI, pal, fonts)
+			o.hudWin.present(vm, prim, primPose, primBounds, primDPI, pal, o.syncHUDTextResources(primDPI, true))
 		}
 	}
 }
@@ -922,34 +586,35 @@ func (o *OverlayHost) syncDraggingCatMonitor(w *winCatWindow, pt winPoint) {
 	if math.Abs(mon.DPIScale-w.dpi) > 1e-4 {
 		rescaleActorForDPIChange(w.member.Actor, w.dpi, mon.DPIScale)
 	}
-	w.dpi = sanitizeDPIScale(mon.DPIScale)
-	w.dispID = mon.ID
-	w.member.EffectiveDisplayID = mon.ID
-	w.member.SoftFallbackToPrimary = false
+	w.dpi, w.dispID = sanitizeDPIScale(mon.DPIScale), mon.ID
+	w.member.EffectiveDisplayID, w.member.SoftFallbackToPrimary = mon.ID, false
 	wl, wt, wr, wb := physRectToLogical(mon.Work.Left, mon.Work.Top, mon.Work.Right, mon.Work.Bottom, w.dpi)
 	w.member.Actor.UpdateDragWorkArea(wl, wt, wr, wb)
 }
 
-func (o *OverlayHost) onCatPointerDown(w *winCatWindow) {
+func (o *OverlayHost) hitOpaqueCatCursor(w *winCatWindow) (winPoint, float64, float64, bool) {
 	if o.isHidden || o.isLocked || w == nil || w.member == nil || w.member.Actor == nil {
-		return
+		return winPoint{}, 0, 0, false
 	}
 	pt, ok := getCursorScreenPos()
 	if !ok {
-		return
+		return winPoint{}, 0, 0, false
 	}
 	lx, ly := w.physToLogical(pt.X, pt.Y)
-	if !w.hitTestOpaque(lx, ly) {
-		return
+	return pt, lx, ly, w.hitTestOpaque(lx, ly)
+}
+
+func (o *OverlayHost) onCatPointerDown(w *winCatWindow) {
+	if pt, lx, ly, ok := o.hitOpaqueCatCursor(w); ok {
+		o.pool.dragging = w
+		w.member.Actor.PointerDown(lx, ly, nowSeconds())
+		if w.member.Actor.State == StateHeld {
+			o.syncDraggingCatMonitor(w, pt)
+		}
+		procSetCapture.Call(w.hwnd)
+		o.ensureTimer(16)
+		o.renderScene(o.ctrl.RenderState(), time.Now(), false)
 	}
-	o.pool.dragging = w
-	w.member.Actor.PointerDown(lx, ly, nowSeconds())
-	if w.member.Actor.State == StateHeld {
-		o.syncDraggingCatMonitor(w, pt)
-	}
-	procSetCapture.Call(w.hwnd)
-	o.ensureTimer(16)
-	o.renderScene(o.ctrl.RenderState(), time.Now(), false)
 }
 
 func (o *OverlayHost) onCatPointerMove(w *winCatWindow) {
@@ -960,8 +625,7 @@ func (o *OverlayHost) onCatPointerMove(w *winCatWindow) {
 	if !ok {
 		return
 	}
-	nowSec := nowSeconds()
-	actor := w.member.Actor
+	nowSec, actor := nowSeconds(), w.member.Actor
 	if o.pool.dragging != w {
 		if o.pool.dragging == nil {
 			lx, ly := w.physToLogical(pt.X, pt.Y)
@@ -990,8 +654,7 @@ func (o *OverlayHost) onCatPointerUp(w *winCatWindow, releaseCap bool) {
 		return
 	}
 	nowT := time.Now()
-	nowSec := float64(nowT.UnixNano()) / 1e9
-	actor := w.member.Actor
+	nowSec, actor := float64(nowT.UnixNano())/1e9, w.member.Actor
 	wasHeld := actor != nil && actor.State == StateHeld
 	if pt, ok := getCursorScreenPos(); ok && actor != nil {
 		if wasHeld {
@@ -1008,35 +671,16 @@ func (o *OverlayHost) onCatPointerUp(w *winCatWindow, releaseCap bool) {
 		procReleaseCapture.Call()
 	}
 	if wasHeld && actor != nil {
-		o.fleet.MarkManualPerch(w.key, actor.OnWindowPerch)
 		cw, _ := actor.DisplaySize()
-		for _, other := range o.fleet.Members {
-			if other != nil && other != w.member && other.Actor != nil && other.EffectiveDisplayID == w.member.EffectiveDisplayID {
-				if math.Abs(other.Actor.X-actor.X) <= cw*0.85 && math.Abs(other.Actor.Y-actor.Y) <= 24.0 {
-					o.fleet.RecordCuddle(w.key, other.Key, nowSec)
-				}
-			}
-		}
-		o.fleet.MarkAnchorDirty(nowT)
+		o.RecordManualDrop(w.member, cw*0.85, 24.0, nowSec, nowT)
 	}
 	o.ensureTimer(16)
 	o.renderScene(o.ctrl.RenderState(), nowT, true)
 }
 
 func (o *OverlayHost) onCatRightClick(w *winCatWindow) {
-	if o.isHidden || o.isLocked || w == nil {
-		return
-	}
-	pt, ok := getCursorScreenPos()
-	if !ok {
-		return
-	}
-	lx, ly := w.physToLogical(pt.X, pt.Y)
-	if !w.hitTestOpaque(lx, ly) {
-		return
-	}
-	if w.member != nil && w.member.Actor != nil {
+	if pt, _, _, ok := o.hitOpaqueCatCursor(w); ok {
 		w.member.Actor.LastInteractAt = nowSeconds()
+		o.showContextMenu(pt.X, pt.Y, w.key)
 	}
-	o.showContextMenu(pt.X, pt.Y, w.key)
 }

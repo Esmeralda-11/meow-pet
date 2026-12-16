@@ -307,21 +307,79 @@ func TestV2ToV3MigrationMutePreservationWorkshopAndMCPModes(t *testing.T) {
 	t.Setenv("MEOW_PET_HOME", home)
 	t.Setenv("MEOW_DISABLE_UPDATE_CHECK", "1")
 	t.Setenv("MEOW_MCP_NO_AUTOSTART", "1")
+	settingsFile := filepath.Join(home, "settings.json")
 
-	v2JSON := `{"settingsVersion":2,"packId":"dahei","variantId":"dahei","geekCompanionEnabled":false,"showStatusPill":true,"showSpeechBubble":false,"powerSaverFps":24}`
-	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(v2JSON), 0o644); err != nil {
+	assertCleanV4Disk := func(label string) {
+		t.Helper()
+		rawBytes, err := os.ReadFile(settingsFile)
+		if err != nil {
+			t.Fatalf("%s: read settings.json: %v", label, err)
+		}
+		var rawMap map[string]any
+		if err := json.Unmarshal(rawBytes, &rawMap); err != nil {
+			t.Fatalf("%s: unmarshal settings.json: %v", label, err)
+		}
+		if _, hasP := rawMap["packId"]; hasP {
+			t.Fatalf("%s: v4 settings.json must not retain legacy packId: %s", label, string(rawBytes))
+		}
+		if _, hasV := rawMap["variantId"]; hasV {
+			t.Fatalf("%s: v4 settings.json must not retain legacy variantId: %s", label, string(rawBytes))
+		}
+		if rawMap["settingsVersion"] != float64(4) {
+			t.Fatalf("%s: expected settingsVersion=4 on disk, got %v", label, rawMap["settingsVersion"])
+		}
+	}
+
+	// 1) v1（无 settingsVersion，仅含 packId/variantId）一次性平滑迁移至 v4 且零丢猫
+	v1JSON := `{"packId":"legacy-pack","variantId":"mimi","powerSaverFps":24,"roam":"off"}`
+	if err := os.WriteFile(settingsFile, []byte(v1JSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ps := NewPackStore()
+	migV1 := ps.LoadSettings()
+	if migV1.SettingsVersion != 4 || migV1.PowerSaverFps != 60 || migV1.Roam != "off" ||
+		len(migV1.ActiveCats) != 1 || CatKey(migV1.PrimaryCat().PackID, migV1.PrimaryCat().VariantID) != "legacy-pack/mimi" {
+		t.Fatalf("v1->v4 migration unexpected settings: %+v", migV1)
+	}
+	assertCleanV4Disk("v1->v4")
+
+	// 2) v2（仅含 packId/variantId，用户设过 powerSaverFps=24）迁移至 v4
+	v2JSON := `{"settingsVersion":2,"packId":"dahei","variantId":"dahei","geekCompanionEnabled":false,"showStatusPill":true,"showSpeechBubble":false,"powerSaverFps":24}`
+	if err := os.WriteFile(settingsFile, []byte(v2JSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	mig := ps.LoadSettings()
-	if mig.SettingsVersion != 3 || !mig.GeekCompanionEnabled || mig.ShowStatusPill || !mig.ShowSpeechBubble || mig.PowerSaverFps != 24 || len(mig.ActiveCats) != 1 {
-		t.Fatalf("v2->v3 migration unexpected settings: %+v", mig)
+	if mig.SettingsVersion != 4 || !mig.GeekCompanionEnabled || mig.ShowStatusPill || !mig.ShowSpeechBubble || mig.PowerSaverFps != 24 ||
+		len(mig.ActiveCats) != 1 || CatKey(mig.PrimaryCat().PackID, mig.PrimaryCat().VariantID) != "dahei/dahei" {
+		t.Fatalf("v2->v4 migration unexpected settings: %+v", mig)
 	}
-	mig.GeekCompanionEnabled = false
-	_ = ps.SaveSettings(mig)
-	if again := ps.LoadSettings(); again.SettingsVersion != 3 || again.GeekCompanionEnabled {
-		t.Fatalf("v3 user manual mute GeekCompanionEnabled=false must be preserved on reload: %+v", again)
+	assertCleanV4Disk("v2->v4")
+
+	// 3) v3（含旧双轨 packId/variantId + 完整多猫 activeCats 排布与用户手动静音）无损迁移至 v4，且纯净 v4 二次读盘不额外写盘
+	v3JSON := `{"settingsVersion":3,"packId":"home-cats","variantId":"nuomi","geekCompanionEnabled":false,"powerSaverFps":24,"activeCats":[{"packId":"dahei","variantId":"dahei","primary":false,"displayId":"disp-2","anchorX":0.32,"anchorY":0.88},{"packId":"home-cats","variantId":"nuomi","primary":true,"anchorX":0.76,"anchorY":1.0}]}`
+	if err := os.WriteFile(settingsFile, []byte(v3JSON), 0o644); err != nil {
+		t.Fatal(err)
 	}
+	migV3 := ps.LoadSettings()
+	if migV3.SettingsVersion != 4 || migV3.GeekCompanionEnabled || len(migV3.ActiveCats) != 2 ||
+		CatKey(migV3.PrimaryCat().PackID, migV3.PrimaryCat().VariantID) != "home-cats/nuomi" ||
+		migV3.ActiveCats[0].DisplayID != "disp-2" || math.Abs(migV3.ActiveCats[0].AnchorX-0.32) > 1e-6 {
+		t.Fatalf("v3->v4 multi-cat migration unexpected settings: %+v", migV3)
+	}
+	assertCleanV4Disk("v3->v4")
+
+	pastTime := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(settingsFile, pastTime, pastTime); err != nil {
+		t.Fatal(err)
+	}
+	if again := ps.LoadSettings(); again.SettingsVersion != 4 || again.GeekCompanionEnabled || len(again.ActiveCats) != 2 {
+		t.Fatalf("clean v4 reload unexpected settings: %+v", again)
+	}
+	if stInfo, err := os.Stat(settingsFile); err != nil || !stInfo.ModTime().Equal(pastTime) {
+		t.Fatalf("clean v4 LoadSettings must not rewrite disk: err=%v mtime=%v want=%v", err, stInfo.ModTime(), pastTime)
+	}
+
+	_ = ps.SaveSettings(DefaultPetSettings())
 
 	ctrl := NewAppController(17993, true)
 	defer ctrl.QuitApplication()
@@ -344,7 +402,7 @@ func TestV2ToV3MigrationMutePreservationWorkshopAndMCPModes(t *testing.T) {
 	}
 
 	postWorkshop("糯米", "nuomi", true)
-	if st1 := ctrl.StateSnapshot().Settings; len(st1.ActiveCats) != 2 || st1.PackID != "home-cats" || st1.VariantID != "nuomi" {
+	if st1 := ctrl.StateSnapshot().Settings; len(st1.ActiveCats) != 2 || st1.PrimaryCat().PackID != "home-cats" || st1.PrimaryCat().VariantID != "nuomi" {
 		t.Fatalf("finishPackMutation activate=true must incrementally add cat without kicking dahei: %+v", st1.ActiveCats)
 	}
 	postWorkshop("芝麻", "zhima", false)
@@ -368,7 +426,7 @@ func TestV2ToV3MigrationMutePreservationWorkshopAndMCPModes(t *testing.T) {
 	}
 	mustMCP("meow_pet_switch_cat", map[string]any{"name": "芝麻", "mode": "remove"})
 	mustMCP("meow_pet_switch_cat", map[string]any{"name": "芝麻", "mode": "add"})
-	if stAfterAdd := ctrl.StateSnapshot().Settings; !stAfterAdd.PetHidden || len(stAfterAdd.ActiveCats) != 3 || stAfterAdd.VariantID != "nuomi" {
+	if stAfterAdd := ctrl.StateSnapshot().Settings; !stAfterAdd.PetHidden || len(stAfterAdd.ActiveCats) != 3 || stAfterAdd.PrimaryCat().VariantID != "nuomi" {
 		t.Fatalf("MCP mode=add without petHidden must preserve PetHidden=true and keep primary=nuomi: %+v", stAfterAdd)
 	}
 
@@ -382,7 +440,7 @@ func TestV2ToV3MigrationMutePreservationWorkshopAndMCPModes(t *testing.T) {
 	}
 
 	mustMCP("meow_pet_switch_cat", map[string]any{"name": "大黑", "mode": "replace"})
-	if len(ctrl.StateSnapshot().Settings.ActiveCats) != 1 || ctrl.StateSnapshot().Settings.PackID != "dahei" {
+	if len(ctrl.StateSnapshot().Settings.ActiveCats) != 1 || ctrl.StateSnapshot().Settings.PrimaryCat().PackID != "dahei" {
 		t.Fatalf("MCP mode=replace must leave sole primary cat dahei: %+v", ctrl.StateSnapshot().Settings.ActiveCats)
 	}
 	if _, err := executeMCPTool(17993, "meow_pet_switch_cat", map[string]any{"name": "大黑", "mode": "remove"}); err == nil {

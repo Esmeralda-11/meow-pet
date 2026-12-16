@@ -86,22 +86,38 @@ iconutil -c icns "${ICONSET}" -o "${RES_DIR}/AppIcon.icns"
 # 3. 本地 Ad-hoc 签名确保 Apple Silicon 校验通过
 codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
 
-# 4. 随包中文说明（ASCII 文件名确保跨平台解压零乱码）
+# 4. 随包中文说明（统一从 scripts/README-CN.txt.tmpl 渲染，ASCII 文件名确保跨平台解压零乱码）
 PKG_ROOT="${STAGE_DIR}/pkg"
 mkdir -p "${PKG_ROOT}"
 mv "${APP_DIR}" "${PKG_ROOT}/MeowPet.app"
-cat > "${PKG_ROOT}/README-CN.txt" <<'README'
-MeowPet 2.0 (macOS 通用原生版 · 支持 Apple Silicon 与 Intel Mac)
+MEOW_REPO_ROOT="${REPO_ROOT}" MEOW_APP_VERSION="${APP_VERSION}" MEOW_README_OUT="${PKG_ROOT}/README-CN.txt" node --input-type=module - <<'EOF'
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-【如何使用】
-1. 把 MeowPet.app 拖进「应用程序」文件夹，双击打开即可在桌面看到猫宠（零 Python / 零 Node.js）。
-2. 首次打开若 macOS 提示“无法验证开发者”：
-   - 在访达中右键点击 MeowPet.app → 选择「打开」→ 再次点「打开」；
-   - 若仍提示，前往「系统设置 → 隐私与安全性」底部点一次「仍要打开」。
-3. 右键猫咪或点击顶部状态栏图标：切换猫咪、打开「猫咪工坊」变出自家小猫、放回桌面角落、隐藏/显示或退出。
-4. 变出自家猫咪只需 1 张 AI 全身立绘（拖入或粘贴即自动变活，无需任何抠图操作）。
-5. 你的私人猫咪与设置保存在 ~/.meow-pet/packs/，后续升级替换 MeowPet.app 不会丢失任何猫咪。
-README
+const repoRoot = process.env.MEOW_REPO_ROOT;
+const { renderPackageReadme } = await import(
+  pathToFileURL(path.join(repoRoot, 'scripts', 'stage-windows-package.mjs')).href
+);
+
+const installSteps = [
+  '1. 把 MeowPet.app 拖进「应用程序」文件夹，双击打开即可在桌面看到猫宠（零 Python / 零 Node.js）。',
+  '2. 首次打开若 macOS 提示“无法验证开发者”：',
+  '   - 在访达中按住 Control 键（或右键）点击 MeowPet.app → 选择「打开」→ 再次点「打开」；',
+  '   - 若仍提示，前往「系统设置 → 隐私与安全性」底部点一次「仍要打开」。',
+].join('\n');
+
+const content = renderPackageReadme({
+  templatePath: path.join(repoRoot, 'scripts', 'README-CN.txt.tmpl'),
+  appVersion: process.env.MEOW_APP_VERSION,
+  platformHeader: 'macOS 通用原生版 · 支持 Apple Silicon 与 Intel Mac',
+  installSteps,
+  unlockHotkey: 'Option+Shift+W（⌥⇧W）',
+  dataDir: '~/.meow-pet/',
+  eol: '\n',
+});
+fs.writeFileSync(process.env.MEOW_README_OUT, content, 'utf8');
+EOF
 
 ZIP_NAME="MeowPet-macOS-${ARCH_MODE}.zip"
 rm -rf "${OUT_DIR}/MeowPet.app" "${OUT_DIR}/${ZIP_NAME}"

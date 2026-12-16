@@ -1,0 +1,18 @@
+{
+  // OpenCode 本地 MCP 服务配置示例（合并至 ~/.config/opencode/opencode.json）
+  // 注意：OpenCode 顶层字段为 "mcp"，采用 command 数组与 environment 对象
+  "mcp": {
+    "meowpet": {
+      "type": "local",
+      "command": [
+        "/Applications/MeowPet.app/Contents/MacOS/MeowPet",
+        "mcp"
+      ],
+      "enabled": true,
+      "environment": {
+        "MEOW_PET_CLIENT": "opencode",
+        "MEOW_PET_PORT": "17920"
+      }
+    }
+  }
+}

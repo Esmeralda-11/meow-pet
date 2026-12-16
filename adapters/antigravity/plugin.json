@@ -3,7 +3,8 @@
   "displayName": "MeowPet",
   "version": "2.0.0",
   "description": "在电脑桌角养一只陪你办公的小猫：支持传自家猫咪照片做成桌面伙伴，也能按需联动 AI 工作状态。",
-  "logo": "assets/logo.png",
+  "mcpServers": "./mcp_config.json",
+  "hooks": "./hooks.json",
   "suggestedPrompts": [
     "/meow-pet 启动喵宠或打开猫咪工坊",
     "让桌面上的大黑冒个气泡跟我打个招呼",

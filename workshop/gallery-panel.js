@@ -28,18 +28,12 @@ export function normalizeActiveCats(settings) {
     }
     if (out.length > 0) {
       let primaryIdx = out.findIndex((c) => c.primary);
-      if (primaryIdx < 0) {
-        const [fbPack, fbVar] = [String(settings?.packId || '').trim(), String(settings?.variantId || '').trim()];
-        if (fbPack && fbVar) primaryIdx = out.findIndex((c) => c.packId === fbPack && c.variantId === fbVar);
-        if (primaryIdx < 0) primaryIdx = 0;
-      }
+      if (primaryIdx < 0) primaryIdx = 0;
       out.forEach((c, idx) => { c.primary = idx === primaryIdx; });
       return out;
     }
   }
-  const packId = String(settings?.packId || 'dahei').trim() || 'dahei';
-  const variantId = String(settings?.variantId || 'dahei').trim() || 'dahei';
-  return [{ packId, variantId, primary: true }];
+  return [{ packId: 'dahei', variantId: 'dahei', primary: true }];
 }
 
 function pickNextDeskAnchor(activeCats) {

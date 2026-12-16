@@ -45,6 +45,14 @@ func (c *AtlasCache) nextSeqLocked() uint64 {
 	return c.seq
 }
 
+func (c *AtlasCache) dropKeyLocked(key string) {
+	delete(c.entries, key)
+	if call, ok := c.inflight[key]; ok {
+		call.valid = false
+		delete(c.inflight, key)
+	}
+}
+
 func (c *AtlasCache) Load(packID, variantID string, loader func() *SpriteAtlas) *SpriteAtlas {
 	if c == nil {
 		if loader != nil {
@@ -109,15 +117,13 @@ func (c *AtlasCache) SetPinned(keys []string) {
 
 func (c *AtlasCache) evictStandbyLocked() {
 	for {
-		standby, victimKey := 0, ""
-		var victimSeq uint64
+		standby, victimKey, victimSeq := 0, "", uint64(0)
 		for k, ent := range c.entries {
-			if c.pinned[k] {
-				continue
-			}
-			standby++
-			if victimKey == "" || ent.seq < victimSeq {
-				victimKey, victimSeq = k, ent.seq
+			if !c.pinned[k] {
+				standby++
+				if victimKey == "" || ent.seq < victimSeq {
+					victimKey, victimSeq = k, ent.seq
+				}
 			}
 		}
 		if standby <= MaxStandbyAtlases || victimKey == "" {
@@ -128,53 +134,42 @@ func (c *AtlasCache) evictStandbyLocked() {
 }
 
 func (c *AtlasCache) InvalidateKey(packID, variantID string) {
-	if c == nil {
-		return
-	}
-	key := normalizeAtlasKey(packID, variantID)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.entries, key)
-	if call, ok := c.inflight[key]; ok {
-		call.valid = false
-		delete(c.inflight, key)
+	if c != nil {
+		c.mu.Lock()
+		c.dropKeyLocked(normalizeAtlasKey(packID, variantID))
+		c.mu.Unlock()
 	}
 }
 
 func (c *AtlasCache) InvalidatePack(packID string) {
-	if c == nil {
-		return
-	}
 	prefix := strings.TrimSpace(packID) + "/"
-	if prefix == "/" {
+	if c == nil || prefix == "/" {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for k := range c.entries {
 		if strings.HasPrefix(k, prefix) {
-			delete(c.entries, k)
+			c.dropKeyLocked(k)
 		}
 	}
-	for k, call := range c.inflight {
+	for k := range c.inflight {
 		if strings.HasPrefix(k, prefix) {
-			call.valid = false
-			delete(c.inflight, k)
+			c.dropKeyLocked(k)
 		}
 	}
 }
 
 func (c *AtlasCache) CachedIDs() map[uint64]bool {
-	if c == nil {
-		return map[uint64]bool{}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make(map[uint64]bool, len(c.entries))
-	for _, ent := range c.entries {
-		if ent != nil && ent.atlas != nil && ent.atlas.AtlasID > 0 {
-			out[ent.atlas.AtlasID] = true
+	out := make(map[uint64]bool)
+	if c != nil {
+		c.mu.Lock()
+		for _, ent := range c.entries {
+			if ent != nil && ent.atlas != nil && ent.atlas.AtlasID > 0 {
+				out[ent.atlas.AtlasID] = true
+			}
 		}
+		c.mu.Unlock()
 	}
 	return out
 }
@@ -190,8 +185,7 @@ func (a *SpriteAtlas) buildHitMaskLocked() {
 	}
 	mask := make([]byte, (w*h+7)/8)
 	for y := 0; y < h; y++ {
-		rowOff := (b.Min.Y + y) * a.sheet.Stride
-		baseBit := y * w
+		rowOff, baseBit := (b.Min.Y+y)*a.sheet.Stride, y*w
 		for x := 0; x < w; x++ {
 			if a.sheet.Pix[rowOff+(b.Min.X+x)*4+3] >= 18 {
 				bit := baseBit + x
@@ -210,23 +204,28 @@ func (a *SpriteAtlas) BuildHitMask() {
 	}
 }
 
+func (a *SpriteAtlas) trayCellRectLocked() image.Rectangle {
+	if a == nil || a.sheet == nil {
+		return image.Rectangle{}
+	}
+	b, cw, ch := a.sheet.Bounds(), max(1, a.CellW), max(1, a.CellH)
+	r0, c0 := a.ResolveNonEmptyCell(0, 0)
+	x0, y0 := b.Min.X+c0*cw, b.Min.Y+r0*ch
+	return image.Rect(x0, y0, min(b.Max.X, x0+cw), min(b.Max.Y, y0+ch))
+}
+
 func (a *SpriteAtlas) cacheTrayCellLocked() {
 	if a == nil || a.trayCell != nil || a.sheet == nil {
 		return
 	}
-	b := a.sheet.Bounds()
-	cw, ch := maxInt(1, a.CellW), maxInt(1, a.CellH)
-	r0, c0 := a.ResolveNonEmptyCell(0, 0)
-	x0, y0 := b.Min.X+c0*cw, b.Min.Y+r0*ch
-	x1, y1 := minInt(b.Max.X, x0+cw), minInt(b.Max.Y, y0+ch)
-	if x1 <= x0 || y1 <= y0 {
+	rc := a.trayCellRectLocked()
+	if rc.Empty() {
 		return
 	}
-	cell := image.NewNRGBA(image.Rect(0, 0, x1-x0, y1-y0))
-	for y := 0; y < y1-y0; y++ {
-		sOff := (y0+y-b.Min.Y)*a.sheet.Stride + (x0-b.Min.X)*4
-		dOff := y * cell.Stride
-		copy(cell.Pix[dOff:dOff+(x1-x0)*4], a.sheet.Pix[sOff:sOff+(x1-x0)*4])
+	b, cell := a.sheet.Bounds(), image.NewNRGBA(image.Rect(0, 0, rc.Dx(), rc.Dy()))
+	for y := 0; y < rc.Dy(); y++ {
+		sOff, dOff := (rc.Min.Y+y-b.Min.Y)*a.sheet.Stride+(rc.Min.X-b.Min.X)*4, y*cell.Stride
+		copy(cell.Pix[dOff:dOff+rc.Dx()*4], a.sheet.Pix[sOff:sOff+rc.Dx()*4])
 	}
 	a.trayCell = cell
 }
@@ -243,24 +242,17 @@ func (a *SpriteAtlas) TraySourceCell() (*image.NRGBA, image.Rectangle) {
 	if a.sheet == nil {
 		return nil, image.Rectangle{}
 	}
-	b := a.sheet.Bounds()
-	cw, ch := maxInt(1, a.CellW), maxInt(1, a.CellH)
-	r0, c0 := a.ResolveNonEmptyCell(0, 0)
-	x0, y0 := b.Min.X+c0*cw, b.Min.Y+r0*ch
-	return a.sheet, image.Rect(x0, y0, minInt(b.Max.X, x0+cw), minInt(b.Max.Y, y0+ch))
+	return a.sheet, a.trayCellRectLocked()
 }
 
 func (a *SpriteAtlas) ReleaseSheetAfterGPUUpload() {
-	if a == nil {
-		return
+	if a != nil {
+		a.mu.Lock()
+		a.buildHitMaskLocked()
+		a.cacheTrayCellLocked()
+		a.sheet, a.frameCache, a.frameOrder = nil, nil, nil
+		a.mu.Unlock()
 	}
-	a.mu.Lock()
-	a.buildHitMaskLocked()
-	a.cacheTrayCellLocked()
-	a.sheet = nil
-	a.frameCache = nil
-	a.frameOrder = nil
-	a.mu.Unlock()
 }
 
 func (a *SpriteAtlas) TrimFrameCache(keepMax int) {
@@ -272,9 +264,6 @@ func (a *SpriteAtlas) TrimFrameCache(keepMax int) {
 	if keepMax <= 0 {
 		clear(a.frameCache)
 		a.frameOrder = a.frameOrder[:0]
-		return
-	}
-	if len(a.frameCache) <= keepMax {
 		return
 	}
 	if len(a.frameOrder) > keepMax {
@@ -297,8 +286,7 @@ func premultiplyNRGBAToRGBA(src *image.NRGBA) ([]byte, int, int) {
 	if src == nil {
 		return nil, 0, 0
 	}
-	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
 	if w <= 0 || h <= 0 {
 		return nil, 0, 0
 	}
@@ -307,13 +295,9 @@ func premultiplyNRGBAToRGBA(src *image.NRGBA) ([]byte, int, int) {
 		sRow, dRow := y*src.Stride, y*w*4
 		for x := 0; x < w; x++ {
 			si, di := sRow+x*4, dRow+x*4
-			sa := uint32(src.Pix[si+3])
-			if sa == 0 {
-				continue
-			}
-			if sa == 255 {
-				dst[di+0], dst[di+1], dst[di+2], dst[di+3] = src.Pix[si+0], src.Pix[si+1], src.Pix[si+2], 255
-			} else {
+			if sa := uint32(src.Pix[si+3]); sa == 255 {
+				copy(dst[di:di+4], src.Pix[si:si+4])
+			} else if sa > 0 {
 				dst[di+0] = uint8((uint32(src.Pix[si+0])*sa + 127) / 255)
 				dst[di+1] = uint8((uint32(src.Pix[si+1])*sa + 127) / 255)
 				dst[di+2] = uint8((uint32(src.Pix[si+2])*sa + 127) / 255)
@@ -331,11 +315,11 @@ func (a *SpriteAtlas) GPUPremulSheet() (rgba []byte, imgW, imgH, cols, rows, cel
 	a.mu.Lock()
 	sheet := a.sheet
 	a.mu.Unlock()
-	if sheet == nil {
+	buf, w, h := premultiplyNRGBAToRGBA(sheet)
+	if len(buf) == 0 {
 		return nil, 0, 0, 0, 0, 0, 0
 	}
-	buf, w, h := premultiplyNRGBAToRGBA(sheet)
-	return buf, w, h, maxInt(1, a.Cols), maxInt(1, a.Rows), a.CellW, a.CellH
+	return buf, w, h, max(1, a.Cols), max(1, a.Rows), a.CellW, a.CellH
 }
 
 func (a *SpriteAtlas) HitTestPoseOpaque(pose PetPose, px, py float64) bool {
@@ -365,21 +349,17 @@ func (a *SpriteAtlas) HitTestPoseOpaque(pose PetPose, px, py float64) bool {
 	if pose.Mirrored {
 		u = 1.0 - u
 	}
-	row, col := clampInt(pose.Row, 0, a.Rows-1), clampInt(pose.Col, 0, a.Cols-1)
-	lx := col*a.CellW + clampInt(int(u*float64(a.CellW)), 0, maxInt(0, a.CellW-1))
-	ly := row*a.CellH + clampInt(int(v*float64(a.CellH)), 0, maxInt(0, a.CellH-1))
+	lx := clampInt(pose.Col, 0, a.Cols-1)*a.CellW + clampInt(int(u*float64(a.CellW)), 0, max(0, a.CellW-1))
+	ly := clampInt(pose.Row, 0, a.Rows-1)*a.CellH + clampInt(int(v*float64(a.CellH)), 0, max(0, a.CellH-1))
 	if len(mask) > 0 && mw > 0 && mh > 0 {
 		if lx < 0 || lx >= mw || ly < 0 || ly >= mh {
 			return false
 		}
 		bit := ly*mw + lx
-		byteIdx := bit >> 3
-		return byteIdx >= 0 && byteIdx < len(mask) && (mask[byteIdx]&(1<<uint(bit&7))) != 0
+		return (bit>>3) < len(mask) && (mask[bit>>3]&(1<<uint(bit&7))) != 0
 	}
 	b := sheet.Bounds()
 	sx, sy := b.Min.X+lx, b.Min.Y+ly
-	if sx < b.Min.X || sx >= b.Max.X || sy < b.Min.Y || sy >= b.Max.Y {
-		return false
-	}
-	return sheet.Pix[(sy-b.Min.Y)*sheet.Stride+(sx-b.Min.X)*4+3] >= 18
+	return sx >= b.Min.X && sx < b.Max.X && sy >= b.Min.Y && sy < b.Max.Y &&
+		sheet.Pix[(sy-b.Min.Y)*sheet.Stride+(sx-b.Min.X)*4+3] >= 18
 }

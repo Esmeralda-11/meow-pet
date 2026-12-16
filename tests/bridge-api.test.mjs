@@ -152,6 +152,13 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.equal(initSt.status, 200);
     assert.equal(initSt.json.ok, true);
     assert.ok(initSt.json.packs.some((p) => p.id === 'dahei'), '猫包列表必须包含内置 dahei');
+    assert.equal(initSt.json.settings.settingsVersion, 4, '默认设置版本应升级为 v4');
+    assert.equal('packId' in initSt.json.settings, false, 'v4 settings 不应再暴露双轨 packId');
+    assert.equal('variantId' in initSt.json.settings, false, 'v4 settings 不应再暴露双轨 variantId');
+    assert.ok(Array.isArray(initSt.json.settings.activeCats) && initSt.json.settings.activeCats.length >= 1);
+    const initPrimary = initSt.json.settings.activeCats.find((c) => c.primary) || initSt.json.settings.activeCats[0];
+    assert.equal(initPrimary.packId, 'dahei');
+    assert.equal(initPrimary.variantId, 'dahei');
 
     // 携带已淘汰旧设置字段请求 POST /api/settings 时必须静默忽略且不报错，/api/state 不再暴露已移除字段
     const hideRes = await rawRequest(port, 'POST', '/api/settings', {
@@ -165,10 +172,11 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.equal(hideRes.status, 200);
     const stHidden = await rawRequest(port, 'GET', '/api/state');
     assert.equal(stHidden.json.settings.petHidden, true);
+    assert.equal(stHidden.json.settings.settingsVersion, 4);
     for (const removedTop of ['telemetry', 'subagents', 'pendingApprovals']) {
       assert.equal(removedTop in stHidden.json, false, `/api/state 不应包含已移除顶层字段: ${removedTop}`);
     }
-    for (const removedSetting of ['subagentScale', 'showTelemetryBar', 'showSubagentHud', 'showSubagentName', 'showSubagentProgress', 'showSubagentBar', 'safetyGateEnabled', 'interceptRiskyOnly', 'interceptAllCommands']) {
+    for (const removedSetting of ['packId', 'variantId', 'subagentScale', 'showTelemetryBar', 'showSubagentHud', 'showSubagentName', 'showSubagentProgress', 'showSubagentBar', 'safetyGateEnabled', 'interceptRiskyOnly', 'interceptAllCommands']) {
       assert.equal(removedSetting in stHidden.json.settings, false, `/api/state.settings 不应包含已移除字段: ${removedSetting}`);
     }
 
@@ -250,14 +258,22 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.ok(itPack);
     assert.equal(itPack.variants.find((v) => v.id === 'cat-one')?.name, '改名猫');
 
-    await rawRequest(port, 'POST', '/api/settings', { packId: 'dahei', variantId: 'dahei' });
+    // POST /api/settings 兼容外部单猫补丁输入（折叠进 activeCats 主猫且不回写旧双轨字段）
+    const compatPatch = await rawRequest(port, 'POST', '/api/settings', { packId: 'dahei', variantId: 'dahei' });
+    assert.equal(compatPatch.status, 200);
+    assert.equal('packId' in (compatPatch.json?.settings || {}), false);
+    const compatPrim = compatPatch.json?.settings?.activeCats?.find((c) => c.primary);
+    assert.equal(compatPrim?.packId, 'dahei');
+    assert.equal(compatPrim?.variantId, 'dahei');
+
     const moveDahei = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
       packId: 'dahei', variantId: 'dahei', targetPackId: 'it-pack'
     });
     assert.equal(moveDahei.status, 200, `移动大黑失败: ${moveDahei.text}`);
     const afterMoveState = await rawRequest(port, 'GET', '/api/state');
-    assert.equal(afterMoveState.json?.settings?.packId, 'it-pack', '移动当前展示猫后应自动跟随到新分组');
-    assert.equal(afterMoveState.json?.settings?.variantId, 'dahei');
+    const movedPrim = afterMoveState.json?.settings?.activeCats?.find((c) => c.primary);
+    assert.equal(movedPrim?.packId, 'it-pack', '移动当前展示猫后 activeCats 主猫应自动跟随到新分组');
+    assert.equal(movedPrim?.variantId, 'dahei');
     const mergedPack = afterMoveState.json?.packs?.find((p) => p.id === 'it-pack');
     const movedDahei = mergedPack?.variants?.find((v) => v.id === 'dahei');
     assert.ok(movedDahei, '目标分组应包含已移入的大黑');
@@ -271,7 +287,8 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     });
     assert.equal(moveBack.status, 200);
     const backState = await rawRequest(port, 'GET', '/api/state');
-    assert.equal(backState.json?.settings?.packId, 'dahei');
+    const backPrim = backState.json?.settings?.activeCats?.find((c) => c.primary);
+    assert.equal(backPrim?.packId, 'dahei');
 
     const moveNew = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
       packId: 'it-pack', variantId: 'cat-one', targetPackName: '新分组测试'
@@ -495,7 +512,7 @@ test('架构瘦身零残留与嵌入构建防污染校验（Antigravity sidecars
   const sidecarDir = path.join(REPO_ROOT, 'adapters', 'antigravity', 'sidecars');
   assert.equal(fs.existsSync(sidecarDir), false, 'adapters/antigravity/sidecars 目录必须彻底删除');
 
-  for (const mustKeep of ['hooks.json', 'mcp_config.json', 'rules/AGENTS.md', 'skills/meow-pet/SKILL.md', 'assets/logo.png']) {
+  for (const mustKeep of ['hooks.json', 'mcp_config.json', 'rules/AGENTS.md', 'skills/meow-pet/SKILL.md']) {
     assert.equal(fs.existsSync(path.join(REPO_ROOT, 'adapters', 'antigravity', mustKeep)), true, `必须完整保留 adapters/antigravity/${mustKeep}`);
   }
 

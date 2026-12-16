@@ -111,9 +111,9 @@ func TestTrayMenuSingleCatAntiZeroAndDynamicItems(t *testing.T) {
 		t.Fatalf("unexpected submenu cat counts: active=%d inactive=%d", checkedDisabled, uncheckedEnabled)
 	}
 
-	// Legacy fallback when ActiveCats is empty and PackID is set.
+	// Empty ActiveCats falls back to PrimaryCat() so tray menu never shows 0 cats.
 	legacySnap := AppStateSnapshot{
-		Settings: PetSettings{PackID: "my-cats", VariantID: "cat-01", Roam: "off"},
+		Settings: PetSettings{Roam: "off"},
 		Packs:    packs,
 	}
 	legacyItems := BuildTrayMenuItems(legacySnap)
@@ -391,11 +391,12 @@ func TestAppControllerMenuActionsEndToEndInvariants(t *testing.T) {
 	ApplyMenuSettingsAction(ctrl, "set_primary:"+importedKeys[1], "")
 	snap2 := ctrl.StateSnapshot()
 	pCnt, pKey := countPrimaryPlacements(snap2.Settings.ActiveCats)
+	prim2 := snap2.Settings.PrimaryCat()
 	if len(snap2.Settings.ActiveCats) != 3 || pCnt != 1 || pKey != importedKeys[1] ||
-		CatKey(snap2.Settings.PackID, snap2.Settings.VariantID) != importedKeys[1] ||
+		CatKey(prim2.PackID, prim2.VariantID) != importedKeys[1] ||
 		ResolveActiveCatName(snap2) != "橘团" {
-		t.Fatalf("primary sync invariant broken after set_primary: pack=%s/%s active=%+v",
-			snap2.Settings.PackID, snap2.Settings.VariantID, snap2.Settings.ActiveCats)
+		t.Fatalf("primary sync invariant broken after set_primary: prim=%s/%s active=%+v",
+			prim2.PackID, prim2.VariantID, snap2.Settings.ActiveCats)
 	}
 
 	// Remove primary cat via bare remove_cat fallback -> remaining [0] (dahei/dahei) becomes primary.
@@ -404,8 +405,9 @@ func TestAppControllerMenuActionsEndToEndInvariants(t *testing.T) {
 	// Attempt to remove sole remaining cat -> blocked at 1 active cat.
 	ApplyMenuSettingsAction(ctrl, "remove_cat:dahei/dahei", "")
 	snapFinal := ctrl.StateSnapshot()
+	primFinal := snapFinal.Settings.PrimaryCat()
 	if len(snapFinal.Settings.ActiveCats) != 1 ||
-		CatKey(snapFinal.Settings.PackID, snapFinal.Settings.VariantID) != "dahei/dahei" ||
+		CatKey(primFinal.PackID, primFinal.VariantID) != "dahei/dahei" ||
 		!snapFinal.Settings.ActiveCats[0].Primary {
 		t.Fatalf("anti-zero & primary fallback invariant broken: %+v", snapFinal.Settings)
 	}

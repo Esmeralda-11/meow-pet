@@ -109,7 +109,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: 解析构建版本号并准备内嵌资源与 Windows 清单
+      - name: 解析构建版本号并同步内嵌资源
         shell: pwsh
         env:
           INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
@@ -130,51 +130,19 @@ jobs:
           Write-Host "Resolved Windows MeowPet v$APP_VER"
           node scripts/prepare-desktop-embed.mjs
 
-      - name: 运行防劣化门禁 2.0 与工坊单元测试
+      - name: 运行防劣化门禁 2.0、工坊单元测试与 Go 单元测试
         shell: bash
         run: |
           bash scripts/check-antislop.sh
           node --test workshop/test-workshop.mjs
-
-      - name: 生成多分辨率 Windows 图标 (256/64/48/32/16) 与 PE 清单 (.syso)
-        shell: powershell
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          $srcPath = Join-Path $PWD "desktop\winres\app-icon-src.png"
-          $src = [System.Drawing.Image]::FromFile($srcPath)
-          foreach ($sz in @(256, 64, 48, 32, 16)) {
-            $bmp = New-Object System.Drawing.Bitmap($sz, $sz)
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
-            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
-            $g.DrawImage($src, 0, 0, $sz, $sz)
-            $outPath = Join-Path $PWD "desktop\winres\icon-$sz.png"
-            $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
-            $g.Dispose()
-            $bmp.Dispose()
-          }
-          $src.Dispose()
-          go install github.com/tc-hib/go-winres@v0.3.3
-          Push-Location desktop
-          go-winres make --in winres/winres.json --arch amd64
-          Pop-Location
-
-      - name: 运行 Go 静态检查、单元测试并编译纯原生 MeowPet.exe
-        shell: pwsh
-        run: |
-          $APP_VER = if ([string]::IsNullOrWhiteSpace($env:MEOW_APP_VERSION)) { "2.0.0" } else { $env:MEOW_APP_VERSION.Trim() }
-          Write-Host "Building Windows MeowPet v$APP_VER"
-          Push-Location desktop
+          cd desktop
           go vet ./...
           go test -v ./...
-          New-Item -ItemType Directory -Force -Path ..\dist\windows | Out-Null
-          $env:CGO_ENABLED = "0"
-          $env:GOOS = "windows"
-          $env:GOARCH = "amd64"
-          go build -trimpath -ldflags="-H=windowsgui -s -w -X main.AppVersion=$APP_VER" -o ..\dist\windows\MeowPet.exe .
-          Pop-Location
-          Get-Item dist\windows\MeowPet.exe | Select-Object Name, Length
+
+      - name: 调用统一脚本编译并打包 Windows 免安装绿色包 (MeowPet-Windows-x64.zip)
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1 dist/windows
 
       - name: 运行全套隐私门禁与 Windows 原生 MeowPet.exe 契约测试
         shell: pwsh
@@ -182,21 +150,6 @@ jobs:
           $env:MEOW_STRICT_INTEGRATION = "1"
           $env:MEOW_TEST_BIN = "$PWD\dist\windows\MeowPet.exe"
           node --test workshop/test-workshop.mjs tests/privacy-and-packs.test.mjs tests/bridge-api.test.mjs
-
-      - name: 打包 Windows 免安装绿色压缩包 (MeowPet-Windows-x64.zip)
-        shell: pwsh
-        run: |
-          node scripts/stage-windows-package.mjs dist/windows/MeowPet.exe dist/windows-pkg/MeowPet
-          Compress-Archive -Path "dist\windows-pkg\MeowPet" -DestinationPath "dist\windows\MeowPet-Windows-x64.zip" -Force
-          $zip = Get-Item "dist\windows\MeowPet-Windows-x64.zip"
-          if ($zip.Length -lt 2000000) { throw "Windows 压缩包体积异常偏小: $($zip.Length)" }
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $arc = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
-          $names = $arc.Entries | ForEach-Object { $_.FullName }
-          $arc.Dispose()
-          if (-not ($names -contains "MeowPet/MeowPet.exe")) { throw "压缩包缺少 MeowPet/MeowPet.exe" }
-          if (-not ($names -contains "MeowPet/README-CN.txt")) { throw "压缩包缺少 MeowPet/README-CN.txt" }
-          $zip | Select-Object Name, Length
 
       - name: 上传 Windows 成品下载包
         uses: actions/upload-artifact@v4

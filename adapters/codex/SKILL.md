@@ -1,26 +1,24 @@
 ---
 name: meow-pet
-description: 控制 MeowPet 桌面小猫，并将用户提供的猫咪照片生成纯色底全身图直接去底上桌，或引导进工坊制作 16 动作精绘猫宠。
+description: Codex CLI 终端宿主专属桌宠技能：基于 TOML MCP 与 AGENTS.md 四节点伴读锚点协同控制多猫同屏与本地图片快导。
 ---
 
-# MeowPet Codex 技能
+# MeowPet Codex 宿主技能
 
-当用户希望控制桌面小猫，或发来猫咪照片想做成桌宠时，按以下步骤处理。
+通用照片制猫规范（`#FF00FF` 纯色底、单图 `single-image` vs 工坊 16 动作精绘）与 7 个 MCP 工具完整参数统一引用公共核心规范 `../SHARED-SKILL.md`，本文件仅约定 Codex 终端环境的宿主差异。
 
-## 一、把猫咪照片做成桌面小猫
+## 一、Codex 终端宿主差异
 
-1. **确认方式与昵称**：
-   - 对话内直接出图优先选 **单图速成（`layout: "single-image"`）**：1 张全身图即可上桌呼吸陪伴，支持拖拽换位、手动放上窗口顶边和摸头冒爱心（单图模式不会硬滑冰），成功率最高。
-   - 若用户需要完整走路、玩毛线、跟鼠标转头或 4 段跳跃动作，调用 `meow_pet_open_workshop` 打开本机「猫咪工坊」，按 16 动作核心 3 批（4+4+8 格）与 5 项可选扩展分批生成（未上传的动作不会触发，单侧走自动镜像）。
-   - 确认猫咪中文昵称；临时图请保存在系统临时目录，导入后的猫咪由程序自动存入本机 `~/.meow-pet/packs/`（不要在项目仓库内新建猫包目录）。
-2. **生图规范**：
-   - 结合用户上传的猫咪照片绘制全身坐姿立绘，背景优先用干净纯品红 `#FF00FF`（或与毛色反差大的纯色底，避免浅色/白猫用白底被抠穿）；
-   - 不要画白边贴纸框、网格线、编号文字、地面阴影或水印，四周留约 8% 空白。
-3. **导入上桌**：
-   - 落盘后调用 `meow_pet_import_sheet`（传入 `imagePath`、`name`、`layout: "single-image"` 与 `cutout: true`），程序会自动去底、统一大小并换上桌面。
+1. **配置与伴读触发机制**：
+   - Codex 通过配置文件 `~/.codex/config.toml` 中的 `[mcp_servers.meowpet]` 表挂载子命令 `MeowPet mcp`，不依赖独立 JSON 钩子文件。
+   - 状态同步由 `~/.codex/AGENTS.md` 中的 `meowpet-companion` 锚点驱动：仅在开始推理（`THINKING`）、关键命令切换（`WORKING`）、高危命令待确认（`ATTENTION` + `alertLevel: "amber"|"terracotta"`）与任务收尾（`DONE`）四个节点调用 `meow_pet_notify`，避免刷屏。
+2. **命令行图片落盘与仓库隔离**：
+   - 在终端工作区处理用户给出的猫咪图片时，中间产物一律写入操作系统临时目录（`$TMPDIR` 或 `%TEMP%`），调用 `meow_pet_import_sheet` 入库后立即清理临时文件，严禁污染当前 Git 工作树。
 
-## 二、常用桌宠控制工具
+## 二、终端多猫同屏指令映射（`meow_pet_switch_cat`）
 
-- `meow_pet_start` / `meow_pet_state` / `meow_pet_list_cats`：唤醒小猫或查看当前状态与本机猫咪清单。
-- `meow_pet_switch_cat`：切换猫咪（`name`）或显示/隐藏小猫（`petHidden`）。
-- `meow_pet_notify` / `meow_pet_open_workshop`：发送简短气泡或打开本机浏览器工坊。
+支持多只猫咪同屏或跨屏自由活动（仅主猫冒泡展示 Codex 任务进度），按用户指令选择 `meow_pet_switch_cat` 的编排模式 `mode`：
+- 切换主伴读猫但保留同屏伙伴：`mode: "primary"`（默认）+ `name`
+- 多叫一只副猫上桌陪写代码：`mode: "add"` + `name`
+- 清退其他猫咪只留单猫专注办公：`mode: "replace"` + `name`
+- 让某只副猫下桌或临时隐藏全员：`mode: "remove"`（保底留 1 只）或 `petHidden: true`

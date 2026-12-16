@@ -65,6 +65,12 @@ func TestCompanionHubPriorityLockingQueueTTLAndChime(t *testing.T) {
 	if attn1.Attention.Title != "Claude Code · 待确认" || attn1.Attention.TargetPID != 4242 {
 		t.Fatalf("unexpected attention metadata: %+v", attn1.Attention)
 	}
+	if companionClientTitle("Claude") != "Claude Code" || companionClientTitle("doubao") != "豆包" || companionClientTitle("mcp") != "AI 助手" {
+		t.Fatalf("expected companionClientTitle to reuse normalized LookupAgentSpec")
+	}
+	if wav := AttentionChimeWAV(); len(wav) != chimeWAVHeaderSize+chimeSampleCount*2 || string(wav[:4]) != "RIFF" || string(wav[8:16]) != "WAVEfmt " {
+		t.Fatalf("unexpected AttentionChimeWAV header or size: len=%d", len(wav))
+	}
 
 	// 异源 WORKING / Stop 绝不冲掉 a1 的 ATTENTION，且重复刷新同一队首不重复响铃
 	crossSnap, _, _ := hub.IngestEvent(PetEvent{Source: "cursor", SessionID: "c1", Event: "Stop"}, true, true)
@@ -140,8 +146,8 @@ func TestCursorRiskyPreHookEscalationAndCancel(t *testing.T) {
 
 func TestPhysicsMorandiColorsAttentionWaveAndDefaults(t *testing.T) {
 	def := DefaultPetSettings()
-	if !def.GeekCompanionEnabled || def.ShowStatusPill || def.SettingsVersion != 3 {
-		t.Fatalf("unexpected M3 DefaultPetSettings: geek=%v pill=%v ver=%d", def.GeekCompanionEnabled, def.ShowStatusPill, def.SettingsVersion)
+	if !def.GeekCompanionEnabled || def.ShowStatusPill || def.SettingsVersion != 4 {
+		t.Fatalf("unexpected DefaultPetSettings: geek=%v pill=%v ver=%d", def.GeekCompanionEnabled, def.ShowStatusPill, def.SettingsVersion)
 	}
 	if normalizeStatus("done") != "DONE" || normalizeStatus("attention") != "ATTENTION" {
 		t.Fatalf("normalizeStatus must preserve DONE and ATTENTION")

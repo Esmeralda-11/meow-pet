@@ -1,0 +1,76 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook SessionStart --source claude-code"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook PreToolUse --source claude-code"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook PostToolUse --source claude-code"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook PermissionRequest --source claude-code"
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook Notification --source claude-code"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "\"/Applications/MeowPet.app/Contents/MacOS/MeowPet\" hook Stop --source claude-code"
+          }
+        ]
+      }
+    ]
+  }
+}

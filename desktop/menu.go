@@ -7,200 +7,59 @@ import (
 )
 
 func splitCatKey(raw string) (string, string, bool) {
-	parts := strings.SplitN(trimStr(raw), "/", 2)
-	if len(parts) != 2 {
-		return "", "", false
-	}
-	pid, vid := trimStr(parts[0]), trimStr(parts[1])
-	if pid == "" || vid == "" {
+	pid, vid, ok := strings.Cut(trimStr(raw), "/")
+	pid, vid = trimStr(pid), trimStr(vid)
+	if !ok || pid == "" || vid == "" {
 		return "", "", false
 	}
 	return pid, vid, true
 }
 
 func normalizeCatKey(raw string) string {
-	pid, vid, ok := splitCatKey(raw)
-	if !ok {
-		return ""
+	if pid, vid, ok := splitCatKey(raw); ok {
+		return CatKey(pid, vid)
 	}
-	return CatKey(pid, vid)
+	return ""
 }
 
-func activeCatSlicesEqual(a, b []ActiveCatPlacement) bool {
-	return slices.Equal(a, b)
-}
-
-func dedupeActiveCatPlacements(list []ActiveCatPlacement) []ActiveCatPlacement {
-	if len(list) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool, len(list))
-	out := make([]ActiveCatPlacement, 0, len(list))
-	primaryIdx := -1
-	for _, raw := range list {
-		pid, vid := trimStr(raw.PackID), trimStr(raw.VariantID)
-		if pid == "" || vid == "" {
-			continue
-		}
-		k := CatKey(pid, vid)
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		ax, ay := raw.AnchorX, raw.AnchorY
-		if !isFiniteFloat(ax) || ax == 0 {
-			ax = 0.90
-		} else {
-			ax = clampFloat(ax, 0.04, 0.96)
-		}
-		if !isFiniteFloat(ay) || ay == 0 {
-			ay = 1.0
-		} else {
-			ay = clampFloat(ay, 0.05, 1.00)
-		}
-		if raw.Primary && primaryIdx < 0 {
-			primaryIdx = len(out)
-		}
-		out = append(out, ActiveCatPlacement{
-			PackID:    pid,
-			VariantID: vid,
-			Primary:   false,
-			DisplayID: trimStr(raw.DisplayID),
-			AnchorX:   ax,
-			AnchorY:   ay,
-		})
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	if primaryIdx < 0 {
-		primaryIdx = 0
-	}
-	out[primaryIdx].Primary = true
-	return out
-}
+func activeCatSlicesEqual(a, b []ActiveCatPlacement) bool { return slices.Equal(a, b) }
 
 func effectiveActiveCatPlacements(st PetSettings) []ActiveCatPlacement {
-	if clean := dedupeActiveCatPlacements(st.ActiveCats); len(clean) > 0 {
-		return clean
-	}
-	pid := trimStr(st.PackID)
-	if pid == "" {
-		return nil
-	}
-	vid := firstNonEmpty(trimStr(st.VariantID), pid)
-	return []ActiveCatPlacement{
-		{PackID: pid, VariantID: vid, Primary: true, AnchorX: 0.90, AnchorY: 1.0},
-	}
+	return dedupeActiveCatPlacements(st.ActiveCats)
 }
 
 func effectiveActiveCatPlacementsForSnapshot(snap AppStateSnapshot) []ActiveCatPlacement {
-	st := snap.Settings
-	if clean := dedupeActiveCatPlacements(st.ActiveCats); len(clean) > 0 {
+	if clean := dedupeActiveCatPlacements(snap.Settings.ActiveCats); len(clean) > 0 {
 		return clean
 	}
-	pid := trimStr(st.PackID)
-	if pid == "" {
-		return nil
-	}
-	vid := trimStr(st.VariantID)
-	if vid == "" {
-		for _, p := range snap.Packs {
-			if p.ID == pid {
-				vid = trimStr(p.DefaultVariant)
-				if vid == "" && len(p.Variants) > 0 {
-					vid = trimStr(p.Variants[0].ID)
-				}
-				break
-			}
+	return []ActiveCatPlacement{snap.Settings.PrimaryCat()}
+}
+
+func primaryKeyOf(list []ActiveCatPlacement) string {
+	for _, ac := range list {
+		if ac.Primary {
+			return CatKey(ac.PackID, ac.VariantID)
 		}
 	}
-	vid = firstNonEmpty(vid, pid)
-	return []ActiveCatPlacement{
-		{PackID: pid, VariantID: vid, Primary: true, AnchorX: 0.90, AnchorY: 1.0},
+	if len(list) > 0 {
+		return CatKey(list[0].PackID, list[0].VariantID)
 	}
+	return ""
 }
 
 func ResolveCatNameByKey(snap AppStateSnapshot, catKey string) string {
 	if pid, vid, ok := splitCatKey(catKey); ok {
-		for _, p := range snap.Packs {
-			if p.ID == pid {
-				for _, v := range p.Variants {
-					if v.ID == vid && trimStr(v.Name) != "" {
-						return trimStr(v.Name)
-					}
-				}
-			}
+		if name := findVariantName(snap.Packs, pid, vid); name != "" {
+			return name
 		}
 	}
 	return ResolveActiveCatName(snap)
 }
 
-func ToggleActiveCatPlacement(st PetSettings, packID, variantID string) (next []ActiveCatPlacement, wakeFromHidden bool, changed bool) {
-	pid, vid := trimStr(packID), trimStr(variantID)
-	base := effectiveActiveCatPlacements(st)
-	if pid == "" || vid == "" {
-		return base, false, false
-	}
-	targetKey := CatKey(pid, vid)
-	foundIdx := -1
-	for i, ac := range base {
-		if CatKey(ac.PackID, ac.VariantID) == targetKey {
-			foundIdx = i
-			break
-		}
-	}
-	if foundIdx >= 0 {
-		if len(base) <= 1 {
-			return base, false, false
-		}
-		kept := make([]ActiveCatPlacement, 0, len(base)-1)
-		for i, ac := range base {
-			if i != foundIdx {
-				kept = append(kept, ac)
-			}
-		}
-		return dedupeActiveCatPlacements(kept), false, true
-	}
-	out := make([]ActiveCatPlacement, 0, len(base)+1)
-	out = append(out, base...)
-	out = append(out, ActiveCatPlacement{
-		PackID:    pid,
-		VariantID: vid,
-		Primary:   len(base) == 0,
-		AnchorX:   0.90,
-		AnchorY:   1.0,
-	})
-	return dedupeActiveCatPlacements(out), st.PetHidden, true
-}
-
-func SetPrimaryCatPlacement(st PetSettings, catKey string) ([]ActiveCatPlacement, bool) {
-	pid, vid, ok := splitCatKey(catKey)
-	base := effectiveActiveCatPlacements(st)
-	if !ok {
+func removeCatFromPlacements(base []ActiveCatPlacement, targetKey string) ([]ActiveCatPlacement, bool) {
+	if len(base) <= 1 {
 		return base, false
 	}
-	var next []ActiveCatPlacement
-	if len(base) == 0 {
-		next = []ActiveCatPlacement{
-			{PackID: pid, VariantID: vid, Primary: true, AnchorX: 0.90, AnchorY: 1.0},
-		}
-	} else {
-		next = upsertPrimaryCatPlacement(base, pid, vid)
-	}
-	if activeCatSlicesEqual(base, next) && activeCatSlicesEqual(st.ActiveCats, next) {
-		return next, false
-	}
-	return next, true
-}
-
-func RemoveActiveCatPlacement(st PetSettings, catKey string) ([]ActiveCatPlacement, bool) {
-	pid, vid, ok := splitCatKey(catKey)
-	base := effectiveActiveCatPlacements(st)
-	if !ok || len(base) <= 1 {
-		return base, false
-	}
-	targetKey := CatKey(pid, vid)
 	kept := make([]ActiveCatPlacement, 0, len(base)-1)
 	for _, ac := range base {
 		if CatKey(ac.PackID, ac.VariantID) != targetKey {
@@ -211,6 +70,47 @@ func RemoveActiveCatPlacement(st PetSettings, catKey string) ([]ActiveCatPlaceme
 		return base, false
 	}
 	return dedupeActiveCatPlacements(kept), true
+}
+
+func ToggleActiveCatPlacement(st PetSettings, packID, variantID string) ([]ActiveCatPlacement, bool, bool) {
+	pid, vid := trimStr(packID), trimStr(variantID)
+	base := effectiveActiveCatPlacements(st)
+	if pid == "" || vid == "" {
+		return base, false, false
+	}
+	targetKey := CatKey(pid, vid)
+	for _, ac := range base {
+		if CatKey(ac.PackID, ac.VariantID) == targetKey {
+			next, ok := removeCatFromPlacements(base, targetKey)
+			return next, false, ok
+		}
+	}
+	out := append(append([]ActiveCatPlacement(nil), base...), ActiveCatPlacement{
+		PackID: pid, VariantID: vid, Primary: len(base) == 0, AnchorX: 0.90, AnchorY: 1.0,
+	})
+	return dedupeActiveCatPlacements(out), st.PetHidden, true
+}
+
+func SetPrimaryCatPlacement(st PetSettings, catKey string) ([]ActiveCatPlacement, bool) {
+	pid, vid, ok := splitCatKey(catKey)
+	base := effectiveActiveCatPlacements(st)
+	if !ok {
+		return base, false
+	}
+	next := upsertPrimaryCatPlacement(base, pid, vid)
+	if activeCatSlicesEqual(base, next) && activeCatSlicesEqual(st.ActiveCats, next) {
+		return next, false
+	}
+	return next, true
+}
+
+func RemoveActiveCatPlacement(st PetSettings, catKey string) ([]ActiveCatPlacement, bool) {
+	pid, vid, ok := splitCatKey(catKey)
+	base := effectiveActiveCatPlacements(st)
+	if !ok {
+		return base, false
+	}
+	return removeCatFromPlacements(base, CatKey(pid, vid))
 }
 
 func hideMenuTitle(hidden bool) string {
@@ -224,33 +124,19 @@ func appendDynamicMenuTail(items []TrayMenuItem, snap AppStateSnapshot) []TrayMe
 	if snap.Settings.ClickThroughLocked {
 		items = append(items, TrayMenuItem{Title: "解除鼠标穿透锁定", Action: "unlock_click_through"})
 	}
-	if snap.Update != nil && snap.Update.HasUpdate && !snap.Update.Dismissed && trimStr(snap.Update.LatestVersion) != "" {
-		items = append(items, TrayMenuItem{
-			Title:  "发现新版本 v" + trimStr(snap.Update.LatestVersion) + "…",
-			Action: "open_update",
-		})
+	if u := snap.Update; u != nil && u.HasUpdate && !u.Dismissed && trimStr(u.LatestVersion) != "" {
+		items = append(items, TrayMenuItem{Title: "发现新版本 v" + trimStr(u.LatestVersion) + "…", Action: "open_update"})
 	}
-	return append(items,
-		TrayMenuItem{Sep: true},
-		TrayMenuItem{Title: "退出 MeowPet", Action: "quit"},
-	)
+	return append(items, TrayMenuItem{Sep: true}, TrayMenuItem{Title: "退出 MeowPet", Action: "quit"})
 }
 
 func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 	st := snap.Settings
 	activeList := effectiveActiveCatPlacementsForSnapshot(snap)
-	activeCount := len(activeList)
+	activeCount, primaryKey := len(activeList), primaryKeyOf(activeList)
 	onDeskMap := make(map[string]bool, activeCount)
-	primaryKey := ""
 	for _, ac := range activeList {
-		k := CatKey(ac.PackID, ac.VariantID)
-		onDeskMap[k] = true
-		if ac.Primary && primaryKey == "" {
-			primaryKey = k
-		}
-	}
-	if primaryKey == "" && activeCount > 0 {
-		primaryKey = CatKey(activeList[0].PackID, activeList[0].VariantID)
+		onDeskMap[CatKey(ac.PackID, ac.VariantID)] = true
 	}
 
 	var catSub []TrayMenuItem
@@ -258,80 +144,49 @@ func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 		if pi > 0 {
 			catSub = append(catSub, TrayMenuItem{Sep: true})
 		}
-		grpTitle := firstNonEmpty(trimStr(p.Name), p.ID)
-		catSub = append(catSub, TrayMenuItem{Title: grpTitle, Disabled: true})
+		catSub = append(catSub, TrayMenuItem{Title: firstNonEmpty(p.Name, p.ID), Disabled: true})
 		for _, v := range p.Variants {
 			k := CatKey(p.ID, v.ID)
 			onDesk := onDeskMap[k]
 			title := v.Name
 			if activeCount >= 2 && onDesk && k == primaryKey {
-				title = v.Name + " · 主猫"
+				title += " · 主猫"
 			}
 			catSub = append(catSub, TrayMenuItem{
-				Title:    title,
-				Action:   "toggle_cat:" + p.ID + "/" + v.ID,
-				Checked:  onDesk,
-				Disabled: activeCount <= 1 && onDesk,
+				Title: title, Action: "toggle_cat:" + k, Checked: onDesk, Disabled: activeCount <= 1 && onDesk,
 			})
 		}
 	}
 
-	items := make([]TrayMenuItem, 0, 11)
-	items = append(items,
-		TrayMenuItem{Title: fmt.Sprintf("在场猫咪（%d 只）", activeCount), Submenu: catSub},
-		TrayMenuItem{Title: "打开猫咪工坊…", Action: "open_workshop"},
-		TrayMenuItem{Sep: true},
-		TrayMenuItem{Title: "自由走动", Action: "toggle_roam", Checked: st.Roam == "free"},
-		TrayMenuItem{Title: "跳上窗口顶边", Action: "toggle_perch", Checked: st.PerchOnWindows},
-		TrayMenuItem{Title: hideMenuTitle(st.PetHidden), Action: "toggle_hide"},
-		TrayMenuItem{Title: "全部回到桌角", Action: "reset_pos"},
-	)
+	items := []TrayMenuItem{
+		{Title: fmt.Sprintf("在场猫咪（%d 只）", activeCount), Submenu: catSub},
+		{Title: "打开猫咪工坊…", Action: "open_workshop"},
+		{Sep: true},
+		{Title: "自由走动", Action: "toggle_roam", Checked: st.Roam == "free"},
+		{Title: "跳上窗口顶边", Action: "toggle_perch", Checked: st.PerchOnWindows},
+		{Title: hideMenuTitle(st.PetHidden), Action: "toggle_hide"},
+		{Title: "全部回到桌角", Action: "reset_pos"},
+	}
 	return appendDynamicMenuTail(items, snap)
 }
 
 func BuildCatContextMenuItems(snap AppStateSnapshot, targetKey string) []TrayMenuItem {
 	st := snap.Settings
 	activeList := effectiveActiveCatPlacementsForSnapshot(snap)
-	activeCount := len(activeList)
-	primaryKey := ""
-	for _, ac := range activeList {
-		if ac.Primary {
-			primaryKey = CatKey(ac.PackID, ac.VariantID)
-			break
-		}
-	}
-	if primaryKey == "" && activeCount > 0 {
-		primaryKey = CatKey(activeList[0].PackID, activeList[0].VariantID)
-	}
-	tk := normalizeCatKey(targetKey)
-	if tk == "" {
-		tk = primaryKey
-	}
+	activeCount, primaryKey := len(activeList), primaryKeyOf(activeList)
+	tk := firstNonEmpty(normalizeCatKey(targetKey), primaryKey)
 
-	items := make([]TrayMenuItem, 0, 14)
-	items = append(items, TrayMenuItem{
-		Title:    ResolveCatNameByKey(snap, tk),
-		Disabled: true,
-	})
+	items := []TrayMenuItem{{Title: ResolveCatNameByKey(snap, tk), Disabled: true}}
 	if activeCount > 1 && tk != "" && tk != primaryKey {
-		items = append(items, TrayMenuItem{
-			Title:  "设为伴读主猫",
-			Action: "set_primary:" + tk,
-		})
+		items = append(items, TrayMenuItem{Title: "设为伴读主猫", Action: "set_primary:" + tk})
 	}
 	resetAction := "reset_cat"
 	if tk != "" {
-		resetAction = "reset_cat:" + tk
+		resetAction += ":" + tk
 	}
-	items = append(items, TrayMenuItem{
-		Title:  "回到桌角",
-		Action: resetAction,
-	})
+	items = append(items, TrayMenuItem{Title: "回到桌角", Action: resetAction})
 	if activeCount > 1 && tk != "" {
-		items = append(items, TrayMenuItem{
-			Title:  "下桌休息",
-			Action: "remove_cat:" + tk,
-		})
+		items = append(items, TrayMenuItem{Title: "下桌休息", Action: "remove_cat:" + tk})
 	}
 	items = append(items,
 		TrayMenuItem{Sep: true},
@@ -341,10 +196,7 @@ func BuildCatContextMenuItems(snap AppStateSnapshot, targetKey string) []TrayMen
 		TrayMenuItem{Title: hideMenuTitle(st.PetHidden), Action: "toggle_hide"},
 	)
 	if activeCount > 1 {
-		items = append(items, TrayMenuItem{
-			Title:  "全部回到桌角",
-			Action: "reset_pos",
-		})
+		items = append(items, TrayMenuItem{Title: "全部回到桌角", Action: "reset_pos"})
 	}
 	return appendDynamicMenuTail(items, snap)
 }
@@ -354,53 +206,42 @@ func resolveMenuTargetKey(act, bareCmd, fallbackKey string) (string, bool) {
 		k := normalizeCatKey(fallbackKey)
 		return k, k != ""
 	}
-	prefix := bareCmd + ":"
-	if strings.HasPrefix(act, prefix) {
-		k := normalizeCatKey(strings.TrimPrefix(act, prefix))
-		if k == "" {
-			k = normalizeCatKey(fallbackKey)
-		}
+	if rest, ok := strings.CutPrefix(act, bareCmd+":"); ok {
+		k := firstNonEmpty(normalizeCatKey(rest), normalizeCatKey(fallbackKey))
 		return k, k != ""
 	}
 	return "", false
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 func ApplyMenuSettingsAction(ctrl *AppController, act, fallbackTargetKey string) bool {
 	if ctrl == nil {
 		return false
 	}
 	st := ctrl.RenderState().Settings
+	apply := func(p PetSettingsPatch) bool { _, _ = ctrl.ApplySettingsPatch(p); return true }
 	switch {
 	case act == "toggle_hide":
-		v := !st.PetHidden
-		_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &v})
-		return true
+		return apply(PetSettingsPatch{PetHidden: boolPtr(!st.PetHidden)})
 	case act == "toggle_lock":
-		v := !st.ClickThroughLocked
-		_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &v})
-		return true
+		return apply(PetSettingsPatch{ClickThroughLocked: boolPtr(!st.ClickThroughLocked)})
 	case act == "unlock_click_through":
-		unlock := false
-		_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &unlock})
-		return true
+		return apply(PetSettingsPatch{ClickThroughLocked: boolPtr(false)})
 	case act == "toggle_perch":
-		v := !st.PerchOnWindows
-		_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{PerchOnWindows: &v})
-		return true
+		return apply(PetSettingsPatch{PerchOnWindows: boolPtr(!st.PerchOnWindows)})
 	case act == "toggle_roam":
 		next := "free"
 		if st.Roam == "free" {
 			next = "off"
 		}
-		_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{Roam: &next})
-		return true
+		return apply(PetSettingsPatch{Roam: &next})
 	case strings.HasPrefix(act, "toggle_cat:"):
 		if pid, vid, ok := splitCatKey(strings.TrimPrefix(act, "toggle_cat:")); ok {
 			if next, wake, changed := ToggleActiveCatPlacement(st, pid, vid); changed {
 				patch := PetSettingsPatch{ActiveCats: &next}
 				if wake {
-					show := false
-					patch.PetHidden = &show
+					patch.PetHidden = boolPtr(false)
 				}
 				_, _ = ctrl.ApplySettingsPatch(patch)
 			}
