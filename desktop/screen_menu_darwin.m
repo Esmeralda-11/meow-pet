@@ -21,8 +21,12 @@ int meowDarwinIsDarkMode(void) {
     NSAppearance *app = NSApp ? [NSApp effectiveAppearance] : nil;
     if (app) {
         NSAppearanceName match = [app bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
-        if ([match isEqualToString:NSAppearanceNameDarkAqua]) return 1;
-        if ([match isEqualToString:NSAppearanceNameAqua]) return 0;
+        if ([match isEqualToString:NSAppearanceNameDarkAqua]) {
+            return 1;
+        }
+        if ([match isEqualToString:NSAppearanceNameAqua]) {
+            return 0;
+        }
     }
     NSString *style = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"];
     return (style && [style caseInsensitiveCompare:@"Dark"] == NSOrderedSame) ? 1 : 0;
@@ -31,7 +35,9 @@ int meowDarwinIsDarkMode(void) {
 static CGFloat meowPrimaryScreenHeightCached(void) {
     if ([NSThread isMainThread]) {
         NSArray<NSScreen *> *screens = [NSScreen screens];
-        if (screens.count > 0) return screens[0].frame.size.height;
+        if (screens.count > 0) {
+            return screens[0].frame.size.height;
+        }
     }
     os_unfair_lock_lock(&gScreenCacheLock);
     double ph = gCachedPrimaryHeight;
@@ -53,18 +59,23 @@ void meowRefreshFrontmostPIDOnMain(void) {
 }
 
 void meowRefreshScreenCacheOnMain(void) {
-    if (gSelfPID == 0) gSelfPID = getpid();
+    if (gSelfPID == 0) {
+        gSelfPID = getpid();
+    }
     NSArray<NSScreen *> *screens = [NSScreen screens];
     CGFloat ph = screens.count == 0 ? 900.0 : screens[0].frame.size.height;
     MeowDisplayDesc tmp[MEOW_MAX_SCREENS];
     memset(tmp, 0, sizeof(tmp));
     int n = 0;
     for (NSScreen *s in screens) {
-        if (n >= MEOW_MAX_SCREENS) break;
+        if (n >= MEOW_MAX_SCREENS) {
+            break;
+        }
         NSNumber *num = s.deviceDescription[@"NSScreenNumber"];
         CGDirectDisplayID did = num ? (CGDirectDisplayID)[num unsignedIntValue] : (CGDirectDisplayID)(n + 1);
         snprintf(tmp[n].displayID, sizeof(tmp[n].displayID), "%u", (unsigned int)did);
-        NSRect f = s.frame, vf = s.visibleFrame;
+        NSRect f = s.frame;
+        NSRect vf = s.visibleFrame;
         tmp[n].frameL = (double)f.origin.x;
         tmp[n].frameT = (double)(ph - (f.origin.y + f.size.height));
         tmp[n].frameR = (double)(f.origin.x + f.size.width);
@@ -79,41 +90,64 @@ void meowRefreshScreenCacheOnMain(void) {
     os_unfair_lock_lock(&gScreenCacheLock);
     gCachedPrimaryHeight = (double)ph;
     gCachedScreenCount = n;
-    if (n > 0) memcpy(gCachedScreens, tmp, (size_t)n * sizeof(MeowDisplayDesc));
+    if (n > 0) {
+        memcpy(gCachedScreens, tmp, (size_t)n * sizeof(MeowDisplayDesc));
+    }
     os_unfair_lock_unlock(&gScreenCacheLock);
     meowRefreshFrontmostPIDOnMain();
 }
 
 void meowCocoaPointToTopDown(double cx, double cy, double *outX, double *outY) {
     CGFloat ph = meowPrimaryScreenHeightCached();
-    if (outX) *outX = cx;
-    if (outY) *outY = (double)ph - cy;
+    if (outX) {
+        *outX = cx;
+    }
+    if (outY) {
+        *outY = (double)ph - cy;
+    }
 }
 
 void meowTopDownToCocoaRect(double x, double y, double w, double h, double *ox, double *oy, double *ow, double *oh) {
     CGFloat ph = meowPrimaryScreenHeightCached();
-    if (ox) *ox = x;
-    if (oy) *oy = (double)ph - y - h;
-    if (ow) *ow = w;
-    if (oh) *oh = h;
+    if (ox) {
+        *ox = x;
+    }
+    if (oy) {
+        *oy = (double)ph - y - h;
+    }
+    if (ow) {
+        *ow = w;
+    }
+    if (oh) {
+        *oh = h;
+    }
 }
 
 static int meowBestScreenIndex(const MeowDisplayDesc *list, int n, double px, double py) {
-    if (n <= 0) return -1;
+    if (n <= 0) {
+        return -1;
+    }
     int best = 0;
     double bestD2 = 1e30;
     for (int i = 0; i < n; i++) {
-        if (px >= list[i].frameL && px < list[i].frameR && py >= list[i].frameT && py < list[i].frameB) return i;
+        if (px >= list[i].frameL && px < list[i].frameR && py >= list[i].frameT && py < list[i].frameB) {
+            return i;
+        }
         double dx = (px < list[i].frameL) ? (list[i].frameL - px) : ((px > list[i].frameR) ? (px - list[i].frameR) : 0.0);
         double dy = (py < list[i].frameT) ? (list[i].frameT - py) : ((py > list[i].frameB) ? (py - list[i].frameB) : 0.0);
         double d2 = dx * dx + dy * dy;
-        if (d2 < bestD2) { bestD2 = d2; best = i; }
+        if (d2 < bestD2) {
+            bestD2 = d2;
+            best = i;
+        }
     }
     return best;
 }
 
 int meowDarwinGetDisplays(MeowDisplayDesc *outDisplays, int maxDisplays) {
-    if ([NSThread isMainThread]) meowRefreshScreenCacheOnMain();
+    if ([NSThread isMainThread]) {
+        meowRefreshScreenCacheOnMain();
+    }
     os_unfair_lock_lock(&gScreenCacheLock);
     int n = gCachedScreenCount;
     if (n > 0 && outDisplays && maxDisplays > 0) {
@@ -123,32 +157,24 @@ int meowDarwinGetDisplays(MeowDisplayDesc *outDisplays, int maxDisplays) {
         return cp;
     }
     os_unfair_lock_unlock(&gScreenCacheLock);
-    if (n > 0) return n;
+    if (n > 0) {
+        return n;
+    }
     CGRect mb = CGDisplayBounds(CGMainDisplayID());
     if (outDisplays && maxDisplays > 0) {
         memset(&outDisplays[0], 0, sizeof(MeowDisplayDesc));
         snprintf(outDisplays[0].displayID, sizeof(outDisplays[0].displayID), "%u", (unsigned int)CGMainDisplayID());
-        outDisplays[0].frameL = mb.origin.x; outDisplays[0].frameT = mb.origin.y;
-        outDisplays[0].frameR = mb.origin.x + mb.size.width; outDisplays[0].frameB = mb.origin.y + mb.size.height;
-        outDisplays[0].workL = mb.origin.x; outDisplays[0].workT = mb.origin.y + 25.0;
-        outDisplays[0].workR = mb.origin.x + mb.size.width; outDisplays[0].workB = mb.origin.y + mb.size.height - 40.0;
+        outDisplays[0].frameL = mb.origin.x;
+        outDisplays[0].frameT = mb.origin.y;
+        outDisplays[0].frameR = mb.origin.x + mb.size.width;
+        outDisplays[0].frameB = mb.origin.y + mb.size.height;
+        outDisplays[0].workL = mb.origin.x;
+        outDisplays[0].workT = mb.origin.y + 25.0;
+        outDisplays[0].workR = mb.origin.x + mb.size.width;
+        outDisplays[0].workB = mb.origin.y + mb.size.height - 40.0;
         outDisplays[0].primary = 1;
     }
     return 1;
-}
-
-void meowDarwinGetPrimaryWorkArea(double *l, double *t, double *r, double *b) {
-    MeowDisplayDesc d;
-    if (meowDarwinGetDisplays(&d, 1) > 0) { *l = d.workL; *t = d.workT; *r = d.workR; *b = d.workB; }
-    else { *l = 0; *t = 25; *r = 1440; *b = 860; }
-}
-
-void meowDarwinGetMonitorWorkArea(double px, double py, double *l, double *t, double *r, double *b) {
-    MeowDisplayDesc local[MEOW_MAX_SCREENS];
-    int n = meowDarwinGetDisplays(local, MEOW_MAX_SCREENS);
-    int idx = meowBestScreenIndex(local, n, px, py);
-    if (idx >= 0) { *l = local[idx].workL; *t = local[idx].workT; *r = local[idx].workR; *b = local[idx].workB; }
-    else { *l = 0; *t = 25; *r = 1440; *b = 860; }
 }
 
 int meowDarwinGetCursorPos(double *px, double *py) {
@@ -158,44 +184,78 @@ int meowDarwinGetCursorPos(double *px, double *py) {
 }
 
 int meowDarwinGetActiveWindowTopBars(MeowTopBarDesc *outBars, int maxBars) {
-    if (!outBars || maxBars <= 0) return 0;
+    if (!outBars || maxBars <= 0) {
+        return 0;
+    }
     @autoreleasepool {
         pid_t selfPID = gSelfPID ? gSelfPID : getpid();
         pid_t targetPID = atomic_load_explicit(&gFrontmostPID, memory_order_relaxed);
-        if (targetPID <= 0 || targetPID == selfPID) return 0;
+        if (targetPID <= 0 || targetPID == selfPID) {
+            return 0;
+        }
         MeowDisplayDesc screens[MEOW_MAX_SCREENS];
         os_unfair_lock_lock(&gScreenCacheLock);
         int scCount = gCachedScreenCount;
-        if (scCount > 0) memcpy(screens, gCachedScreens, (size_t)scCount * sizeof(MeowDisplayDesc));
+        if (scCount > 0) {
+            memcpy(screens, gCachedScreens, (size_t)scCount * sizeof(MeowDisplayDesc));
+        }
         os_unfair_lock_unlock(&gScreenCacheLock);
-        if (scCount <= 0) scCount = meowDarwinGetDisplays(screens, MEOW_MAX_SCREENS);
-        CFArrayRef winList = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
-        if (!winList) return 0;
+        if (scCount <= 0) {
+            scCount = meowDarwinGetDisplays(screens, MEOW_MAX_SCREENS);
+        }
+        CFArrayRef winList = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        if (!winList) {
+            return 0;
+        }
         uint8_t seen[MEOW_MAX_SCREENS];
         memset(seen, 0, sizeof(seen));
         int found = 0;
         for (CFIndex i = 0, cnt = CFArrayGetCount(winList); i < cnt && found < maxBars; i++) {
             CFDictionaryRef info = (CFDictionaryRef)CFArrayGetValueAtIndex(winList, i);
-            if (!info) continue;
+            if (!info) {
+                continue;
+            }
             CFNumberRef pidNum = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowOwnerPID);
             CFNumberRef layerNum = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowLayer);
-            int ownerPID = 0, winLayer = -1;
-            if (!pidNum || !CFNumberGetValue(pidNum, kCFNumberIntType, &ownerPID) || ownerPID != (int)targetPID) continue;
-            if (!layerNum || !CFNumberGetValue(layerNum, kCFNumberIntType, &winLayer) || winLayer != 0) continue;
+            int ownerPID = 0;
+            int winLayer = -1;
+            if (!pidNum || !CFNumberGetValue(pidNum, kCFNumberIntType, &ownerPID) || ownerPID != (int)targetPID) {
+                continue;
+            }
+            if (!layerNum || !CFNumberGetValue(layerNum, kCFNumberIntType, &winLayer) || winLayer != 0) {
+                continue;
+            }
             CFDictionaryRef boundsDict = (CFDictionaryRef)CFDictionaryGetValue(info, kCGWindowBounds);
             CGRect rect = CGRectZero;
-            if (!boundsDict || !CGRectMakeWithDictionaryRepresentation(boundsDict, &rect)) continue;
-            if (rect.size.width < 240.0 || rect.size.height < 120.0) continue;
+            if (!boundsDict || !CGRectMakeWithDictionaryRepresentation(boundsDict, &rect)) {
+                continue;
+            }
+            if (rect.size.width < 240.0 || rect.size.height < 120.0) {
+                continue;
+            }
             int sIdx = meowBestScreenIndex(screens, scCount, CGRectGetMidX(rect), rect.origin.y);
-            if (sIdx < 0 || sIdx >= MEOW_MAX_SCREENS || seen[sIdx] != 0) continue;
-            double ml = screens[sIdx].workL, mt = screens[sIdx].workT, mr = screens[sIdx].workR, mb = screens[sIdx].workB;
-            if (rect.origin.y < mt + 48.0 || rect.origin.y > mb - 100.0) continue;
-            double cl = fmax(ml, (double)rect.origin.x), cr = fmin(mr, (double)(rect.origin.x + rect.size.width));
+            if (sIdx < 0 || sIdx >= MEOW_MAX_SCREENS || seen[sIdx] != 0) {
+                continue;
+            }
+            double ml = screens[sIdx].workL;
+            double mt = screens[sIdx].workT;
+            double mr = screens[sIdx].workR;
+            double mb = screens[sIdx].workB;
+            if (rect.origin.y < mt + 48.0 || rect.origin.y > mb - 100.0) {
+                continue;
+            }
+            double cl = fmax(ml, (double)rect.origin.x);
+            double cr = fmin(mr, (double)(rect.origin.x + rect.size.width));
             if (cr - cl >= 200.0) {
                 seen[sIdx] = 1;
                 memset(&outBars[found], 0, sizeof(MeowTopBarDesc));
                 strncpy(outBars[found].displayID, screens[sIdx].displayID, sizeof(outBars[found].displayID) - 1);
-                outBars[found].left = cl; outBars[found].right = cr; outBars[found].topY = (double)rect.origin.y;
+                outBars[found].left = cl;
+                outBars[found].right = cr;
+                outBars[found].topY = (double)rect.origin.y;
                 found++;
             }
         }
@@ -217,7 +277,9 @@ static MeowTrayMenuHelper *gTrayHelper = nil;
 @implementation MeowTrayMenuHelper
 
 - (void)setupStatusItem {
-    if (_statusItem) return;
+    if (_statusItem) {
+        return;
+    }
     _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
     if (_statusItem.button) {
         _statusItem.button.imagePosition = NSImageOnly;
@@ -242,18 +304,35 @@ static MeowTrayMenuHelper *gTrayHelper = nil;
 }
 
 - (void)applyIconData:(NSData *)rgbaData width:(int)w height:(int)h tooltip:(NSString *)tip hidden:(BOOL)hidden {
-    if (!_statusItem) return;
+    if (!_statusItem) {
+        return;
+    }
     _statusItem.visible = !hidden;
-    if (!_statusItem.button) return;
-    if (tip.length > 0) _statusItem.button.toolTip = tip;
-    if (!rgbaData || w <= 0 || h <= 0 || (int)rgbaData.length < w * h * 4) return;
-    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h bitsPerSample:8
-                                                               samplesPerPixel:4 hasAlpha:YES isPlanar:NO
-                                                                colorSpaceName:NSCalibratedRGBColorSpace bitmapFormat:0
-                                                                   bytesPerRow:(w * 4) bitsPerPixel:32];
+    if (!_statusItem.button) {
+        return;
+    }
+    if (tip.length > 0) {
+        _statusItem.button.toolTip = tip;
+    }
+    if (!rgbaData || w <= 0 || h <= 0 || (int)rgbaData.length < w * h * 4) {
+        return;
+    }
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                    pixelsWide:w
+                                                                    pixelsHigh:h
+                                                                 bitsPerSample:8
+                                                               samplesPerPixel:4
+                                                                      hasAlpha:YES
+                                                                      isPlanar:NO
+                                                                colorSpaceName:NSCalibratedRGBColorSpace
+                                                                  bitmapFormat:0
+                                                                   bytesPerRow:(w * 4)
+                                                                  bitsPerPixel:32];
     unsigned char *dst = [rep bitmapData];
     const uint8_t *src = (const uint8_t *)rgbaData.bytes;
-    if (!dst || !src) return;
+    if (!dst || !src) {
+        return;
+    }
     for (int i = 0, n = w * h; i < n; i++) {
         uint32_t a = src[i * 4 + 3];
         dst[i * 4 + 0] = (unsigned char)((src[i * 4 + 0] * a + 127) / 255);
@@ -283,18 +362,30 @@ static MeowTrayMenuHelper *gTrayHelper = nil;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:(menuTitle ?: @"MeowPet")];
     menu.autoenablesItems = NO;
     for (NSDictionary *d in arr) {
-        if (![d isKindOfClass:[NSDictionary class]]) continue;
-        if ([d[@"sep"] boolValue]) { [menu addItem:[NSMenuItem separatorItem]]; continue; }
+        if (![d isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        if ([d[@"sep"] boolValue]) {
+            [menu addItem:[NSMenuItem separatorItem]];
+            continue;
+        }
         NSString *t = [d[@"title"] isKindOfClass:[NSString class]] ? d[@"title"] : @"";
         NSArray *sub = [d[@"submenu"] isKindOfClass:[NSArray class]] ? d[@"submenu"] : nil;
         BOOL dis = [d[@"disabled"] boolValue];
         NSString *act = [d[@"action"] isKindOfClass:[NSString class]] ? d[@"action"] : @"";
         SEL sel = (!dis && !sub && act.length > 0) ? @selector(onMenuItemClicked:) : NULL;
         NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:t action:sel keyEquivalent:@""];
-        if (sel) { mi.target = self; mi.representedObject = act; }
+        if (sel) {
+            mi.target = self;
+            mi.representedObject = act;
+        }
         mi.enabled = !dis;
-        if ([d[@"checked"] boolValue]) mi.state = NSControlStateValueOn;
-        if (sub) mi.submenu = [self buildMenuFromArray:sub title:t];
+        if ([d[@"checked"] boolValue]) {
+            mi.state = NSControlStateValueOn;
+        }
+        if (sub) {
+            mi.submenu = [self buildMenuFromArray:sub title:t];
+        }
         [menu addItem:mi];
     }
     return menu;
@@ -303,7 +394,9 @@ static MeowTrayMenuHelper *gTrayHelper = nil;
 - (void)showMenuFromJSON:(NSString *)jsonStr fromStatusItem:(BOOL)fromTray {
     NSData *data = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
     NSArray *arr = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if (![arr isKindOfClass:[NSArray class]]) return;
+    if (![arr isKindOfClass:[NSArray class]]) {
+        return;
+    }
     NSMenu *menu = [self buildMenuFromArray:arr title:@"MeowPet"];
     if (fromTray && _statusItem && _statusItem.visible) {
 #pragma clang diagnostic push
@@ -318,7 +411,9 @@ static MeowTrayMenuHelper *gTrayHelper = nil;
 @end
 
 void meowDarwinSetupStatusItem(void) {
-    if (!gTrayHelper) gTrayHelper = [[MeowTrayMenuHelper alloc] init];
+    if (!gTrayHelper) {
+        gTrayHelper = [[MeowTrayMenuHelper alloc] init];
+    }
     [gTrayHelper setupStatusItem];
 }
 
@@ -334,26 +429,42 @@ void meowDarwinSetTrayIcon(const void *rgbaPixels, int width, int height, const 
     NSString *tip = tooltip ? [NSString stringWithUTF8String:tooltip] : @"MeowPet";
     BOOL hid = (trayHidden != 0);
     void (^apply)(void) = ^{
-        if (gTrayHelper) [gTrayHelper applyIconData:data width:width height:height tooltip:tip hidden:hid];
+        if (gTrayHelper) {
+            [gTrayHelper applyIconData:data width:width height:height tooltip:tip hidden:hid];
+        }
     };
-    if ([NSThread isMainThread]) apply();
-    else dispatch_async(dispatch_get_main_queue(), apply);
+    if ([NSThread isMainThread]) {
+        apply();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), apply);
+    }
 }
 
 void meowDarwinShowContextMenu(const char *menuJSON, int fromStatusItem) {
-    if (!menuJSON) return;
+    if (!menuJSON) {
+        return;
+    }
     NSString *s = [NSString stringWithUTF8String:menuJSON];
-    if (!s) return;
+    if (!s) {
+        return;
+    }
     BOOL fromTray = (fromStatusItem != 0);
     void (^show)(void) = ^{
-        if (gTrayHelper) [gTrayHelper showMenuFromJSON:s fromStatusItem:fromTray];
+        if (gTrayHelper) {
+            [gTrayHelper showMenuFromJSON:s fromStatusItem:fromTray];
+        }
     };
-    if ([NSThread isMainThread]) show();
-    else dispatch_async(dispatch_get_main_queue(), show);
+    if ([NSThread isMainThread]) {
+        show();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), show);
+    }
 }
 
 void meowDarwinOpenURL(const char *urlStr) {
     NSString *s = urlStr ? [NSString stringWithUTF8String:urlStr] : nil;
     NSURL *u = s ? [NSURL URLWithString:s] : nil;
-    if (u) [[NSWorkspace sharedWorkspace] openURL:u];
+    if (u) {
+        [[NSWorkspace sharedWorkspace] openURL:u];
+    }
 }

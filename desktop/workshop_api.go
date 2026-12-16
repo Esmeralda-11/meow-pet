@@ -1,17 +1,11 @@
 package main
 
 import (
-	"bytes"
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image"
 	"math"
 	"net/http"
-	"os"
-	"os/exec"
-	"runtime"
 	"sort"
 	"strings"
 )
@@ -128,7 +122,23 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			rawImg string
 		}
 		var pairs []rawPosePair
-		seenRawKey := make(map[string]bool, len(in.Poses)+len(in.Frames))
+		seenRawKey := make(map[string]bool, len(in.Frames)+len(in.Poses))
+		if len(in.Frames) > 0 {
+			frameKeys := make([]string, 0, len(in.Frames))
+			for k := range in.Frames {
+				frameKeys = append(frameKeys, k)
+			}
+			sort.Strings(frameKeys)
+			for _, k := range frameKeys {
+				key := strings.TrimSpace(k)
+				rawImg := strings.TrimSpace(in.Frames[k])
+				if key == "" || rawImg == "" || seenRawKey[key] {
+					continue
+				}
+				seenRawKey[key] = true
+				pairs = append(pairs, rawPosePair{key: key, rawImg: rawImg})
+			}
+		}
 		for i, item := range in.Poses {
 			rawImg := strings.TrimSpace(item.ImageBase64)
 			if rawImg == "" {
@@ -143,23 +153,6 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			}
 			seenRawKey[key] = true
 			pairs = append(pairs, rawPosePair{key: key, rawImg: rawImg})
-		}
-		if len(in.Frames) > 0 {
-			frameKeys := make([]string, 0, len(in.Frames))
-			for k := range in.Frames {
-				frameKeys = append(frameKeys, k)
-			}
-			// 保持 frames 字典遍历顺序确定性
-			sort.Strings(frameKeys)
-			for _, k := range frameKeys {
-				key := strings.TrimSpace(k)
-				rawImg := strings.TrimSpace(in.Frames[k])
-				if key == "" || rawImg == "" || seenRawKey[key] {
-					continue
-				}
-				seenRawKey[key] = true
-				pairs = append(pairs, rawPosePair{key: key, rawImg: rawImg})
-			}
 		}
 		if len(pairs) == 0 {
 			writeJSONError(w, http.StatusBadRequest, "请至少传入 1 张动作帧")
@@ -186,7 +179,6 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			poseMap[item.key] = norm
 		}
 		normImgs, scales := NormalizeAcrossPoses(poseMap)
-		outList := make([]map[string]any, 0, len(orderedKeys))
 		outFrames := make(map[string]string, len(orderedKeys))
 		outScales := make(map[string]float64, len(orderedKeys))
 		for _, key := range orderedKeys {
@@ -196,11 +188,6 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 				return true
 			}
 			sc := math.Round(scales[key]*10000.0) / 10000.0
-			outList = append(outList, map[string]any{
-				"key":          key,
-				"imageBase64":  durl,
-				"scaleApplied": sc,
-			})
 			outFrames[key] = durl
 			outScales[key] = sc
 			if ck := CanonicalPoseKey(key); ck != key && outFrames[ck] == "" {
@@ -210,7 +197,6 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":     true,
-			"poses":  outList,
 			"frames": outFrames,
 			"scales": outScales,
 		})
@@ -296,18 +282,21 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		if aligned == nil {
 			aligned = cell
 		}
-		pngBytes, err := encodePNGBytes(aligned)
+		durl, err := encodePNGDataURL(aligned)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return true
 		}
-		b64 := base64.StdEncoding.EncodeToString(pngBytes)
 		sc := math.Round(scales["idle_open"]*10000.0) / 10000.0
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "hadAlpha": hadAlpha, "bgStripped": stripped,
-			"dominantColor": domHex, "suggestedColor": domHex,
-			"previewBase64": b64, "previewUrl": "data:image/png;base64," + b64,
-			"width": aligned.Bounds().Dx(), "height": aligned.Bounds().Dy(), "scaleApplied": sc,
+			"ok":            true,
+			"hadAlpha":      hadAlpha,
+			"bgStripped":    stripped,
+			"dominantColor": domHex,
+			"previewUrl":    durl,
+			"width":         aligned.Bounds().Dx(),
+			"height":        aligned.Bounds().Dy(),
+			"scaleApplied":  sc,
 		})
 		return true
 
@@ -356,11 +345,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		}
 		im, err := decodeNRGBAFromBase64(firstNonEmpty(in.ImageBase64, in.PNGBase64, in.ImageDataURL, in.DataURL))
 		if err != nil {
-			if wsErr, ok := err.(*WorkshopHTTPStatusError); ok {
-				writeWorkshopError(w, wsErr)
-				return true
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fallbackClientCanvas": true, "error": err.Error()})
+			writeWorkshopError(w, err)
 			return true
 		}
 		var outImg *image.NRGBA
@@ -374,20 +359,16 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		} else {
 			outImg, _, _, _, _ = StripSolidBackground(im)
 		}
-		outPNG, err := encodePNGBytes(outImg)
+		durl, err := encodePNGDataURL(outImg)
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fallbackClientCanvas": true, "error": err.Error()})
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return true
 		}
-		b64 := base64.StdEncoding.EncodeToString(outPNG)
-		durl := "data:image/png;base64," + b64
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":            true,
-			"pngBase64":     b64,
-			"dataUrl":       durl,
-			"previewBase64": durl,
-			"width":         outImg.Bounds().Dx(),
-			"height":        outImg.Bounds().Dy(),
+			"ok":      true,
+			"dataUrl": durl,
+			"width":   outImg.Bounds().Dx(),
+			"height":  outImg.Bounds().Dy(),
 		})
 		return true
 
@@ -420,7 +401,6 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		b.controller.NotifyPackMutated("", "")
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot()})
 		return true
 
@@ -435,7 +415,6 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		b.controller.NotifyPackMoved(moved)
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot(), "moved": moved})
 		return true
 
@@ -449,66 +428,13 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		b.controller.NotifyPackMutated(req.PackID, req.VariantID)
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot()})
 		return true
 
 	case r.Method == http.MethodPost && p == "/api/workshop/pack/restore-dahei":
 		packs := b.controller.Store().RestoreDahei()
 		b.controller.NotifyPackMutated("dahei", "dahei")
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": packs})
-		return true
-
-	case r.Method == http.MethodPost && p == "/api/workshop/frame/edit":
-		var req EditFrameRequest
-		if !b.decodeReq(w, r, &req) {
-			return true
-		}
-		if err := b.controller.Store().EditFrame(req); err != nil {
-			writeWorkshopError(w, err)
-			return true
-		}
-		b.controller.NotifyPackMutated(req.PackID, req.VariantID)
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot()})
-		return true
-
-	case r.Method == http.MethodGet && p == "/api/workshop/capabilities":
-		writeJSON(w, http.StatusOK, detectWorkshopCapabilities())
-		return true
-
-	case r.Method == http.MethodPost && p == "/api/workshop/open-app":
-		raw, err := readBodyLimited(w, r)
-		if err != nil {
-			var maxBytesErr *http.MaxBytesError
-			if errors.As(err, &maxBytesErr) {
-				writeJSONError(w, http.StatusRequestEntityTooLarge, "请求体超出上限")
-			} else {
-				writeJSONError(w, http.StatusBadRequest, "读取请求体失败")
-			}
-			return true
-		}
-		var in struct {
-			AppID    string `json:"appId"`
-			ClientID string `json:"clientId"`
-			URL      string `json:"url"`
-		}
-		if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &in) != nil {
-			writeJSONError(w, http.StatusBadRequest, "参数格式无效")
-			return true
-		}
-		appID, targetURL, verr := validateOpenAppRequest(in.AppID, in.ClientID, in.URL)
-		if verr != nil {
-			writeJSONError(w, http.StatusBadRequest, verr.Error())
-			return true
-		}
-		opened, err := openExternalClientApp(appID, targetURL)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return true
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "opened": opened})
 		return true
 	}
 	return false
@@ -535,45 +461,10 @@ func (b *BridgeServer) finishPackMutation(w http.ResponseWriter, pack PetPack, v
 		hidden := false
 		_, _ = b.controller.ApplySettingsPatch(PetSettingsPatch{ActiveCats: &nextCats, PetHidden: &hidden})
 	}
-	b.BroadcastSSE("state", b.controller.StateSnapshot())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "packId": pack.ID, "variantId": variant.ID, "layout": variant.Layout,
 		"pack": pack, "variant": variant, "packs": b.controller.PacksSnapshot(),
 	})
-}
-
-func detectWorkshopCapabilities() map[string]any {
-	home, _ := os.UserHomeDir()
-	agyBin, _ := exec.LookPath("agy")
-	specs := AllAgentSpecs()
-	clients := make([]map[string]any, 0, len(specs)+1)
-	for _, spec := range specs {
-		appPath := FindInstalledClientAppPath(spec.ID)
-		installed := appPath != "" || HasInstalledClientConfigDir(spec.ID, home)
-		if spec.ID == "antigravity" && agyBin != "" {
-			installed = true
-		}
-		canOpen := appPath != ""
-		if spec.ID == "doubao" {
-			canOpen = true
-		}
-		clients = append(clients, map[string]any{
-			"id":         spec.ID,
-			"name":       spec.DisplayName,
-			"mode":       "guided",
-			"installed":  installed,
-			"ready":      true,
-			"canOpenApp": canOpen,
-		})
-	}
-	clients = append(clients, map[string]any{
-		"id": "web", "name": "其他画图", "mode": "guided",
-		"installed": true, "ready": true, "canOpenApp": false,
-	})
-	return map[string]any{
-		"ok": true, "platform": runtime.GOOS, "engine": EngineName, "version": AppVersion,
-		"singleImage2": true, "batchSlice2x2": true, "pythonReady": true, "agyAvailable": agyBin != "", "agyPath": agyBin, "clients": clients,
-	}
 }
 
 func firstNonEmpty(vals ...string) string {

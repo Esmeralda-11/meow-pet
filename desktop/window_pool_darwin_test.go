@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -79,6 +80,24 @@ func TestDarwinAtlasUploadCompactsToHitMaskAndPrunes(t *testing.T) {
 	if !hasImg || cols != 8 || rows != 11 || cw != StandardCellW || ch != StandardCellH {
 		t.Fatalf("expected 8x11 GPU atlas uploaded, got cols=%d rows=%d cw=%d ch=%d hasImg=%v", cols, rows, cw, ch, hasImg)
 	}
+
+	// Verify off-main-thread lookups with Copy/Release semantics do not leak or crash.
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(col int) {
+			defer wg.Done()
+			for i := 0; i < 32; i++ {
+				_, _, _, _, ok := darwinAtlasCellExists(a.AtlasID, 0, col%8)
+				if !ok {
+					t.Errorf("expected off-main-thread lookup to succeed")
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
 	a.mu.Lock()
 	sheetDropped := a.sheet == nil
 	maskLen := len(a.hitMask)
@@ -174,5 +193,74 @@ func TestDarwinSingleCatSleepSkipsRedraw(t *testing.T) {
 	}
 	if got := fmt.Sprintf("%d", o.cFrameBuf[0].winID); got != "7" {
 		t.Fatalf("unexpected winID %s", got)
+	}
+}
+
+func TestDarwinHotKeyToggleClickThroughAndResetClearsDragAndFallback(t *testing.T) {
+	t.Setenv("MEOW_PET_HOME", t.TempDir())
+	ctrl := NewAppController(17993, true)
+	defer ctrl.QuitApplication()
+
+	o := NewOverlayHost(ctrl)
+	primary := DisplayRect{ID: "disp-1", Left: 0, Top: 25, Right: 1440, Bottom: 900, Primary: true}
+	o.displays = []DisplayRect{primary}
+
+	st := ctrl.RenderState().Settings
+	st.ActiveCats = []ActiveCatPlacement{
+		{PackID: "dahei", VariantID: "dahei", Primary: true, DisplayID: "disp-1", AnchorX: 0.90, AnchorY: 1.0},
+		{PackID: "dahei", VariantID: "alt-2", Primary: false, DisplayID: "disp-missing", AnchorX: 0.40, AnchorY: 1.0},
+	}
+	o.reconcileFleet(st, "IDLE", true)
+
+	// 1. Global hotkey ⌥⇧W callback must flip ClickThroughLocked symmetrically with Windows.
+	if ctrl.RenderState().Settings.ClickThroughLocked {
+		t.Fatalf("expected initial ClickThroughLocked=false")
+	}
+	o.toggleClickThroughLock()
+	if !ctrl.RenderState().Settings.ClickThroughLocked {
+		t.Fatalf("expected ClickThroughLocked=true after first toggle")
+	}
+	o.toggleClickThroughLock()
+	if ctrl.RenderState().Settings.ClickThroughLocked {
+		t.Fatalf("expected ClickThroughLocked=false after second toggle")
+	}
+
+	// 2. Single-cat reset mid-drag must clear dragging state and SoftFallbackToPrimary.
+	m2 := o.fleet.Member("dahei/alt-2")
+	if m2 == nil || !m2.SoftFallbackToPrimary {
+		t.Fatalf("expected cat 2 in soft fallback state initially")
+	}
+	wid2 := o.keyToWin["dahei/alt-2"]
+	o.draggingWinID = wid2
+	m2.Actor.Pressing = true
+
+	o.resetSingleCatToCorner("dahei/alt-2")
+	if o.draggingWinID != 0 || m2.Actor.Pressing {
+		t.Fatalf("expected single-cat reset to clear draggingWinID and Pressing, got wid=%d pressing=%v", o.draggingWinID, m2.Actor.Pressing)
+	}
+	if m2.SoftFallbackToPrimary {
+		t.Fatalf("expected single-cat reset to clear SoftFallbackToPrimary")
+	}
+
+	// 3. Reset all mid-drag must also clear draggingWinID.
+	o.draggingWinID = o.keyToWin["dahei/dahei"]
+	o.resetAllToCorners()
+	if o.draggingWinID != 0 {
+		t.Fatalf("expected resetAllToCorners to clear draggingWinID, got %d", o.draggingWinID)
+	}
+}
+
+func TestDarwinActivateHostDoesNotHangWhenAppLoopStopped(t *testing.T) {
+	done := make(chan int, 1)
+	go func() {
+		done <- darwinActivateHostWhenStopped(999999, "com.apple.Terminal")
+	}()
+	select {
+	case got := <-done:
+		if got != 0 {
+			t.Fatalf("expected 0 when NSApp runloop is not running, got %d", got)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatalf("meowDarwinActivateHostWindow hung waiting on inactive main queue")
 	}
 }

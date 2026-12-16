@@ -164,19 +164,6 @@ func (c *AtlasCache) InvalidatePack(packID string) {
 	}
 }
 
-func (c *AtlasCache) InvalidateAll() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	clear(c.entries)
-	for k, call := range c.inflight {
-		call.valid = false
-		delete(c.inflight, k)
-	}
-}
-
 func (c *AtlasCache) CachedIDs() map[uint64]bool {
 	if c == nil {
 		return map[uint64]bool{}

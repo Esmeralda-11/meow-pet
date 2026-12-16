@@ -2,13 +2,10 @@
 
 import { getProportionPreset, getStylePreset, POSE_SLOTS, POSE_INDEX_BY_KEY, loadImage } from './prompt-kit.js';
 import {
-  getCachedDemoBounds, cropFirstSheetCellIfNeeded, probeFootContact, getCachedFootContact,
-  computeSpriteBox, drawContactShadow, drawStageCat, detectWalkGaitCollapse,
+  getCachedDemoBounds, cropFirstSheetCellIfNeeded, computeSpriteBox, drawContactShadow, drawStageCat,
 } from './stage-probe.js';
 
-export { probeFootContact, getCachedFootContact, computeSpriteBox, drawContactShadow, drawStageCat, detectWalkGaitCollapse };
-
-export const YARN_STAGE_DURATIONS = [0.28, 0.25, 0.26, 0.28];
+const YARN_STAGE_DURATIONS = [0.28, 0.25, 0.26, 0.28];
 const YARN_TOTAL_DUR = YARN_STAGE_DURATIONS.reduce((a, b) => a + b, 0);
 const CLASS_B_PREVIEW_MODES = new Set(['hold', 'wave', 'jump']);
 const LEAP_TILT_MAX_RAD = (5 * Math.PI) / 180;
@@ -38,18 +35,20 @@ async function loadCachedAsset(state, cacheObj, mapField, cacheKey, loaderFn) {
     return img;
   })();
   loadingMap.set(cacheKey, task);
-  try { return await task; } finally { loadingMap.delete(cacheKey); }
+  try {
+    return await task;
+  } finally {
+    loadingMap.delete(cacheKey);
+  }
 }
 
 export async function ensureStyleRefCatLoadedPanel(state, refCat = state.styleRefCat) {
   if (!refCat) return null;
   const cKey = styleRefCacheKey(refCat);
-  const img = await loadCachedAsset(state, state.styleRefCatImgs, '_styleRefLoadMap', cKey, async () => {
+  return loadCachedAsset(state, state.styleRefCatImgs, '_styleRefLoadMap', cKey, async () => {
     const raw = await loadImage(refCat.thumbUrl || refCat.assetUrl, true).catch(() => null);
     return cropFirstSheetCellIfNeeded(raw, refCat);
   });
-  if (img && state.styleRefCat && styleRefCacheKey(state.styleRefCat) === cKey) state.demoThumbImg = img;
-  return img;
 }
 
 export async function ensureProportionDemoLoadedPanel(state, proportionId = state.proportionId) {
@@ -68,12 +67,10 @@ export async function ensureStyleSwatchLoadedPanel(state, styleId = state.styleI
 
 export async function ensureStyleDemoLoadedPanel(state, styleId = state.styleId) {
   const preset = getStylePreset(styleId);
-  const img = await loadCachedAsset(state, state.styleDemoImgs, '_styleDemoLoadMap', preset.id, async () => (
+  return loadCachedAsset(state, state.styleDemoImgs, '_styleDemoLoadMap', preset.id, async () => (
     (await loadImage(preset.demoUrl, true).catch(() => null))
     || (await loadImage('/templates/dahei/thumbs/dahei.png', true).catch(() => null))
   ));
-  if (img && preset.id === getStylePreset(state.styleId).id) state.demoThumbImg = img;
-  return img;
 }
 
 export const ensureDemoThumbLoadedPanel = (state, styleId = state.styleId) => (
@@ -111,11 +108,16 @@ export function triggerStageBouncePanel(state) {
   if (state.hearts.length > 6) state.hearts.shift();
 }
 
-export function pickGazeSprite(state, base, angleRad) {
-  const hasK = (k) => { const c = getCellByKeyFromState(state, k); return c?.img ? c : null; };
+function pickGazeSprite(state, base, angleRad) {
+  const hasK = (k) => {
+    const c = getCellByKeyFromState(state, k);
+    return c?.img ? c : null;
+  };
   const tryKey = (k, mirrorKey = '') => {
-    if (hasK(k)) return { img: hasK(k).img, bounds: hasK(k).bounds, key: k, flip: false, isFallbackSingle: false };
-    if (mirrorKey && hasK(mirrorKey)) return { img: hasK(mirrorKey).img, bounds: hasK(mirrorKey).bounds, key: mirrorKey, flip: true, isFallbackSingle: false };
+    const hit = hasK(k);
+    if (hit) return { img: hit.img, bounds: hit.bounds, key: k, flip: false, isFallbackSingle: false };
+    const mirrored = mirrorKey ? hasK(mirrorKey) : null;
+    if (mirrored) return { img: mirrored.img, bounds: mirrored.bounds, key: mirrorKey, flip: true, isFallbackSingle: false };
     return null;
   };
   const oct = ((Math.round(angleRad / (Math.PI / 4)) % 8) + 8) % 8;
@@ -142,7 +144,10 @@ export function pickStageSpritePanel(state, now, t, W = 260) {
       ? { img: state.singleCat.img, bounds: state.singleCat.bounds, flip: false, isFallbackSingle: true, isSingleMode: true }
       : null;
   }
-  const hasK = (k) => { const c = getCellByKeyFromState(state, k); return c?.img ? c : null; };
+  const hasK = (k) => {
+    const c = getCellByKeyFromState(state, k);
+    return c?.img ? c : null;
+  };
   const baseKey = hasK('idle_open') ? 'idle_open' : (POSE_SLOTS.find((s) => Boolean(state.cells[s.index]?.img))?.key || '');
   const base = baseKey ? getCellByKeyFromState(state, baseKey) : null;
   if (!base?.img) return null;
@@ -151,8 +156,7 @@ export function pickStageSpritePanel(state, now, t, W = 260) {
   if (mode !== 'idle' && !isPreviewModeUploadedPanel(state, mode)) {
     return {
       img: base.img, bounds: base.bounds, key: baseKey, flip: false,
-      isFallbackSingle: true, isUnuploaded: true,
-      unuploadedClass: CLASS_B_PREVIEW_MODES.has(mode) ? 'B' : 'A',
+      isFallbackSingle: true, isUnuploaded: true, unuploadedClass: CLASS_B_PREVIEW_MODES.has(mode) ? 'B' : 'A',
     };
   }
   const pickK = (k, altK = 'idle_open') => (
@@ -174,7 +178,10 @@ export function pickStageSpritePanel(state, now, t, W = 260) {
       const c = sec[stepIdx % sec.length];
       return { img: c.img, bounds: c.bounds, flip: true, isFallbackSingle: false, multiStep: true };
     }
-    return { img: base.img, bounds: base.bounds, key: baseKey, flip: false, isFallbackSingle: true, isUnuploaded: true, unuploadedClass: 'A' };
+    return {
+      img: base.img, bounds: base.bounds, key: baseKey, flip: false,
+      isFallbackSingle: true, isUnuploaded: true, unuploadedClass: 'A',
+    };
   }
   if (mode === 'read' || mode === 'hold' || mode === 'sleep') {
     const c = hasK(mode) || base;
@@ -185,7 +192,10 @@ export function pickStageSpritePanel(state, now, t, W = 260) {
     let rem = ((t % YARN_TOTAL_DUR) + YARN_TOTAL_DUR) % YARN_TOTAL_DUR;
     let phaseIdx = 0;
     for (let i = 0; i < 4; i++) {
-      if (rem < YARN_STAGE_DURATIONS[i]) { phaseIdx = i; break; }
+      if (rem < YARN_STAGE_DURATIONS[i]) {
+        phaseIdx = i;
+        break;
+      }
       rem -= YARN_STAGE_DURATIONS[i];
     }
     let pickIdx = yarnFrames[phaseIdx] ? phaseIdx : -1;
@@ -195,7 +205,10 @@ export function pickStageSpritePanel(state, now, t, W = 260) {
     if (pickIdx < 0) pickIdx = yarnFrames.findIndex(Boolean);
     const avail = (pickIdx >= 0 && yarnFrames[pickIdx]) || base;
     const usedKey = (pickIdx >= 0 && yarnFrames[pickIdx]) ? YARN_KEYS[pickIdx] : baseKey;
-    return { img: avail.img, bounds: avail.bounds, key: usedKey, flip: false, isFallbackSingle: false, hasRealYarn: true, yarnPhase: phaseIdx };
+    return {
+      img: avail.img, bounds: avail.bounds, key: usedKey, flip: false,
+      isFallbackSingle: false, hasRealYarn: true, yarnPhase: phaseIdx,
+    };
   }
   if (mode === 'gaze') {
     const ptr = state.stagePointer;
@@ -208,14 +221,27 @@ export function pickStageSpritePanel(state, now, t, W = 260) {
   }
   if (mode === 'wave') {
     const cyc = ((t % 2.4) + 2.4) % 2.4;
-    let chosen = base, chosenKey = baseKey, waveStage = 'rest';
-    if (cyc < 0.42) { waveStage = 'start'; chosen = hasK('idle_open') || base; chosenKey = hasK('idle_open') ? 'idle_open' : baseKey; }
-    else if (cyc < 1.56) { waveStage = 'wave'; const p = pickK('wave'); chosen = p.cell; chosenKey = p.key; }
-    else if (cyc < 1.84) {
+    let chosen = base;
+    let chosenKey = baseKey;
+    let waveStage = 'rest';
+    if (cyc < 0.42) {
+      waveStage = 'start';
+      chosen = hasK('idle_open') || base;
+      chosenKey = hasK('idle_open') ? 'idle_open' : baseKey;
+    } else if (cyc < 1.56) {
+      waveStage = 'wave';
+      const p = pickK('wave');
+      chosen = p.cell;
+      chosenKey = p.key;
+    } else if (cyc < 1.84) {
       waveStage = 'blink';
       const p = hasK('idle_blink') ? { cell: hasK('idle_blink'), key: 'idle_blink' } : pickK('wave');
-      chosen = p.cell; chosenKey = p.key;
-    } else { chosen = hasK('idle_open') || base; chosenKey = hasK('idle_open') ? 'idle_open' : baseKey; }
+      chosen = p.cell;
+      chosenKey = p.key;
+    } else {
+      chosen = hasK('idle_open') || base;
+      chosenKey = hasK('idle_open') ? 'idle_open' : baseKey;
+    }
     return { img: chosen.img, bounds: chosen.bounds, key: chosenKey, flip: false, isFallbackSingle: false, waveStage };
   }
   if (mode === 'jump') {
@@ -229,13 +255,24 @@ export function pickStageSpritePanel(state, now, t, W = 260) {
     const fallKey = hasK('jump_fall') ? 'jump_fall' : apexKey;
     const landC = hasK('jump_land');
     const hasArcLeap = Boolean(hasK('jump_rise') || hasK('jump_apex') || hasK('jump_fall'));
-    const isFirstHop = cyc < 0.85, isRightLeap = cyc >= 0.85 && cyc < 2.10, isSecondHop = cyc >= 2.10 && cyc < 2.95;
+    const isFirstHop = cyc < 0.85;
+    const isRightLeap = cyc >= 0.85 && cyc < 2.10;
+    const isSecondHop = cyc >= 2.10 && cyc < 2.95;
 
     if (isFirstHop || isSecondHop) {
       const u = (isFirstHop ? cyc : (cyc - 2.10)) / 0.85;
-      let chosen = base, chosenKey = baseKey, jumpStage = 'rest';
-      if (u < 0.14) jumpStage = 'prep';
-      else if (u < 0.68) { jumpStage = 'hop'; if (coreJumpC) { chosen = coreJumpC; chosenKey = 'jump'; } }
+      let chosen = base;
+      let chosenKey = baseKey;
+      let jumpStage = 'rest';
+      if (u < 0.14) {
+        jumpStage = 'prep';
+      } else if (u < 0.68) {
+        jumpStage = 'hop';
+        if (coreJumpC) {
+          chosen = coreJumpC;
+          chosenKey = 'jump';
+        }
+      }
       return {
         img: chosen.img, bounds: chosen.bounds, key: chosenKey, flip: false, isFallbackSingle: !coreJumpC,
         jumpKind: 'hop', jumpStage, jumpProgress: u, jumpXOffset: isFirstHop ? -24 : 24, hasRealLand: false,
@@ -244,18 +281,33 @@ export function pickStageSpritePanel(state, now, t, W = 260) {
     const dir = isRightLeap ? 1 : -1;
     const u = (isRightLeap ? (cyc - 0.85) : (cyc - 2.95)) / 1.25;
     const [fromX, toX] = isRightLeap ? [-24, 24] : [24, -24];
-    let chosen = base, chosenKey = baseKey, jumpStage = 'rest', xOff = toX;
-    if (u < 0.10) { jumpStage = 'prep'; xOff = fromX; }
-    else if (u < 0.72) {
+    let chosen = base;
+    let chosenKey = baseKey;
+    let jumpStage = 'rest';
+    let xOff = toX;
+    if (u < 0.10) {
+      jumpStage = 'prep';
+      xOff = fromX;
+    } else if (u < 0.72) {
       jumpStage = 'leap';
       const airT = (u - 0.10) / 0.62;
       xOff = fromX + (toX - fromX) * airT;
-      if (airT < 0.34 && riseC) { chosen = riseC; chosenKey = riseKey; }
-      else if (airT < 0.68 && apexC) { chosen = apexC; chosenKey = apexKey; }
-      else if (fallC) { chosen = fallC; chosenKey = fallKey; }
+      if (airT < 0.34 && riseC) {
+        chosen = riseC;
+        chosenKey = riseKey;
+      } else if (airT < 0.68 && apexC) {
+        chosen = apexC;
+        chosenKey = apexKey;
+      } else if (fallC) {
+        chosen = fallC;
+        chosenKey = fallKey;
+      }
     } else if (u < 0.88) {
       jumpStage = 'land';
-      if (landC) { chosen = landC; chosenKey = 'jump_land'; }
+      if (landC) {
+        chosen = landC;
+        chosenKey = 'jump_land';
+      }
     }
     return {
       img: chosen.img, bounds: chosen.bounds, key: chosenKey,
@@ -291,8 +343,12 @@ export function renderStageFramePanel(ctx, canvasCtx, W, H, now, darkMq = null) 
   const { state } = ctx;
   canvasCtx.clearRect(0, 0, W, H);
   ctx.syncStageChrome?.();
-  if (now >= state.blinkNextAt) { state.blinkUntil = now + 170; state.blinkNextAt = now + 2900 + Math.random() * 1700; }
-  const t = now / 1000, sp = pickStageSpritePanel(state, now, t, W);
+  if (now >= state.blinkNextAt) {
+    state.blinkUntil = now + 170;
+    state.blinkNextAt = now + 2900 + Math.random() * 1700;
+  }
+  const t = now / 1000;
+  const sp = pickStageSpritePanel(state, now, t, W);
   const rootTheme = document.documentElement.dataset.theme;
   const isDark = rootTheme === 'dark' || (!rootTheme && Boolean(darkMq?.matches));
 
@@ -304,15 +360,21 @@ export function renderStageFramePanel(ctx, canvasCtx, W, H, now, darkMq = null) 
     let [scaleX, scaleY, liftY] = [1 - br * 0.010, 1 + br * 0.016, 0];
     const dt = (now - state.bounceAt) / 1000;
     if (state.bounceAt > 0 && dt >= 0 && dt < 0.75) {
-      const env = Math.exp(-6.2 * dt), wv = Math.sin(dt * 21);
-      scaleY += wv * env * 0.12; scaleX -= wv * env * 0.09; liftY += Math.max(0, Math.sin(dt * 11)) * env * 10;
+      const env = Math.exp(-6.2 * dt);
+      const wv = Math.sin(dt * 21);
+      scaleY += wv * env * 0.12;
+      scaleX -= wv * env * 0.09;
+      liftY += Math.max(0, Math.sin(dt * 11)) * env * 10;
     }
     const box = computeSpriteBox(demoImg, getCachedDemoBounds(demoImg));
     drawContactShadow(canvasCtx, box, { cx: W / 2, groundY: 156, liftY, scaleX, flip: false, isDark });
     const prevSmooth = canvasCtx.imageSmoothingEnabled;
     if (!state.styleRefCat && preset.id === 'pixel') canvasCtx.imageSmoothingEnabled = false;
-    try { drawStageCat(canvasCtx, box, demoImg, { cx: W / 2, groundY: 156, liftY, scaleX, scaleY, tilt: 0, flip: false, isHold: false }); }
-    finally { canvasCtx.imageSmoothingEnabled = prevSmooth; }
+    try {
+      drawStageCat(canvasCtx, box, demoImg, { cx: W / 2, groundY: 156, liftY, scaleX, scaleY, tilt: 0, flip: false, isHold: false });
+    } finally {
+      canvasCtx.imageSmoothingEnabled = prevSmooth;
+    }
     drawFloatingHearts(canvasCtx, state, now, isDark);
     return true;
   }
@@ -320,18 +382,37 @@ export function renderStageFramePanel(ctx, canvasCtx, W, H, now, darkMq = null) 
   let [cx, groundY, liftY, scaleX, scaleY, tilt] = [W / 2, 156, 0, 1, 1, 0];
   const mode = sp.isSingleMode ? 'single' : state.previewMode;
   if (mode === 'single') {
-    scaleY = 1 + Math.sin(t * 1.9) * 0.008; scaleX = 1;
+    scaleY = 1 + Math.sin(t * 1.9) * 0.008;
+    scaleX = 1;
   } else if (sp.isUnuploaded) {
-    if (mode === 'hold') liftY = 22;
-    else if (mode === 'wave') { const br = Math.sin((t / 2.4) * Math.PI * 2); scaleY = 1 + br * 0.012; scaleX = 1 - br * 0.006; }
-    else if (mode === 'jump') {
+    if (mode === 'hold') {
+      liftY = 22;
+    } else if (mode === 'wave') {
+      const br = Math.sin((t / 2.4) * Math.PI * 2);
+      scaleY = 1 + br * 0.012;
+      scaleX = 1 - br * 0.006;
+    } else if (mode === 'jump') {
       const cyc = ((t % 1.6) + 1.6) % 1.6;
-      if (cyc < 0.55) { const s = Math.sin((cyc / 0.55) * Math.PI); liftY = s * 10; scaleY = 1 + s * 0.018; scaleX = 1 - s * 0.014; }
-      else { const br = Math.sin(t * 2.1); scaleY = 1 + br * 0.010; scaleX = 1 - br * 0.005; }
-    } else { const br = Math.sin(t * 2.1); scaleY = 1 + br * 0.012; scaleX = 1 - br * 0.006; }
+      if (cyc < 0.55) {
+        const s = Math.sin((cyc / 0.55) * Math.PI);
+        liftY = s * 10;
+        scaleY = 1 + s * 0.018;
+        scaleX = 1 - s * 0.014;
+      } else {
+        const br = Math.sin(t * 2.1);
+        scaleY = 1 + br * 0.010;
+        scaleX = 1 - br * 0.005;
+      }
+    } else {
+      const br = Math.sin(t * 2.1);
+      scaleY = 1 + br * 0.012;
+      scaleX = 1 - br * 0.006;
+    }
   } else if (mode === 'walk' || mode === 'run') {
     const isRun = mode === 'run';
-    const [freq, stepFreq, span, hop] = isRun ? [2.15, 11.2, 66, sp.multiStep ? 0 : 10] : [1.20, 8.2, 54, sp.multiStep ? 0 : 5];
+    const [freq, stepFreq, span, hop] = isRun
+      ? [2.15, 11.2, 66, sp.multiStep ? 0 : 10]
+      : [1.20, 8.2, 54, sp.multiStep ? 0 : 5];
     cx = W / 2 + Math.sin(t * freq) * span;
     liftY = sp.multiStep ? 0 : Math.abs(Math.sin(t * stepFreq)) * hop;
     tilt = sp.multiStep ? 0 : Math.sin(t * stepFreq) * (isRun ? 0.05 : 0.035);
@@ -339,30 +420,69 @@ export function renderStageFramePanel(ctx, canvasCtx, W, H, now, darkMq = null) 
     cx = W / 2 + (sp.jumpXOffset || 0);
     const u = sp.jumpProgress ?? 0;
     if (sp.jumpKind === 'hop') {
-      if (u < 0.14) { const k = Math.sin((u / 0.14) * Math.PI); scaleX = 1 + k * 0.05; scaleY = 1 - k * 0.055; }
-      else if (u < 0.68) { liftY = Math.sin(((u - 0.14) / 0.54) * Math.PI) * 16; scaleX = 0.98; scaleY = 1.03; }
-      else if (u < 0.86) { const k = Math.sin(((u - 0.68) / 0.18) * Math.PI); scaleX = 1 + k * 0.055; scaleY = 1 - k * 0.055; }
+      if (u < 0.14) {
+        const k = Math.sin((u / 0.14) * Math.PI);
+        scaleX = 1 + k * 0.05;
+        scaleY = 1 - k * 0.055;
+      } else if (u < 0.68) {
+        liftY = Math.sin(((u - 0.14) / 0.54) * Math.PI) * 16;
+        scaleX = 0.98;
+        scaleY = 1.03;
+      } else if (u < 0.86) {
+        const k = Math.sin(((u - 0.68) / 0.18) * Math.PI);
+        scaleX = 1 + k * 0.055;
+        scaleY = 1 - k * 0.055;
+      }
     } else if (u < 0.10) {
-      const k = Math.sin((u / 0.10) * Math.PI); scaleX = 1 + k * 0.09; scaleY = 1 - k * 0.095;
+      const k = Math.sin((u / 0.10) * Math.PI);
+      scaleX = 1 + k * 0.09;
+      scaleY = 1 - k * 0.095;
     } else if (u < 0.72) {
       const airT = (u - 0.10) / 0.62;
-      liftY = Math.sin(airT * Math.PI) * 42; scaleX = 0.95; scaleY = 1.05;
+      liftY = Math.sin(airT * Math.PI) * 42;
+      scaleX = 0.95;
+      scaleY = 1.05;
       if (!sp.hasArcLeap) tilt = (sp.jumpDir || 0) * LEAP_TILT_MAX_RAD * Math.sin(airT * Math.PI);
     } else if (u < 0.88) {
-      const landT = (u - 0.72) / 0.16, k = Math.sin(landT * Math.PI) * Math.exp(-landT * 1.4);
-      scaleX = 1 + k * 0.11; scaleY = 1 - k * 0.10;
+      const landT = (u - 0.72) / 0.16;
+      const k = Math.sin(landT * Math.PI) * Math.exp(-landT * 1.4);
+      scaleX = 1 + k * 0.11;
+      scaleY = 1 - k * 0.10;
     }
-  } else if (mode === 'hold') { liftY = 22; tilt = Math.sin(t * 3.1) * 0.13; scaleY = 1.03; scaleX = 0.97; }
-  else if (mode === 'wave') { const br = Math.sin((t / 2.4) * Math.PI * 2); scaleY = 1 + br * 0.013; scaleX = 1 - br * 0.008; }
-  else if (mode === 'read') { const br = Math.sin(t * 1.8); scaleX = 1 + br * 0.012; scaleY = 1 - br * 0.012; }
-  else if (mode === 'sleep') { const br = Math.sin(t * 1.6); scaleX = 1 + br * 0.014; scaleY = 1 - br * 0.014; }
-  else if (mode === 'yarn') { const br = Math.sin((t / YARN_TOTAL_DUR) * Math.PI * 2); scaleY = 1 + br * 0.01; scaleX = 1 - br * 0.007; }
-  else { const br = Math.sin(t * 2.1); scaleY = 1 + br * 0.012; scaleX = 1 - br * 0.006; }
+  } else if (mode === 'hold') {
+    liftY = 22;
+    tilt = Math.sin(t * 3.1) * 0.13;
+    scaleY = 1.03;
+    scaleX = 0.97;
+  } else if (mode === 'wave') {
+    const br = Math.sin((t / 2.4) * Math.PI * 2);
+    scaleY = 1 + br * 0.013;
+    scaleX = 1 - br * 0.008;
+  } else if (mode === 'read') {
+    const br = Math.sin(t * 1.8);
+    scaleX = 1 + br * 0.012;
+    scaleY = 1 - br * 0.012;
+  } else if (mode === 'sleep') {
+    const br = Math.sin(t * 1.6);
+    scaleX = 1 + br * 0.014;
+    scaleY = 1 - br * 0.014;
+  } else if (mode === 'yarn') {
+    const br = Math.sin((t / YARN_TOTAL_DUR) * Math.PI * 2);
+    scaleY = 1 + br * 0.01;
+    scaleX = 1 - br * 0.007;
+  } else {
+    const br = Math.sin(t * 2.1);
+    scaleY = 1 + br * 0.012;
+    scaleX = 1 - br * 0.006;
+  }
 
   const dt = (now - state.bounceAt) / 1000;
   if (!sp.isSingleMode && state.bounceAt > 0 && dt >= 0 && dt < 0.75) {
-    const env = Math.exp(-6.2 * dt), wv = Math.sin(dt * 21);
-    scaleY += wv * env * 0.15; scaleX -= wv * env * 0.11; liftY += Math.max(0, Math.sin(dt * 11)) * env * 13;
+    const env = Math.exp(-6.2 * dt);
+    const wv = Math.sin(dt * 21);
+    scaleY += wv * env * 0.15;
+    scaleX -= wv * env * 0.11;
+    liftY += Math.max(0, Math.sin(dt * 11)) * env * 13;
   }
   const box = computeSpriteBox(sp.img, sp.bounds);
   drawContactShadow(canvasCtx, box, { cx, groundY, liftY, scaleX, flip: sp.flip, isDark });
@@ -373,7 +493,10 @@ export function renderStageFramePanel(ctx, canvasCtx, W, H, now, darkMq = null) 
     canvasCtx.strokeStyle = isDark ? 'rgba(189, 210, 191, 0.65)' : 'rgba(90, 107, 92, 0.55)';
     canvasCtx.fillStyle = isDark ? 'rgba(189, 210, 191, 0.22)' : 'rgba(90, 107, 92, 0.18)';
     canvasCtx.lineWidth = 1.4;
-    canvasCtx.beginPath(); canvasCtx.arc(sp.gazeTarget.x, sp.gazeTarget.y, 5, 0, Math.PI * 2); canvasCtx.fill(); canvasCtx.stroke();
+    canvasCtx.beginPath();
+    canvasCtx.arc(sp.gazeTarget.x, sp.gazeTarget.y, 5, 0, Math.PI * 2);
+    canvasCtx.fill();
+    canvasCtx.stroke();
     canvasCtx.restore();
   }
   if (mode === 'sleep' && !sp.isUnuploaded) {
@@ -431,6 +554,3 @@ export function startLiveStageLoopPanel(ctx) {
   };
   state.stageRaf = requestAnimationFrame(tick);
 }
-
-export { pickStageSpritePanel as pickStageSprite, renderStageFramePanel as renderStageFrame, startLiveStageLoopPanel as startLiveStageLoop };
-

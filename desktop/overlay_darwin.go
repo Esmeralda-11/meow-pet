@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework Cocoa -framework QuartzCore -framework CoreGraphics
+#cgo LDFLAGS: -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework Carbon
 
 #include "darwin_internal.h"
 */
@@ -19,7 +19,9 @@ import (
 	"unsafe"
 )
 
-type darwinRect struct{ Left, Top, Right, Bottom float64 }
+type darwinRect struct {
+	Left, Top, Right, Bottom float64
+}
 
 type actorHitEntry struct {
 	atlas      *SpriteAtlas
@@ -38,6 +40,20 @@ var (
 	darwinHostMu sync.Mutex
 	darwinHost   *OverlayHost
 )
+
+func boolToCInt(v bool) C.int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func externalStatusForMember(m, prim *FleetMember, geekEnabled bool, status string) string {
+	if m == prim && geekEnabled {
+		return status
+	}
+	return "IDLE"
+}
 
 type OverlayHost struct {
 	ctrl                *AppController
@@ -60,7 +76,6 @@ type OverlayHost struct {
 	draggingWinID       uint32
 	menuTargetWinID     uint32
 	menuTargetKey       string
-	menuFromTray        bool
 	lastTick            time.Time
 	timerMs             int
 	isHidden            bool
@@ -107,8 +122,23 @@ func currentDarwinHost() *OverlayHost {
 	return darwinHost
 }
 
-func (o *OverlayHost) RequestSync()          { C.meowDarwinRequestSync() }
-func (o *OverlayHost) RequestResetPosition() { C.meowDarwinRequestResetPos() }
+func (o *OverlayHost) RequestSync() {
+	C.meowDarwinRequestSync()
+}
+
+func (o *OverlayHost) RequestResetPosition() {
+	C.meowDarwinRequestResetPos()
+}
+
+func (o *OverlayHost) toggleClickThroughLock() {
+	if o == nil || o.ctrl == nil {
+		return
+	}
+	st := o.ctrl.RenderState().Settings
+	next := !st.ClickThroughLocked
+	_, _ = o.ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &next})
+	o.RequestSync()
+}
 
 func (o *OverlayHost) Stop() {
 	o.stopOnce.Do(func() {
@@ -122,7 +152,9 @@ func (o *OverlayHost) Run() error {
 	darwinHost = o
 	darwinHostMu.Unlock()
 	defer func() {
-		o.stopOnce.Do(func() { close(o.stopCh) })
+		o.stopOnce.Do(func() {
+			close(o.stopCh)
+		})
 		C.meowDarwinReleaseAllAtlases()
 		clear(o.uploadedAtlases)
 		darwinHostMu.Lock()
@@ -132,12 +164,7 @@ func (o *OverlayHost) Run() error {
 		darwinHostMu.Unlock()
 	}()
 	o.startBackgroundTopBarPoller()
-	iconBytes, _ := readEmbeddedFile("brand/app-icon.png")
-	var ptr unsafe.Pointer
-	if len(iconBytes) > 0 {
-		ptr = unsafe.Pointer(&iconBytes[0])
-	}
-	C.meowDarwinInitAndRun(ptr, C.int(len(iconBytes)))
+	C.meowDarwinInitAndRun()
 	return nil
 }
 
@@ -178,7 +205,8 @@ func (o *OverlayHost) reconcileFleet(st PetSettings, status string, forceMoveAll
 				o.nextWinID = 1
 			}
 			wid = o.nextWinID
-			o.keyToWin[m.Key], o.winToKey[wid] = wid, m.Key
+			o.keyToWin[m.Key] = wid
+			o.winToKey[wid] = m.Key
 			o.winStates[wid] = &darwinWinState{}
 		} else if forceMoveAll {
 			if ws := o.winStates[wid]; ws != nil {
@@ -188,7 +216,7 @@ func (o *OverlayHost) reconcileFleet(st PetSettings, status string, forceMoveAll
 		if o.ensureAtlasUploaded(m.Actor.Atlas) {
 			uploadedAny = true
 		}
-		m.Actor.SetExternalStatus(iff(m == prim && st.GeekCompanionEnabled, status, "IDLE"))
+		m.Actor.SetExternalStatus(externalStatusForMember(m, prim, st.GeekCompanionEnabled, status))
 	}
 	for key, wid := range o.keyToWin {
 		if activeKeys[key] {
@@ -198,7 +226,8 @@ func (o *OverlayHost) reconcileFleet(st PetSettings, status string, forceMoveAll
 			o.draggingWinID = 0
 		}
 		if o.menuTargetWinID == wid {
-			o.menuTargetWinID, o.menuTargetKey = 0, ""
+			o.menuTargetWinID = 0
+			o.menuTargetKey = ""
 		}
 		delete(o.keyToWin, key)
 		delete(o.winToKey, wid)
@@ -217,7 +246,8 @@ func (o *OverlayHost) reconcileFleet(st PetSettings, status string, forceMoveAll
 func (o *OverlayHost) syncFromController(forceMoveAll bool) {
 	snap := o.ctrl.StateSnapshot()
 	st := snap.Settings
-	o.isHidden, o.isLocked = st.PetHidden, st.ClickThroughLocked
+	o.isHidden = st.PetHidden
+	o.isLocked = st.ClickThroughLocked
 	o.hiddenAtomic.Store(st.PetHidden)
 	o.lockedAtomic.Store(st.ClickThroughLocked)
 	o.perchAtomic.Store(st.PerchOnWindows)
@@ -229,7 +259,7 @@ func (o *OverlayHost) syncFromController(forceMoveAll bool) {
 		for _, m := range o.fleet.Members {
 			if m != nil && m.Actor != nil {
 				m.Actor.Scale = st.MainScale
-				m.Actor.SetExternalStatus(iff(m == prim && st.GeekCompanionEnabled, snap.Status, "IDLE"))
+				m.Actor.SetExternalStatus(externalStatusForMember(m, prim, st.GeekCompanionEnabled, snap.Status))
 			}
 		}
 	}
@@ -244,12 +274,13 @@ func (o *OverlayHost) syncFromController(forceMoveAll bool) {
 	o.refreshTrayIconIfNeeded(snap, trayAtlas)
 
 	if o.isHidden {
-		o.draggingWinID, o.timerMs = 0, 0
+		o.draggingWinID = 0
+		o.timerMs = 0
 		C.meowDarwinSetTimerMs(0)
 		for _, ws := range o.winStates {
 			ws.wasHidden = true
 		}
-		C.meowDarwinPresentFleet(nil, 0, nil, 0, 1, C.int(iff(o.isLocked, 1, 0)))
+		C.meowDarwinPresentFleet(nil, 0, nil, 0, 1, boolToCInt(o.isLocked))
 		return
 	}
 	o.renderFleet(true)
@@ -268,7 +299,7 @@ func (o *OverlayHost) fleetMotionFlags(nowSec float64) (interactive, highFreq, d
 		highFreq = highFreq || m.Actor.IsHighFreqActive(nowSec)
 		dirty = dirty || m.Actor.IsVisuallyDirty()
 	}
-	return
+	return interactive, highFreq, dirty
 }
 
 func (o *OverlayHost) onTick() {
@@ -276,7 +307,8 @@ func (o *OverlayHost) onTick() {
 		return
 	}
 	nowT := time.Now()
-	dt, nowSec := nowT.Sub(o.lastTick).Seconds(), float64(nowT.UnixNano())/1e9
+	dt := nowT.Sub(o.lastTick).Seconds()
+	nowSec := float64(nowT.UnixNano()) / 1e9
 	o.lastTick = nowT
 
 	rs := o.ctrl.RenderState()
@@ -291,7 +323,7 @@ func (o *OverlayHost) onTick() {
 		if m == nil || m.Actor == nil {
 			continue
 		}
-		m.Actor.SetExternalStatus(iff(m == prim && st.GeekCompanionEnabled, rs.Status, "IDLE"))
+		m.Actor.SetExternalStatus(externalStatusForMember(m, prim, st.GeekCompanionEnabled, rs.Status))
 		if hasCur {
 			m.Actor.UpdateCursor(float64(cx), float64(cy), nowSec)
 		}
@@ -321,7 +353,8 @@ func (o *OverlayHost) renderFleet(forceAll bool) {
 	rs := o.ctrl.RenderState()
 	st := rs.Settings
 
-	o.cFrameBuf, o.cPartBuf = o.cFrameBuf[:0], o.cPartBuf[:0]
+	o.cFrameBuf = o.cFrameBuf[:0]
+	o.cPartBuf = o.cPartBuf[:0]
 	nextHits := make(map[uint32]actorHitEntry, len(o.fleet.Members))
 	prim := o.fleet.PrimaryMember()
 	var primPose PetPose
@@ -346,10 +379,15 @@ func (o *OverlayHost) renderFleet(forceAll bool) {
 		pose := m.Actor.CurrentPoseMode(nowSec, st.Temperament, false)
 		bl, bt, br, bb := m.Actor.BoundsRect()
 		nextHits[wid] = actorHitEntry{
-			atlas: m.Actor.Atlas, pose: pose, hasBounds: true, boundsRect: darwinRect{bl, bt, br, bb},
+			atlas:      m.Actor.Atlas,
+			pose:       pose,
+			hasBounds:  true,
+			boundsRect: darwinRect{Left: bl, Top: bt, Right: br, Bottom: bb},
 		}
 		if m == prim {
-			primPose, primBL, primBT, primBR, primBB, hasPrim = pose, bl, bt, br, bb, true
+			primPose = pose
+			primBL, primBT, primBR, primBB = bl, bt, br, bb
+			hasPrim = true
 		}
 		o.appendCatWindowFrame(wid, ws, m.Actor, pose, actorDirty, forceAll)
 	}
@@ -366,7 +404,7 @@ func (o *OverlayHost) renderFleet(forceAll bool) {
 	if len(o.cPartBuf) > 0 {
 		pPtr = &o.cPartBuf[0]
 	}
-	C.meowDarwinPresentFleet(fPtr, C.int(len(o.cFrameBuf)), pPtr, C.int(len(o.cPartBuf)), 0, C.int(iff(o.isLocked, 1, 0)))
+	C.meowDarwinPresentFleet(fPtr, C.int(len(o.cFrameBuf)), pPtr, C.int(len(o.cPartBuf)), 0, boolToCInt(o.isLocked))
 	if hasPrim {
 		o.presentHUD(rs, prim, primPose, primBL, primBT, primBR, primBB, nowT)
 	}
@@ -376,32 +414,46 @@ func (o *OverlayHost) appendCatWindowFrame(wid uint32, ws *darwinWinState, actor
 	sig := poseRenderSignature(actor.Atlas, pose, len(actor.Particles))
 	if !forceAll && !actorDirty && len(actor.Particles) == 0 && ws.hasFrame && !ws.wasHidden && ws.lastSig == sig {
 		o.cFrameBuf = append(o.cFrameBuf, C.MeowWindowFrame{
-			winID: C.uint32_t(wid), winX: C.int(ws.winX), winY: C.int(ws.winY),
-			winW: C.int(ws.winW), winH: C.int(ws.winH), locked: C.int(iff(o.isLocked, 1, 0)),
+			winID: C.uint32_t(wid),
+			winX:  C.int(ws.winX),
+			winY:  C.int(ws.winY),
+			winW:  C.int(ws.winW),
+			winH:  C.int(ws.winH),
 		})
 		return
 	}
 	moveWin := updateDarwinWindowBounds(ws, pose, actor.Particles)
-	ws.wasHidden, ws.lastSig = false, sig
+	ws.wasHidden = false
+	ws.lastSig = sig
 
 	wx, wy := float64(ws.winX), float64(ws.winY)
-	pOff, pCnt := len(o.cPartBuf), 0
+	pOff := len(o.cPartBuf)
+	pCnt := 0
 	for _, p := range actor.Particles {
 		if pCnt >= C.MEOW_MAX_PARTICLES {
 			break
 		}
 		alpha := clampFloat(1.0-p.Age/math.Max(0.01, p.Life), 0, 1) * 0.94
 		o.cPartBuf = append(o.cPartBuf, C.MeowParticleDesc{
-			kind: C.int(p.Kind), cx: C.float(p.X - wx), cy: C.float(p.Y - wy),
-			size: C.float(math.Max(5.0, p.Size)), alpha: C.float(alpha),
+			kind:  C.int(p.Kind),
+			cx:    C.float(p.X - wx),
+			cy:    C.float(p.Y - wy),
+			size:  C.float(math.Max(5.0, p.Size)),
+			alpha: C.float(alpha),
 		})
 		pCnt++
 	}
 	o.cFrameBuf = append(o.cFrameBuf, C.MeowWindowFrame{
-		winID: C.uint32_t(wid), winX: C.int(ws.winX), winY: C.int(ws.winY),
-		winW: C.int(ws.winW), winH: C.int(ws.winH), moveWindow: C.int(moveWin), redraw: 1,
-		locked: C.int(iff(o.isLocked, 1, 0)), actor: buildCActorLayerDesc(actor.Atlas, pose, wx, wy),
-		particleOffset: C.int(pOff), particleCount: C.int(pCnt),
+		winID:          C.uint32_t(wid),
+		winX:           C.int(ws.winX),
+		winY:           C.int(ws.winY),
+		winW:           C.int(ws.winW),
+		winH:           C.int(ws.winH),
+		moveWindow:     C.int(moveWin),
+		redraw:         1,
+		actor:          buildCActorLayerDesc(actor.Atlas, pose, wx, wy),
+		particleOffset: C.int(pOff),
+		particleCount:  C.int(pCnt),
 	})
 }
 
@@ -426,8 +478,11 @@ func goDarwinHitTestWindows(winIDs *C.MeowConstU32, count C.int, px, py C.double
 	cIDs := unsafe.Slice((*uint32)(unsafe.Pointer(winIDs)), n)
 	o.hitMu.RLock()
 	for i := 0; i < n; i++ {
-		if ent, ok := o.hitTable[cIDs[i]]; ok && hitTestActorEntry(ent, x, y) {
-			cOut[i] = C.MEOW_HIT_BODY
+		if ent, ok := o.hitTable[cIDs[i]]; ok {
+			rc := ent.boundsRect
+			if hitTestPoseOpaqueWithFallback(ent.atlas, ent.pose, ent.hasBounds, rc.Left, rc.Top, rc.Right, rc.Bottom, x, y) {
+				cOut[i] = C.MEOW_HIT_BODY
+			}
 		}
 	}
 	o.hitMu.RUnlock()
@@ -472,6 +527,13 @@ func goDarwinOnResetPos() {
 	}
 }
 
+//export goDarwinOnToggleClickThrough
+func goDarwinOnToggleClickThrough() {
+	if o := currentDarwinHost(); o != nil {
+		o.toggleClickThroughLock()
+	}
+}
+
 //export goDarwinPointerEvent
 func goDarwinPointerEvent(winID C.uint32_t, kind C.int, px, py C.double) {
 	if o := currentDarwinHost(); o != nil {
@@ -485,10 +547,19 @@ func goDarwinPlaceHUD(
 	isAttention C.int, outX, outY, outTailX *C.double, outShowTail *C.int,
 ) {
 	p := ComputeHUDPlacement(HUDPlacementInput{
-		HeadX: float64(headX), HeadTopY: float64(headTopY),
-		CatLeft: float64(catL), CatTop: float64(catT), CatRight: float64(catR), CatBottom: float64(catB),
-		WorkLeft: float64(workL), WorkTop: float64(workT), WorkRight: float64(workR), WorkBottom: float64(workB),
-		Width: float64(w), Height: float64(h), IsAttention: isAttention != 0,
+		HeadX:       float64(headX),
+		HeadTopY:    float64(headTopY),
+		CatLeft:     float64(catL),
+		CatTop:      float64(catT),
+		CatRight:    float64(catR),
+		CatBottom:   float64(catB),
+		WorkLeft:    float64(workL),
+		WorkTop:     float64(workT),
+		WorkRight:   float64(workR),
+		WorkBottom:  float64(workB),
+		Width:       float64(w),
+		Height:      float64(h),
+		IsAttention: isAttention != 0,
 	})
 	if outX != nil {
 		*outX = C.double(p.X)
@@ -500,7 +571,7 @@ func goDarwinPlaceHUD(
 		*outTailX = C.double(p.TailX)
 	}
 	if outShowTail != nil {
-		*outShowTail = C.int(iff(p.ShowTail, 1, 0))
+		*outShowTail = boolToCInt(p.ShowTail)
 	}
 }
 
@@ -510,7 +581,8 @@ func goDarwinHUDAction(action C.int, revision C.uint64_t) {
 	if o == nil {
 		return
 	}
-	act, rev := int(action), uint64(revision)
+	act := int(action)
+	rev := uint64(revision)
 	if act == int(C.MEOW_HUD_ACTION_DISMISS) {
 		go o.ctrl.DismissCompanionAttention(rev)
 	} else if act == int(C.MEOW_HUD_ACTION_ACTIVATE) {

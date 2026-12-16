@@ -1,211 +1,493 @@
 #!/usr/bin/env bash
-# MeowPet 分阶段防劣化硬门禁（支持 --stage M0|M1|M2|M3|M4|M5，默认 M0）
+# MeowPet 防劣化门禁 2.0（支持 --stage W1|W2|W3|W4 与 --strict，默认 W1；兼容旧 M0..M5 参数）
 set -euo pipefail
 
-STAGE="M0"
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/go/bin:/usr/local/bin"
+
+STAGE="W1"
+STRICT=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --stage) STAGE="${2:-}"; shift 2 ;;
     --stage=*) STAGE="${1#*=}"; shift ;;
-    *) echo "[check-antislop] 未知参数: $1（用法: bash scripts/check-antislop.sh --stage M0..M5）" >&2; exit 2 ;;
+    --strict) STRICT=1; shift ;;
+    *)
+      echo "[check-antislop] 未知参数: $1（用法: bash scripts/check-antislop.sh [--stage W1|W2|W3|W4] [--strict]）" >&2
+      exit 2
+      ;;
   esac
 done
 
 case "$STAGE" in
-  M0) STAGE_NUM=0 ;; M1) STAGE_NUM=1 ;; M2) STAGE_NUM=2 ;;
-  M3) STAGE_NUM=3 ;; M4) STAGE_NUM=4 ;; M5) STAGE_NUM=5 ;;
-  *) echo "[check-antislop] 非法阶段 '$STAGE'，仅支持 M0|M1|M2|M3|M4|M5" >&2; exit 2 ;;
+  W1|M0|M1|M2|M3) WAVE="W1" ;;
+  W2|M4) WAVE="W2" ;;
+  W3|M5) WAVE="W3" ;;
+  W4) WAVE="W4" ;;
+  *)
+    echo "[check-antislop] 非法阶段 '$STAGE'，仅支持 W1|W2|W3|W4（或兼容 M0..M5）" >&2
+    exit 2
+    ;;
 esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 FAILURES=0
+WARNINGS=0
 fail() { echo "❌ [Gate] $1" >&2; FAILURES=$((FAILURES + 1)); }
+warn() { echo "⚠️ [Gate] $1" >&2; WARNINGS=$((WARNINGS + 1)); }
 pass() { echo "✅ [Gate] $1"; }
 line_count() { wc -l < "$1" | tr -d ' '; }
 
+HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
 BASE_REF=""
 if git rev-parse --verify main >/dev/null 2>&1; then
   BASE_REF="$(git merge-base HEAD main 2>/dev/null || true)"
 fi
-if [[ -z "$BASE_REF" ]] && git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-  BASE_REF="$(git rev-parse HEAD~1)"
+if [[ -z "$BASE_REF" || "$BASE_REF" == "$HEAD_SHA" ]]; then
+  if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+    BASE_REF="$(git rev-parse HEAD~1)"
+  fi
 fi
 
-# 1. 新增文件 <= 450 行硬上限
-KNOWN_NEW_FILES=(
-  "desktop/agent_registry.go" "desktop/agent_registry_test.go"
-  "desktop/agent_writers.go" "desktop/agent_writers_test.go"
-  "desktop/companion.go" "desktop/companion_test.go" "desktop/sound_asset.go"
-  "desktop/fleet.go" "desktop/fleet_test.go" "desktop/atlas_cache.go" "desktop/atlas_bounds.go"
-  "desktop/darwin_internal.h" "desktop/atlas_darwin.m" "desktop/canvas_darwin.m"
-  "desktop/window_pool_darwin.m" "desktop/screen_menu_darwin.m"
-  "desktop/window_pool_darwin.go" "desktop/events_darwin.go" "desktop/window_pool_darwin_test.go"
-  "desktop/hud_darwin.m" "desktop/sound_darwin.m"
-  "desktop/win32_api_windows.go" "desktop/display_windows.go" "desktop/render_windows.go"
-  "desktop/window_pool_windows.go" "desktop/window_pool_windows_test.go"
-  "desktop/hud_windows.go" "desktop/hud_test.go"
-  "desktop/menu.go" "desktop/menu_test.go"
-  "workshop/gallery-panel.js" "workshop/agents-panel.js"
-  "workshop/stage-panel.js" "workshop/settings-panel.js"
-  "workshop/stage-probe.js" "workshop/ref-photo-panel.js" "workshop/studio-panel.js"
-)
-NEW_CANDIDATES=()
-for f in "${KNOWN_NEW_FILES[@]}"; do [[ -f "$f" ]] && NEW_CANDIDATES+=("$f"); done
-if [[ -n "$BASE_REF" ]]; then
-  while IFS= read -r f; do [[ -n "$f" && -f "$f" ]] && NEW_CANDIDATES+=("$f"); done \
-    < <(git diff --name-only --diff-filter=A "$BASE_REF" || true)
-fi
-while IFS= read -r f; do [[ -n "$f" && -f "$f" ]] && NEW_CANDIDATES+=("$f"); done \
-  < <(git ls-files --others --exclude-standard || true)
-
+# 1/8 格式规范与反压行门禁
 GATE1_BAD=0
-CHECKED_NEW="|"
-for f in "${NEW_CANDIDATES[@]:-}"; do
-  [[ -z "$f" || "$f" == desktop/embedded/* || "$CHECKED_NEW" == *"|$f|"* ]] && continue
-  CHECKED_NEW="${CHECKED_NEW}${f}|"
-  case "$f" in
-    *.go|*.m|*.h|*.js)
-      lc="$(line_count "$f")"
-      if (( lc > 450 )); then
-        fail "新增文件超出 450 行硬上限: $f ($lc 行)"
-        GATE1_BAD=1
-      fi
-      ;;
-  esac
-done
-(( GATE1_BAD == 0 )) && pass "1/8 新增源码与测试文件全部 <= 450 行"
+if command -v gofmt >/dev/null 2>&1; then
+  UNFORMATTED="$(gofmt -l desktop 2>/dev/null | tr -d '\r' | grep -vE '^desktop/(embedded|winres)/' || true)"
+  if [[ -n "$UNFORMATTED" ]]; then
+    fail "1/8 gofmt -l desktop 非空（请先格式化）: $(echo "$UNFORMATTED" | tr '\n' ' ')"
+    GATE1_BAD=1
+  fi
+else
+  fail "1/8 未找到 gofmt，无法校验 Go 代码格式规范"
+  GATE1_BAD=1
+fi
 
-# 2. 历史总测试冻结与分阶段存量瘦身门禁
+while IFS= read -r hit; do
+  [[ -z "$hit" ]] && continue
+  fail "1/8 desktop/ 严禁出现泛型三元伪函数 iff: $hit"
+  GATE1_BAD=1
+done < <(grep -rnE 'func[[:space:]]+iff\[|\biff\(' desktop --exclude-dir=embedded --exclude-dir=winres || true)
+
+CRAM_OUT="$(node - << 'EOF'
+const fs = require('node:fs');
+const path = require('node:path');
+
+function stripStringsAndComments(files, { checkMultiSemi = false, maxCols = 180 } = {}) {
+  const issues = [];
+  for (const file of files) {
+    const raw = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const lines = raw.split('\n');
+    let inBlockComment = false;
+    let inRawBacktick = false;
+
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      let codeOnly = '';
+      let semiCount = 0;
+      let parenDepth = 0;
+      let i = 0;
+
+      while (i < line.length) {
+        const ch = line[i];
+        const next = line[i + 1] || '';
+        if (inBlockComment) {
+          if (ch === '*' && next === '/') {
+            inBlockComment = false;
+            i += 2;
+          } else {
+            i += 1;
+          }
+          continue;
+        }
+        if (inRawBacktick) {
+          if (ch === '`') inRawBacktick = false;
+          i += 1;
+          continue;
+        }
+        if (ch === '/' && next === '*') {
+          inBlockComment = true;
+          i += 2;
+          continue;
+        }
+        if (ch === '/' && next === '/') {
+          break;
+        }
+        if (ch === '`' && file.endsWith('.go')) {
+          inRawBacktick = true;
+          codeOnly += '""';
+          i += 1;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          const quote = ch;
+          codeOnly += quote + quote;
+          i += 1;
+          while (i < line.length) {
+            if (line[i] === '\\') {
+              i += 2;
+              continue;
+            }
+            if (line[i] === quote) {
+              i += 1;
+              break;
+            }
+            i += 1;
+          }
+          continue;
+        }
+        if (ch === '(') parenDepth += 1;
+        else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+        else if (ch === ';' && parenDepth === 0) semiCount += 1;
+        codeOnly += ch;
+        i += 1;
+      }
+
+      const trimmedCode = codeOnly.trim();
+      if (!trimmedCode) continue;
+
+      if (checkMultiSemi && semiCount >= 2 && !/\bfor\s*\(/.test(trimmedCode)) {
+        issues.push(`SEMI:${file}:${li + 1}:${line.trim().slice(0, 120)}`);
+      }
+
+      const expandedCols = codeOnly.replace(/\t/g, '    ').trimEnd().length;
+      if (expandedCols > maxCols) {
+        issues.push(`COLS:${file}:${li + 1}:${expandedCols} 列 (> ${maxCols})`);
+      }
+    }
+  }
+  return issues;
+}
+
+const deskEntries = fs.existsSync('desktop') ? fs.readdirSync('desktop') : [];
+const mFiles = deskEntries.filter((f) => f.endsWith('.m')).sort().map((f) => path.join('desktop', f));
+const goProdFiles = deskEntries
+  .filter((f) => f.endsWith('.go') && !f.endsWith('_test.go'))
+  .sort()
+  .map((f) => path.join('desktop', f));
+
+const out = [
+  ...stripStringsAndComments(mFiles, { checkMultiSemi: true, maxCols: 180 }),
+  ...stripStringsAndComments(goProdFiles, { checkMultiSemi: false, maxCols: 180 }),
+];
+if (out.length > 0) console.log(out.join('\n'));
+EOF
+)"
+if [[ -n "$CRAM_OUT" ]]; then
+  while IFS= read -r item; do
+    [[ -z "$item" ]] && continue
+    if [[ "$item" == SEMI:* ]]; then
+      fail "1/8 Objective-C 严禁同行分号压多语句: ${item#SEMI:}"
+    else
+      fail "1/8 非字符串/非注释代码行超过 180 列: ${item#COLS:}"
+    fi
+    GATE1_BAD=1
+  done <<< "$CRAM_OUT"
+fi
+(( GATE1_BAD == 0 )) && pass "1/8 格式规范与反压行门禁通过（gofmt 洁净、零 iff、零 .m 同行多语句、零 >180 列压行）"
+
+# 2/8 生产总代码量预算红线（基于去压行规范排版后的真实行/字节预算，按波次递减）
 GATE2_BAD=0
+shopt -s nullglob
+DESK_PROD_LINES=0
+DESK_PROD_BYTES=0
+for f in desktop/*.go desktop/*.m desktop/*.h; do
+  [[ "$f" == *_test.go ]] && continue
+  DESK_PROD_LINES=$((DESK_PROD_LINES + $(line_count "$f")))
+  DESK_PROD_BYTES=$((DESK_PROD_BYTES + $(wc -c < "$f" | tr -d ' ')))
+done
+WS_PROD_LINES=0
+for f in workshop/*.js workshop/*.html workshop/*.css; do
+  base="$(basename "$f")"
+  [[ "$base" == *test* || "$base" == *.spec.* ]] && continue
+  WS_PROD_LINES=$((WS_PROD_LINES + $(line_count "$f")))
+done
+shopt -u nullglob
 DT_LINES="$(line_count "desktop/desktop_test.go")"
-if (( DT_LINES > 5806 )); then
-  fail "desktop/desktop_test.go 已冻结上限 5806 行，当前 $DT_LINES 行"
+
+case "$WAVE" in
+  W1) DESK_LINE_MAX=23650; DESK_BYTE_MAX=705000; WS_LINE_MAX=5800 ;;
+  W2) DESK_LINE_MAX=22500; DESK_BYTE_MAX=675000; WS_LINE_MAX=5200 ;;
+  W3) DESK_LINE_MAX=21000; DESK_BYTE_MAX=635000; WS_LINE_MAX=5200 ;;
+  W4) DESK_LINE_MAX=20000; DESK_BYTE_MAX=600000; WS_LINE_MAX=5000 ;;
+esac
+
+if (( DESK_PROD_LINES > DESK_LINE_MAX )); then
+  fail "2/8 桌面端生产代码超出预算红线 ($WAVE): ${DESK_PROD_LINES} > ${DESK_LINE_MAX} 行"
   GATE2_BAD=1
 fi
-if (( STAGE_NUM >= 4 )); then
-  if [[ -e "desktop/overlay_darwin.m" ]]; then
-    fail "M4 起必须彻底拆空并删除旧 desktop/overlay_darwin.m"
-    GATE2_BAD=1
-  fi
-  for pair in "desktop/overlay_darwin.go:550" "desktop/overlay_windows.go:950"; do
-    fp="${pair%%:*}"; lim="${pair##*:}"; lc="$(line_count "$fp")"
-    if (( lc > lim )); then fail "M4 瘦身预算超标: $fp ($lc > $lim)"; GATE2_BAD=1; fi
-  done
+if (( DESK_PROD_BYTES > DESK_BYTE_MAX )); then
+  fail "2/8 桌面端生产代码体积超出预算红线 ($WAVE): ${DESK_PROD_BYTES} > ${DESK_BYTE_MAX} 字节"
+  GATE2_BAD=1
 fi
-if (( STAGE_NUM >= 5 )); then
-  for pair in "desktop/physics.go:2750" "desktop/overlay_windows.go:950" "workshop/app.js:1350"; do
-    fp="${pair%%:*}"; lim="${pair##*:}"; lc="$(line_count "$fp")"
-    if (( lc > lim )); then fail "M5 瘦身预算超标: $fp ($lc > $lim)"; GATE2_BAD=1; fi
-  done
+if (( WS_PROD_LINES > WS_LINE_MAX )); then
+  fail "2/8 工坊前端生产代码超出预算红线 ($WAVE): ${WS_PROD_LINES} > ${WS_LINE_MAX} 行"
+  GATE2_BAD=1
 fi
-(( GATE2_BAD == 0 )) && pass "2/8 历史总测试冻结 ($DT_LINES/5806) 与阶段体量门禁通过"
+if (( DT_LINES > 5806 )); then
+  fail "2/8 desktop/desktop_test.go 超出冻结上限: ${DT_LINES} > 5806 行"
+  GATE2_BAD=1
+fi
+if (( GATE2_BAD == 0 )); then
+  pass "2/8 生产总代码量预算通过 ($WAVE: desktop=${DESK_PROD_LINES}/${DESK_LINE_MAX}行·${DESK_PROD_BYTES}/${DESK_BYTE_MAX}B，workshop=${WS_PROD_LINES}/${WS_LINE_MAX}行，desktop_test=${DT_LINES}/5806行)"
+else
+  echo "ℹ️ [Gate] 2/8 当前代码量明细：desktop=${DESK_PROD_LINES}/${DESK_LINE_MAX}行(${DESK_PROD_BYTES}/${DESK_BYTE_MAX}B)，workshop=${WS_PROD_LINES}/${WS_LINE_MAX}行，desktop_test=${DT_LINES}/5806行" >&2
+fi
 
-# 3. 唯一客户端注册表门禁
+# 3/8 孤儿 HTTP 路由门禁
 GATE3_BAD=0
-while IFS= read -r hit; do
-  [[ -z "$hit" ]] && continue
-  fail "发现绕过唯一客户端注册表的旧硬编码符号: $hit"
-  GATE3_BAD=1
-done < <(grep -rnE 'AGENT_DEFAULTS|ClientFilter|isAllowedWorkshopAppID|findInstalledClientAppPath' desktop workshop \
-  --exclude-dir=embedded --exclude-dir=winres --exclude='*_test.go' --exclude='test-*.mjs' || true)
-(( GATE3_BAD == 0 )) && pass "3/8 唯一客户端注册表门禁通过（零旧白名单/兜底表残留）"
+ORPHAN_ROUTES="$(node - << 'EOF'
+const fs = require('node:fs');
+const path = require('node:path');
 
-# 4. 分阶段死符号禁回流门禁
+const routeFiles = ['desktop/bridge.go', 'desktop/workshop_api.go'].filter((f) => fs.existsSync(f));
+// 外部契约白名单：健康检查、外部钩子事件上报、整表导入接口、外部优雅退出与伴读提醒关闭控制
+const whitelist = new Set(['/api/health', '/api/event', '/api/workshop/import', '/api/quit', '/api/companion/dismiss']);
+const routes = new Set();
+
+for (const rf of routeFiles) {
+  const txt = fs.readFileSync(rf, 'utf8');
+  const re = /"(\/api\/[A-Za-z0-9_/-]+)"/g;
+  let m;
+  while ((m = re.exec(txt)) !== null) {
+    const route = m[1];
+    if (route.endsWith('/')) continue;
+    routes.add(route);
+  }
+}
+
+const callerSources = [];
+if (fs.existsSync('desktop/mcp_server.go')) {
+  callerSources.push(fs.readFileSync('desktop/mcp_server.go', 'utf8'));
+}
+if (fs.existsSync('workshop')) {
+  for (const name of fs.readdirSync('workshop')) {
+    if (!name.endsWith('.js') || name.includes('test') || name.includes('.spec.')) continue;
+    callerSources.push(fs.readFileSync(path.join('workshop', name), 'utf8'));
+  }
+}
+const combinedCallers = callerSources.join('\n');
+
+const orphans = [];
+for (const route of [...routes].sort()) {
+  if (whitelist.has(route)) continue;
+  const escaped = route.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const callRe = new RegExp(`['"\`]${escaped}(?:['"\`?]|$)`);
+  if (!callRe.test(combinedCallers)) {
+    orphans.push(route);
+  }
+}
+if (orphans.length > 0) console.log(orphans.join('\n'));
+EOF
+)"
+if [[ -n "$ORPHAN_ROUTES" ]]; then
+  while IFS= read -r r; do
+    [[ -z "$r" ]] && continue
+    fail "3/8 发现零调用孤儿 HTTP 路由: ${r}（未在 workshop/*.js 或 desktop/mcp_server.go 中使用）"
+    GATE3_BAD=1
+  done <<< "$ORPHAN_ROUTES"
+fi
+(( GATE3_BAD == 0 )) && pass "3/8 孤儿 HTTP 路由门禁通过（所有非白名单 /api/* 路由均有真实调用）"
+
+# 4/8 客户端注册表唯一源门禁
 GATE4_BAD=0
-DEAD_PAT='gpuPremul|ClientFilter|AGENT_DEFAULTS'
-(( STAGE_NUM >= 2 )) && DEAD_PAT="${DEAD_PAT}|speechClearAt"
 while IFS= read -r hit; do
   [[ -z "$hit" ]] && continue
-  fail "检测到已清理死符号回流 ($STAGE): $hit"
+  fail "4/8 发现绕过唯一客户端注册表的已废弃符号: $hit"
   GATE4_BAD=1
-done < <(grep -rnE "$DEAD_PAT" desktop workshop --exclude-dir=winres --exclude='*_test.go' --exclude='test-*.mjs' || true)
-if (( STAGE_NUM >= 4 )); then
-  while IFS= read -r hit; do
-    [[ -z "$hit" ]] && continue
-    fail "M4 起除 desktop/darwin_internal.h 外禁止重复定义 typedef struct: $hit"
-    GATE4_BAD=1
-  done < <(grep -rn 'typedef struct' desktop/*.go desktop/*.m 2>/dev/null || true)
-  while IFS= read -r hit; do
-    [[ -z "$hit" ]] && continue
-    fail "M4 起 Windows 控制宿主严禁使用 HWND_MESSAGE: $hit"
-    GATE4_BAD=1
-  done < <(grep -rn 'HWND_MESSAGE' desktop/*.go 2>/dev/null || true)
-fi
-if (( STAGE_NUM >= 5 )); then
-  while IFS= read -r hit; do
-    [[ -z "$hit" ]] && continue
-    fail "M5 起禁止旧单选托盘标题 '切换猫咪' 回流至非测试源码: $hit"
-    GATE4_BAD=1
-  done < <(grep -rn '切换猫咪' desktop --include='*.go' --exclude='*_test.go' 2>/dev/null || true)
-fi
-(( GATE4_BAD == 0 )) && pass "4/8 分阶段死符号禁回流门禁通过 ($STAGE)"
+done < <(grep -rnE 'AGENT_DEFAULTS|ClientFilter|isAllowedWorkshopAppID|findInstalledClientAppPath' desktop workshop \
+  --exclude-dir=embedded --exclude-dir=winres --exclude='*_test.go' --exclude='*test*' || true)
 
-# 5. macOS CGO .m 命名与首行 //go:build darwin 门禁
+PRIVATE_HOST_RE='com\.google\.antigravity|com\.todesktop\.230313mzl4w4u92|com\.cursor\.Cursor|com\.anthropic\.claudefordesktop|com\.openai\.codex|com\.microsoft\.VSCode|Antigravity\.exe|Cursor\.exe|Claude\.exe|Codex\.exe|Windsurf\.exe'
+while IFS= read -r hit; do
+  [[ -z "$hit" ]] && continue
+  if [[ "$WAVE" == "W3" || "$WAVE" == "W4" || "$STRICT" -eq 1 ]]; then
+    fail "4/8 除 desktop/agent_registry.go 外严禁私建宿主包名/进程名映射表 ($WAVE/strict): $hit"
+    GATE4_BAD=1
+  else
+    warn "4/8 检测到 desktop/agent_registry.go 之外的宿主包名/进程名私表（$WAVE 告警，W3/--strict 将硬阻断）: $hit"
+  fi
+done < <(grep -rnE "$PRIVATE_HOST_RE" desktop workshop \
+  --exclude-dir=embedded --exclude-dir=winres --exclude='agent_registry.go' --exclude='*_test.go' --exclude='*test*' || true)
+(( GATE4_BAD == 0 )) && pass "4/8 客户端注册表唯一源门禁通过（stage=${WAVE}, strict=${STRICT}）"
+
+# 5/8 macOS CGO 命名与构建标签门禁
 GATE5_BAD=0
 shopt -s nullglob
 for mf in desktop/*.m; do
   if [[ "$mf" != *_darwin.m ]]; then
-    fail "Objective-C 源文件必须以 _darwin.m 结尾: $mf"; GATE5_BAD=1
+    fail "5/8 Objective-C 源文件必须以 _darwin.m 结尾: $mf"
+    GATE5_BAD=1
   fi
   first_ln="$(head -n 1 "$mf" | tr -d '\r')"
   if [[ "$first_ln" != "//go:build darwin" ]]; then
-    fail "$mf 首行必须为 '//go:build darwin'，当前为 '$first_ln'"; GATE5_BAD=1
+    fail "5/8 $mf 首行必须为 '//go:build darwin'，当前为 '$first_ln'"
+    GATE5_BAD=1
   fi
 done
 shopt -u nullglob
-(( GATE5_BAD == 0 )) && pass "5/8 macOS CGO 命名 (*_darwin.m) 与首行构建标签通过"
+(( GATE5_BAD == 0 )) && pass "5/8 macOS CGO 命名 (*_darwin.m) 与首行构建标签门禁通过"
 
-# 6. 单向非阻塞与零紫色视觉红线门禁
+# 6/8 零无限呼吸动画 + 升级版工坊零紫色门禁
 GATE6_BAD=0
 shopt -s nullglob
 for mf in desktop/*.m desktop/*.go; do
   if grep -q 'CABasicAnimation' "$mf" && grep -qE 'HUGE_VALF|INFINITY' "$mf"; then
-    fail "$mf 含有耗电循环呼吸动画 (CABasicAnimation + HUGE_VALF/INFINITY)"; GATE6_BAD=1
+    fail "6/8 $mf 含有耗电无限呼吸动画 (CABasicAnimation + HUGE_VALF/INFINITY)"
+    GATE6_BAD=1
   fi
 done
 shopt -u nullglob
-if grep -rniE '#ff00ff|#8b5cf6|#a855f7|#7c3aed|#6366f1|#9333ea|#c026d3|#d946ef' \
-  workshop/index.html workshop/styles.css workshop/app.js workshop/*-panel.js workshop/stage-probe.js >/dev/null 2>&1; then
-  fail "工坊界面源码违反零紫色视觉红线"; GATE6_BAD=1
-fi
-(( GATE6_BAD == 0 )) && pass "6/8 零循环呼吸动画与零紫色视觉红线通过"
 
-# 7. 禁止本次新增连续 > 8 行大段注释死代码
+PURPLE_HITS="$(node - << 'EOF'
+const fs = require('node:fs');
+const path = require('node:path');
+
+const uiFiles = fs.existsSync('workshop')
+  ? fs.readdirSync('workshop')
+      .filter((f) => (f === 'styles.css' || f === 'index.html' || f === 'app.js' || f.endsWith('-panel.js') || f === 'stage-probe.js'))
+      .sort()
+      .map((f) => path.join('workshop', f))
+  : [];
+
+const hexOrWordRe = /#(?:ff00ff|8b5cf6|a855f7|7c3aed|6366f1|9333ea|c026d3|d946ef)\b|\b(?:purple|violet|magenta)\b/i;
+const hits = [];
+
+for (const file of uiFiles) {
+  let content = fs.readFileSync(file, 'utf8');
+  if (file.endsWith('.html')) {
+    content = content.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ' '));
+  } else {
+    content = content.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
+    content = content.replace(/\/\/[^\n]*/g, '');
+  }
+  const lines = content.split(/\r?\n/);
+  lines.forEach((ln, idx) => {
+    const m = ln.match(hexOrWordRe);
+    if (m) hits.push(`${file}:${idx + 1}:${m[0]}`);
+  });
+}
+if (hits.length > 0) console.log(hits.join('\n'));
+EOF
+)"
+if [[ -n "$PURPLE_HITS" ]]; then
+  while IFS= read -r hit; do
+    [[ -z "$hit" ]] && continue
+    fail "6/8 工坊界面违反升级版零紫色门禁（含紫色十六进制或 purple/violet/magenta）: $hit"
+    GATE6_BAD=1
+  done <<< "$PURPLE_HITS"
+fi
+(( GATE6_BAD == 0 )) && pass "6/8 零无限呼吸动画与升级版工坊零紫色门禁通过"
+
+# 7/8 嵌入包纯净度门禁
 GATE7_BAD=0
-if [[ -n "$BASE_REF" ]]; then
-  COMMENT_STREAK_OUT="$(git diff -U0 "$BASE_REF" -- '*.go' '*.m' '*.h' '*.js' ':(exclude)desktop/embedded/*' | awk '
-    /^\+\+\+ b\// { file = substr($0, 7); run = 0; next }
-    /^@@/ { run = 0; next }
-    /^\+[[:space:]]*\/\// { run++; if (run == 9) print file; next }
-    /^\+/ { run = 0 }
-  ')"
-  if [[ -n "$COMMENT_STREAK_OUT" ]]; then
-    fail "检测到新增连续 > 8 行大段注释块: $(echo "$COMMENT_STREAK_OUT" | tr '\n' ' ')"; GATE7_BAD=1
+if [[ ! -f "scripts/prepare-desktop-embed.mjs" ]] || ! grep -q 'test-workshop\.mjs' scripts/prepare-desktop-embed.mjs; then
+  fail "7/8 scripts/prepare-desktop-embed.mjs 必须显式排除 test-workshop.mjs"
+  GATE7_BAD=1
+fi
+if [[ -d "desktop/embedded" ]]; then
+  POLLUTED_EMBED="$(node - << 'EOF'
+const fs = require('node:fs');
+const path = require('node:path');
+
+const bad = [];
+function walk(dir) {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name === '.gitkeep') continue;
+    const full = path.join(dir, ent.name);
+    const low = ent.name.toLowerCase();
+    if (low.includes('test') || low.includes('.spec.') || low.endsWith('.md')) {
+      bad.push(full);
+    }
+    if (ent.isDirectory()) walk(full);
+  }
+}
+walk('desktop/embedded');
+if (bad.length > 0) console.log(bad.join('\n'));
+EOF
+)"
+  if [[ -n "$POLLUTED_EMBED" ]]; then
+    while IFS= read -r bf; do
+      [[ -z "$bf" ]] && continue
+      fail "7/8 desktop/embedded/ 内嵌目录混入测试或文档文件: $bf"
+      GATE7_BAD=1
+    done <<< "$POLLUTED_EMBED"
   fi
 fi
-(( GATE7_BAD == 0 )) && pass "7/8 新增变更无连续 > 8 行注释死代码块"
+(( GATE7_BAD == 0 )) && pass "7/8 嵌入包纯净度门禁通过（零 *test* / *.spec.* / *.md 混入）"
 
-# 8. 安全边界门禁（零个人目录硬编码、零触碰真实猫包目录、零强杀进程）
+# 8/8 隐私与宿主安全底线门禁（覆盖 desktop scripts workshop adapters tests）
 GATE8_BAD=0
-PAT_MAC_HOME="/""Users/[A-Za-z0-9_.-]+"
-PAT_LIN_HOME="/""home/[A-Za-z0-9_.-]+"
-PAT_WIN_HOME="[A-Za-z]:\\\\""Users\\\\[A-Za-z0-9_.-]+"
-if grep -rnE "${PAT_MAC_HOME}|${PAT_LIN_HOME}|${PAT_WIN_HOME}" desktop scripts workshop \
-  --exclude-dir=embedded --exclude-dir=winres >/dev/null 2>&1; then
-  fail "发现本机个人用户目录硬编码路径"; GATE8_BAD=1
+SAFETY_HITS="$(node - << 'EOF'
+const fs = require('node:fs');
+const path = require('node:path');
+
+const roots = ['desktop', 'scripts', 'workshop', 'adapters', 'tests'];
+const skipDirs = new Set(['embedded', 'winres', 'node_modules', '.git']);
+const textExtRe = /\.(go|m|h|js|mjs|cjs|ts|html|css|sh|ps1|json|md|yml|yaml|toml|txt)$/i;
+
+const macHomeRe = new RegExp('/' + 'Users/[A-Za-z0-9_.-]+');
+const linHomeRe = new RegExp('/' + 'home/[A-Za-z0-9_.-]+');
+const winHomeRe = new RegExp('[A-Za-z]:\\\\' + 'Users\\\\[A-Za-z0-9_.-]+');
+const killRe = /\b(?:killall|pkill)\b/;
+const packsTouchCodeRe = /(?:~|\$HOME|%USERPROFILE%)[/\\]\.meow-pet[/\\]packs\b/;
+const packsMutateScriptRe = /\b(?:rm|mv|cp|mkdir|touch|rsync|ln)\b[^\n]*(?:~|\$HOME|%USERPROFILE%)[/\\]\.meow-pet[/\\]packs\b|>\s*(?:~|\$HOME|%USERPROFILE%)[/\\]\.meow-pet[/\\]packs\b/;
+
+const violations = [];
+
+function walk(dir) {
+  if (!fs.existsSync(dir)) return;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (skipDirs.has(ent.name)) continue;
+    const rel = path.join(dir, ent.name).replace(/\\/g, '/');
+    if (ent.isDirectory()) {
+      walk(rel);
+      continue;
+    }
+    if (!ent.isFile() || !textExtRe.test(ent.name)) continue;
+    if (rel === 'scripts/check-antislop.sh') continue;
+
+    const lines = fs.readFileSync(rel, 'utf8').split(/\r?\n/);
+    const isPrivacyRegexTest = rel === 'tests/privacy-and-packs.test.mjs';
+    const isDocMarkdown = rel.endsWith('.md');
+    const isPackagerReadmeLine = rel === 'scripts/package-macos.sh';
+
+    lines.forEach((ln, idx) => {
+      const lineNo = idx + 1;
+      if (!isPrivacyRegexTest && (macHomeRe.test(ln) || linHomeRe.test(ln) || winHomeRe.test(ln))) {
+        violations.push(`硬编码个人用户目录路径 -> ${rel}:${lineNo}`);
+      }
+      if (!isDocMarkdown && killRe.test(ln)) {
+        violations.push(`禁止使用 killall/pkill 强杀宿主或应用进程 -> ${rel}:${lineNo}`);
+      }
+      if (!isDocMarkdown) {
+        if (isPackagerReadmeLine) {
+          if (packsMutateScriptRe.test(ln)) {
+            violations.push(`脚本严禁直触或改写用户真实猫包目录 ~/.meow-pet/packs -> ${rel}:${lineNo}`);
+          }
+        } else if (packsTouchCodeRe.test(ln)) {
+          violations.push(`源码/脚本/测试严禁直触 ~/.meow-pet/packs -> ${rel}:${lineNo}`);
+        }
+      }
+    });
+  }
+}
+
+for (const r of roots) walk(r);
+if (violations.length > 0) console.log(violations.join('\n'));
+EOF
+)"
+if [[ -n "$SAFETY_HITS" ]]; then
+  while IFS= read -r v; do
+    [[ -z "$v" ]] && continue
+    fail "8/8 $v"
+    GATE8_BAD=1
+  done <<< "$SAFETY_HITS"
 fi
-if grep -rnE '(pkill|killall)[[:space:]].*(MeowPet|meow-pet)' desktop scripts --exclude=check-antislop.sh >/dev/null 2>&1; then
-  fail "禁止在脚本或源码中强杀运行中的 MeowPet 进程"; GATE8_BAD=1
-fi
-if grep -rnE '(rm|mv|cp|mkdir|touch|>)[[:space:]].*(\~|\$HOME)/\.meow-pet/packs' scripts --exclude=check-antislop.sh >/dev/null 2>&1; then
-  fail "脚本严禁直接修改或删除用户真实猫包目录"; GATE8_BAD=1
-fi
-(( GATE8_BAD == 0 )) && pass "8/8 安全边界门禁通过"
+(( GATE8_BAD == 0 )) && pass "8/8 隐私与宿主安全底线门禁通过（覆盖 desktop/scripts/workshop/adapters/tests）"
 
 if (( FAILURES > 0 )); then
-  echo "[check-antislop] 阶段 $STAGE 检查未通过（共 $FAILURES 项失败）" >&2
+  echo "[check-antislop] 门禁 2.0 ($WAVE, strict=$STRICT) 未通过：${FAILURES} 项阻断，${WARNINGS} 项告警" >&2
   exit 1
 fi
-echo "[check-antislop] 阶段 $STAGE 全部 8 条防劣化硬门禁 100% 通过"
+echo "[check-antislop] 门禁 2.0 ($WAVE, strict=$STRICT) 全部 8 项防劣化门禁通过（${WARNINGS} 项阶段告警）"

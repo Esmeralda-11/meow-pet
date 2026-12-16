@@ -3,8 +3,8 @@
 package main
 
 import (
-	"fmt"
 	"math"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -21,11 +21,62 @@ const (
 	catIdleTrimTicks  = 12
 )
 
+type winCatRenderSig struct {
+	atlasID                      uint64
+	winX, winY, needW, needH     int
+	row, col                     int
+	mirrored                     bool
+	tiltQ                        int32
+	physW, physH, drawLQ, drawTQ int
+	shXQ, shYQ, shRXQ, shRYQ     int32
+	shAlphaQ                     uint8
+	particleCount                int
+	dpiKey                       int
+}
+
+func buildWinCatRenderSig(
+	atlas *SpriteAtlas,
+	winX, winY, needW, needH, physW, physH int,
+	drawL, drawT float64,
+	pose PetPose,
+	particleCount int,
+	dpi float64,
+) winCatRenderSig {
+	var atlasID uint64
+	if atlas != nil {
+		atlasID = atlas.AtlasID
+	}
+	sc := sanitizeDPIScale(dpi)
+	return winCatRenderSig{
+		atlasID:       atlasID,
+		winX:          winX,
+		winY:          winY,
+		needW:         needW,
+		needH:         needH,
+		row:           pose.Row,
+		col:           pose.Col,
+		mirrored:      pose.Mirrored,
+		tiltQ:         int32(math.Round(pose.TiltDeg * 20.0)),
+		physW:         physW,
+		physH:         physH,
+		drawLQ:        int(math.Round(drawL * 2.0)),
+		drawTQ:        int(math.Round(drawT * 2.0)),
+		shXQ:          int32(math.Round(pose.ShadowX * sc * 2.0)),
+		shYQ:          int32(math.Round(pose.ShadowY * sc * 2.0)),
+		shRXQ:         int32(math.Round(pose.ShadowRX * sc * 2.0)),
+		shRYQ:         int32(math.Round(pose.ShadowRY * sc * 2.0)),
+		shAlphaQ:      uint8(clampInt(int(math.Round(pose.ShadowAlpha*255.0)), 0, 255)),
+		particleCount: particleCount,
+		dpiKey:        discreteDPIKey(sc),
+	}
+}
+
 type winCatWindow struct {
 	pool                   *winCatPool
 	key, dispID            string
-	lastStateHash          string
-	hwnd, hMonitor         uintptr
+	lastRenderSig          winCatRenderSig
+	hasRenderSig           bool
+	hwnd                   uintptr
 	member                 *FleetMember
 	dpi                    float64
 	canvas                 *dibSurface
@@ -55,17 +106,35 @@ func newWinCatPool(host *OverlayHost) *winCatPool {
 }
 
 func (p *winCatPool) fontForDPI(dpi float64) *winDPIFontSet {
+	if p == nil {
+		return nil
+	}
 	sc := sanitizeDPIScale(dpi)
 	key := discreteDPIKey(sc)
-	if fs, ok := p.sharedFonts[key]; ok && fs.fontMain != 0 && fs.fontSm != 0 {
+	if fs, ok := p.sharedFonts[key]; ok && fs != nil && fs.fontMain != 0 && fs.fontSm != 0 {
 		return fs
 	}
+	if old, ok := p.sharedFonts[key]; ok && old != nil {
+		old.destroy()
+		delete(p.sharedFonts, key)
+	}
 	qDpi := float64(key) / 100.0
+	fontMain := createUIFont(maxInt(12, int(math.Round(12.5*qDpi))), 500)
+	fontSm := createUIFont(maxInt(11, int(math.Round(11.5*qDpi))), 600)
+	if fontMain == 0 || fontSm == 0 {
+		if fontMain != 0 {
+			procDeleteObject.Call(fontMain)
+		}
+		if fontSm != 0 {
+			procDeleteObject.Call(fontSm)
+		}
+		return &winDPIFontSet{key: key, dpi: qDpi}
+	}
 	fs := &winDPIFontSet{
 		key:      key,
 		dpi:      qDpi,
-		fontMain: createUIFont(maxInt(12, int(math.Round(12.5*qDpi))), 500),
-		fontSm:   createUIFont(maxInt(11, int(math.Round(11.5*qDpi))), 600),
+		fontMain: fontMain,
+		fontSm:   fontSm,
 	}
 	p.sharedFonts[key] = fs
 	return fs
@@ -89,6 +158,8 @@ func (p *winCatPool) ensureWindowClass() *uint16 {
 			lpszClassName: cls,
 		}
 		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		runtime.KeepAlive(&wc)
+		runtime.KeepAlive(cls)
 	})
 	return cls
 }
@@ -104,16 +175,26 @@ func (p *winCatPool) createCatWindow(m *FleetMember, mon winMonitor, locked bool
 		exStyle |= wsExTransparent
 	}
 	hwnd, _, _ := procCreateWindowExW.Call(
-		exStyle, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(title)),
-		uintptr(wsPopup), 0, 0, minCatCanvasSide, minCatCanvasSide, 0, 0, p.host.hInst, 0,
+		exStyle,
+		uintptr(unsafe.Pointer(cls)),
+		uintptr(unsafe.Pointer(title)),
+		uintptr(wsPopup),
+		0, 0, minCatCanvasSide, minCatCanvasSide,
+		0, 0, p.host.hInst, 0,
 	)
+	runtime.KeepAlive(cls)
+	runtime.KeepAlive(title)
 	if hwnd == 0 {
 		return nil
 	}
 	w := &winCatWindow{
-		pool: p, key: m.Key, hwnd: hwnd, member: m,
-		dispID: mon.ID, hMonitor: mon.HMonitor,
-		dpi: sanitizeDPIScale(mon.DPIScale), clickThrough: locked,
+		pool:         p,
+		key:          m.Key,
+		hwnd:         hwnd,
+		member:       m,
+		dispID:       mon.ID,
+		dpi:          sanitizeDPIScale(mon.DPIScale),
+		clickThrough: locked,
 	}
 	p.byKey[m.Key] = w
 	p.byHWND[hwnd] = w
@@ -141,7 +222,9 @@ func (p *winCatPool) reconcile(members []*FleetMember, locked, hidden bool) {
 			if w != p.dragging && m.Actor != nil && math.Abs(w.dpi-mon.DPIScale) > 1e-4 && w.dispID == mon.ID {
 				rescaleActorForDPIChange(m.Actor, w.dpi, mon.DPIScale)
 			}
-			w.member, w.dispID, w.hMonitor, w.dpi = m, mon.ID, mon.HMonitor, sanitizeDPIScale(mon.DPIScale)
+			w.member = m
+			w.dispID = mon.ID
+			w.dpi = sanitizeDPIScale(mon.DPIScale)
 		}
 		w.setClickThrough(locked)
 		if hidden {
@@ -230,7 +313,11 @@ func (w *winCatWindow) setClickThrough(ct bool) {
 	}
 	w.clickThrough = ct
 	ex, _, _ := procGetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
-	procSetWindowLongPtrW.Call(w.hwnd, gwlExStyle, iff(ct, ex|wsExTransparent, ex&^wsExTransparent))
+	nextEx := ex &^ wsExTransparent
+	if ct {
+		nextEx = ex | wsExTransparent
+	}
+	procSetWindowLongPtrW.Call(w.hwnd, gwlExStyle, nextEx)
 }
 
 func (w *winCatWindow) releaseResources() {
@@ -252,7 +339,9 @@ func (w *winCatWindow) releaseResources() {
 		w.canvas.destroy()
 		w.canvas = nil
 	}
-	w.hwnd, w.visible, w.lastStateHash = 0, false, ""
+	w.hwnd = 0
+	w.visible = false
+	w.hasRenderSig = false
 }
 
 func (w *winCatWindow) destroyWindow() {
@@ -281,7 +370,8 @@ func (w *winCatWindow) hideAndShrink() {
 	if w.member != nil && w.member.Actor != nil && w.member.Actor.Atlas != nil && w.pool != nil {
 		w.member.Actor.Atlas.TrimFrameCache(maxInt(1, w.pool.keepFramesForAtlas(w.member.Actor.Atlas)/2))
 	}
-	w.lastStateHash, w.idleTicks = "", 0
+	w.hasRenderSig = false
+	w.idleTicks = 0
 }
 
 func (w *winCatWindow) physToLogical(px, py int32) (float64, float64) {
@@ -304,7 +394,9 @@ func (w *winCatWindow) refreshLogicalPose(nowSec float64, temperament string) (P
 	lp := actor.CurrentPoseMode(nowSec, temperament, false)
 	bl, bt, br, bb := actor.BoundsRect()
 	lb := logicalBounds{left: bl, top: bt, right: br, bottom: bb, valid: true}
-	w.lastLogicalPose, w.lastLogicalBounds, w.hasPose = lp, lb, true
+	w.lastLogicalPose = lp
+	w.lastLogicalBounds = lb
+	w.hasPose = true
 	return lp, lb
 }
 
@@ -321,10 +413,8 @@ func (w *winCatWindow) render(nowSec float64, temperament string, vr winRect, fo
 		return
 	}
 
-	stateHash := fmt.Sprintf("%d:%d:%d:%d|%d:%d:%v:%.1f:%d:%d:%d:%d|%d|%.2f",
-		winX, winY, needW, needH, logicalPose.Row, logicalPose.Col, logicalPose.Mirrored, logicalPose.TiltDeg,
-		physW, physH, int(math.Round(drawL)), int(math.Round(drawT)), len(actor.Particles), dpi)
-	if !force && w.visible && len(actor.Particles) == 0 && stateHash == w.lastStateHash {
+	sig := buildWinCatRenderSig(actor.Atlas, winX, winY, needW, needH, physW, physH, drawL, drawT, logicalPose, len(actor.Particles), dpi)
+	if !force && w.visible && len(actor.Particles) == 0 && w.hasRenderSig && sig == w.lastRenderSig {
 		w.idleTicks++
 		if w.idleTicks == catIdleTrimTicks {
 			if actor.Atlas != nil {
@@ -354,7 +444,12 @@ func (w *winCatWindow) render(nowSec float64, temperament string, vr winRect, fo
 		return
 	}
 	physPose := scalePoseToPhysical(logicalPose, dpi, actor.Atlas)
-	w.lastStateHash, w.winX, w.winY, w.winW, w.winH = stateHash, winX, winY, w.canvas.w, w.canvas.h
+	w.lastRenderSig = sig
+	w.hasRenderSig = true
+	w.winX = winX
+	w.winY = winY
+	w.winW = w.canvas.w
+	w.winH = w.canvas.h
 	clear(w.canvas.pixels[:w.canvas.w*w.canvas.h*4])
 
 	drawSurfaceShadow(w.canvas, winX, winY, physPose)
@@ -364,12 +459,25 @@ func (w *winCatWindow) render(nowSec float64, temperament string, vr winRect, fo
 	}
 
 	screenDC, _, _ := procGetDC.Call(0)
-	ptDst, sz, ptSrc := winPoint{X: int32(winX), Y: int32(winY)}, winSize{CX: int32(w.canvas.w), CY: int32(w.canvas.h)}, winPoint{0, 0}
+	ptDst := winPoint{X: int32(winX), Y: int32(winY)}
+	sz := winSize{CX: int32(w.canvas.w), CY: int32(w.canvas.h)}
+	ptSrc := winPoint{X: 0, Y: 0}
 	blend := blendFunction{BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1}
 	procUpdateLayeredWindow.Call(
-		w.hwnd, screenDC, uintptr(unsafe.Pointer(&ptDst)), uintptr(unsafe.Pointer(&sz)),
-		w.canvas.dc, uintptr(unsafe.Pointer(&ptSrc)), 0, uintptr(unsafe.Pointer(&blend)), ulwAlpha,
+		w.hwnd,
+		screenDC,
+		uintptr(unsafe.Pointer(&ptDst)),
+		uintptr(unsafe.Pointer(&sz)),
+		w.canvas.dc,
+		uintptr(unsafe.Pointer(&ptSrc)),
+		0,
+		uintptr(unsafe.Pointer(&blend)),
+		ulwAlpha,
 	)
+	runtime.KeepAlive(&ptDst)
+	runtime.KeepAlive(&sz)
+	runtime.KeepAlive(&ptSrc)
+	runtime.KeepAlive(&blend)
 	if screenDC != 0 {
 		procReleaseDC.Call(0, screenDC)
 	}
@@ -402,7 +510,10 @@ func catWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		}
 		sx, sy := unpackSignedLParamPoint(lParam)
 		lx, ly := w.physToLogical(sx, sy)
-		return iff(w.hitTestOpaque(lx, ly), htClient, htTransparent)
+		if w.hitTestOpaque(lx, ly) {
+			return htClient
+		}
+		return htTransparent
 	case wmLButtonDown, wmLButtonDblClk:
 		o.onCatPointerDown(w)
 		return 0

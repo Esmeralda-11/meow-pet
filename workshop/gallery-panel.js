@@ -55,7 +55,7 @@ function pickNextDeskAnchor(activeCats) {
     let bestDist = -1;
     for (const cand of DESK_ANCHOR_X_SLOTS) {
       const minDist = Math.min(...usedX.map((x) => Math.abs(x - cand)));
-      if (minDist > bestDist) { bestDist = minDist; bestX = cand; }
+      if (minDist > bestDist) [bestDist, bestX] = [minDist, cand];
     }
   }
   return { anchorX: bestX, anchorY: 0.88 };
@@ -81,7 +81,7 @@ export function closeFloatingMenu(ctx = {}) {
 export function openMoveCatDialog(ctx, pack, variant) {
   const $ = resolveDom(ctx);
   const { state, postJson, syncState, showToast } = ctx;
-  const newInp = $('move-new-name') || $('inp-move-new-pack');
+  const newInp = $('move-new-name');
   const [dlg, sel, newWrap, errEl] = [$('move-dialog'), $('sel-move-pack'), $('move-new-wrap'), $('move-dialog-err')];
   $('move-dialog-title').textContent = `将「${variant.name}」移动到分组`;
   sel.innerHTML = '';
@@ -91,26 +91,36 @@ export function openMoveCatDialog(ctx, pack, variant) {
 
   const syncNewField = () => {
     const isNew = sel.value === '__new__';
-    newWrap.hidden = !isNew; errEl.hidden = true;
+    newWrap.hidden = !isNew;
+    errEl.hidden = true;
     if (isNew) newInp.focus();
   };
   sel.value = candidates.length > 0 ? candidates[0].id : '__new__';
-  newInp.value = ''; errEl.hidden = true;
+  newInp.value = '';
+  errEl.hidden = true;
   sel.onchange = syncNewField;
   $('btn-move-cancel').onclick = () => dlg.close();
 
   $('form-move').onsubmit = async (e) => {
     e.preventDefault();
-    const isNew = sel.value === '__new__', newPackName = isNew ? newInp.value.trim() : '';
-    if (isNew && !newPackName) { errEl.textContent = '请输入新分组名称'; errEl.hidden = false; return newInp.focus(); }
+    const isNew = sel.value === '__new__';
+    const newPackName = isNew ? newInp.value.trim() : '';
+    if (isNew && !newPackName) {
+      errEl.textContent = '请输入新分组名称';
+      errEl.hidden = false;
+      newInp.focus();
+      return;
+    }
     const targetPack = !isNew ? candidates.find((p) => p.id === sel.value) : null;
-    const toPackId = isNew ? '' : sel.value;
-    const destLabel = isNew ? newPackName : (targetPack?.slotLabel || targetPack?.name || toPackId);
+    const targetPackId = isNew ? '' : sel.value;
+    const destLabel = isNew ? newPackName : (targetPack?.slotLabel || targetPack?.name || targetPackId);
     $('btn-move-ok').disabled = true;
     try {
       const res = await postJson('/api/workshop/pack/move', {
-        fromPackId: pack.id, packId: pack.id, variantId: variant.id,
-        toPackId, targetPackId: toPackId, newPackName, targetPackName: isNew ? newPackName : destLabel,
+        packId: pack.id,
+        variantId: variant.id,
+        targetPackId,
+        targetPackName: isNew ? newPackName : destLabel,
       });
       if (state.editingCat?.packId === pack.id && state.editingCat?.variantId === variant.id && res.moved) {
         Object.assign(state.editingCat, {
@@ -119,9 +129,15 @@ export function openMoveCatDialog(ctx, pack, variant) {
           packName: destLabel,
         });
       }
-      dlg.close(); await syncState?.(); showToast?.(`已将「${variant.name}」移至「${destLabel}」`);
-    } catch (err) { errEl.textContent = err.message; errEl.hidden = false; }
-    finally { $('btn-move-ok').disabled = false; }
+      dlg.close();
+      await syncState?.();
+      showToast?.(`已将「${variant.name}」移至「${destLabel}」`);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    } finally {
+      $('btn-move-ok').disabled = false;
+    }
   };
   dlg.showModal();
   syncNewField();
@@ -144,13 +160,21 @@ export function openCatCardMenu(ctx, btnEl, pack, variant, totalVariants, hasDah
       onclick: async () => {
         closeFloatingMenu(ctx);
         const next = activeCats.map((c) => ({ ...c, primary: c.packId === pack.id && c.variantId === variant.id }));
-        try { await postJson('/api/settings', { activeCats: next }); await syncState?.(); showToast?.(`已将「${variant.name}」设为伴读主猫`); }
-        catch (err) { showToast?.(err.message); }
+        try {
+          await postJson('/api/settings', { activeCats: next });
+          await syncState?.();
+          showToast?.(`已将「${variant.name}」设为伴读主猫`);
+        } catch (err) {
+          showToast?.(err.message);
+        }
       },
     }, '设为伴读主猫'),
     openCatInRefiner && h('button', {
       type: 'button', className: 'menu-item',
-      onclick: () => { closeFloatingMenu(ctx); openCatInRefiner(pack, variant); },
+      onclick: () => {
+        closeFloatingMenu(ctx);
+        openCatInRefiner(pack, variant);
+      },
     }, '编辑动作'),
     !pack.isTemplate && h('button', {
       type: 'button', className: 'menu-item',
@@ -158,13 +182,21 @@ export function openCatCardMenu(ctx, btnEl, pack, variant, totalVariants, hasDah
         closeFloatingMenu(ctx);
         const next = await openDialog({ title: '重命名猫咪', defaultValue: variant.name, okText: '保存' });
         if (!next || next === variant.name) return;
-        try { await postJson('/api/workshop/pack/rename', { packId: pack.id, variantId: variant.id, name: next, variantName: next }); await syncState?.(); showToast?.(`已重命名为「${next}」`); }
-        catch (err) { showToast?.(err.message); }
+        try {
+          await postJson('/api/workshop/pack/rename', { packId: pack.id, variantId: variant.id, name: next, variantName: next });
+          await syncState?.();
+          showToast?.(`已重命名为「${next}」`);
+        } catch (err) {
+          showToast?.(err.message);
+        }
       },
     }, '重命名'),
     !pack.isTemplate && h('button', {
       type: 'button', className: 'menu-item',
-      onclick: () => { closeFloatingMenu(ctx); openMoveCatDialog(ctx, pack, variant); },
+      onclick: () => {
+        closeFloatingMenu(ctx);
+        openMoveCatDialog(ctx, pack, variant);
+      },
     }, '移动到分组…'),
     !pack.isTemplate && h('button', {
       type: 'button', className: 'menu-item is-danger', disabled: !canDelete,
@@ -176,16 +208,24 @@ export function openCatCardMenu(ctx, btnEl, pack, variant, totalVariants, hasDah
         try {
           await postJson('/api/workshop/pack/delete', { packId: pack.id, variantId: variant.id });
           if (state.editingCat?.packId === pack.id && state.editingCat?.variantId === variant.id) resetStudioToNewCat?.();
-          await syncState?.(); showToast?.(`已删除「${variant.name}」`);
-        } catch (err) { showToast?.(err.message); }
+          await syncState?.();
+          showToast?.(`已删除「${variant.name}」`);
+        } catch (err) {
+          showToast?.(err.message);
+        }
       },
     }, canDelete ? '删除' : '删除（至少留 1 只）'),
     (isDaheiCard || !hasDahei) && h('button', {
       type: 'button', className: 'menu-item',
       onclick: async () => {
         closeFloatingMenu(ctx);
-        try { await postJson('/api/workshop/pack/restore-dahei'); await syncState?.(); showToast?.('已恢复默认「大黑」'); }
-        catch (err) { showToast?.(err.message); }
+        try {
+          await postJson('/api/workshop/pack/restore-dahei');
+          await syncState?.();
+          showToast?.('已恢复默认「大黑」');
+        } catch (err) {
+          showToast?.(err.message);
+        }
       },
     }, '恢复默认大黑')
   );
@@ -212,8 +252,12 @@ async function toggleCatOnDesk(ctx, pack, variant) {
     if (removed.primary || !next.some((c) => c.primary)) {
       next.forEach((c, i) => { c.primary = i === 0; });
     }
-    try { await postJson('/api/settings', { activeCats: next }); await syncState?.(); }
-    catch (err) { showToast?.(err.message); }
+    try {
+      await postJson('/api/settings', { activeCats: next });
+      await syncState?.();
+    } catch (err) {
+      showToast?.(err.message);
+    }
     return;
   }
 
@@ -249,13 +293,14 @@ export function renderGalleryPanel(ctx = {}) {
 
   for (const pack of ordered) {
     const renameBtn = !pack.isTemplate && h('button', {
-      type: 'button',
-      className: 'shelf-rename-btn',
-      title: '修改分组名称',
+      type: 'button', className: 'shelf-rename-btn', title: '修改分组名称',
       'aria-label': `修改分组「${pack.slotLabel || pack.name || pack.id}」名称`,
       onclick: async () => {
         const next = await openDialog({ title: '修改分组名称', defaultValue: pack.name, okText: '保存' });
-        if (next && next !== pack.name) { await postJson('/api/workshop/pack/rename', { packId: pack.id, name: next }); syncState?.(); }
+        if (next && next !== pack.name) {
+          await postJson('/api/workshop/pack/rename', { packId: pack.id, name: next });
+          syncState?.();
+        }
       },
     });
     if (renameBtn) {
@@ -284,12 +329,21 @@ export function renderGalleryPanel(ctx = {}) {
           )
         ),
         h('div', { className: 'cat-card-foot' },
-          h('button', { type: 'button', className: 'refine-jump-btn', onclick: (e) => { e.stopPropagation(); openCatInRefiner?.(pack, v); } }, '编辑')
+          h('button', {
+            type: 'button', className: 'refine-jump-btn',
+            onclick: (e) => {
+              e.stopPropagation();
+              openCatInRefiner?.(pack, v);
+            },
+          }, '编辑')
         )
       );
       const menuBtn = h('button', {
         type: 'button', className: 'cat-menu-btn', title: '更多操作', 'aria-label': `${v.name} 更多操作`,
-        onclick: (e) => { e.stopPropagation(); openCatCardMenu(ctx, menuBtn, pack, v, totalVariants, hasDahei); },
+        onclick: (e) => {
+          e.stopPropagation();
+          openCatCardMenu(ctx, menuBtn, pack, v, totalVariants, hasDahei);
+        },
       }, '⋯');
       card.appendChild(menuBtn);
       grid.appendChild(card);

@@ -11,7 +11,6 @@ typedef const uint32_t MeowConstU32;
 
 enum {
     MEOW_HUD_MODE_NONE      = 0,
-    MEOW_HUD_MODE_NORMAL    = 1,
     MEOW_HUD_MODE_ATTENTION = 2
 };
 
@@ -29,7 +28,6 @@ enum {
 };
 
 enum {
-    MEOW_HIT_NONE = 0,
     MEOW_HIT_BODY = 1
 };
 
@@ -75,8 +73,6 @@ typedef struct {
     int winX, winY, winW, winH;
     int moveWindow;
     int redraw;
-    int hidden;
-    int locked;
     MeowActorLayerDesc actor;
     int particleOffset;
     int particleCount;
@@ -86,7 +82,6 @@ typedef struct {
     int hidden;
     int locked;
     int mode;
-    int isAttention;
     int collapsedToPill;
     int showCloseBtn;
     int showBubbleDot;
@@ -110,6 +105,7 @@ extern void goDarwinOnReady(void);
 extern void goDarwinOnSync(void);
 extern void goDarwinOnScreenChanged(void);
 extern void goDarwinOnResetPos(void);
+extern void goDarwinOnToggleClickThrough(void);
 extern void goDarwinOnTick(void);
 extern void goDarwinHitTestWindows(const uint32_t *winIDs, int count, double px, double py, int *outHitParts);
 extern void goDarwinPointerEvent(uint32_t winID, int kind, double px, double py);
@@ -123,6 +119,7 @@ extern void goDarwinPlaceHUD(
     double *outX, double *outY, double *outTailX, int *outShowTail
 );
 
+int    meowDarwinIsAppRunning(void);
 int    meowDarwinIsDarkMode(void);
 double meowDarwinPrimaryScreenHeight(void);
 void   meowRefreshFrontmostPIDOnMain(void);
@@ -151,23 +148,21 @@ int  meowDarwinGetAtlasGrid(uint64_t atlasID, int *outCols, int *outRows, int *o
 const void *meowDarwinSharedShadowImage(void);
 const void *meowDarwinSharedParticleImage(int kind);
 
-void meowDarwinInitAndRun(const void *iconBytes, int iconLen);
+void meowDarwinInitAndRun(void);
 void meowDarwinStop(void);
 void meowDarwinRequestSync(void);
 void meowDarwinRequestResetPos(void);
+void meowDarwinCancelDragLock(void);
 void meowDarwinPresentFleet(const MeowWindowFrame *frames, int frameCount, const MeowParticleDesc *particles, int particleCount, int globalHidden, int globalLocked);
 void meowDarwinDestroyWindow(uint32_t winID);
-int  meowDarwinActiveWindowCount(void);
 void meowDarwinPresentHUD(const MeowHUDState *hud);
 void meowDarwinDestroyHUD(void);
-void meowDarwinRefreshHUDTheme(int force);
+void meowDarwinRefreshHUDTheme(void);
 void meowDarwinPlayChime(const void *wavBytes, int wavLen);
 int  meowDarwinActivateHostWindow(int pid, const char *bundleIDsCSV);
 void meowDarwinSetTrayIcon(const void *rgbaPixels, int width, int height, const char *tooltip, int trayHidden);
 void meowDarwinSetTimerMs(int intervalMs);
 int  meowDarwinGetDisplays(MeowDisplayDesc *outDisplays, int maxDisplays);
-void meowDarwinGetPrimaryWorkArea(double *l, double *t, double *r, double *b);
-void meowDarwinGetMonitorWorkArea(double px, double py, double *l, double *t, double *r, double *b);
 int  meowDarwinGetCursorPos(double *px, double *py);
 int  meowDarwinGetActiveWindowTopBars(MeowTopBarDesc *outBars, int maxBars);
 void meowDarwinShowContextMenu(const char *menuJSON, int fromStatusItem);

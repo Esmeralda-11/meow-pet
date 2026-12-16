@@ -266,10 +266,4 @@ func TestLegacyClientFilterJSONIgnoredAndDoubaoHonestGuide(t *testing.T) {
 	if !foundDoubao {
 		t.Fatal("expected doubao in AgentEnv.Status().Clients")
 	}
-
-	caps := detectWorkshopCapabilities()
-	capClients, _ := caps["clients"].([]map[string]any)
-	if len(capClients) != len(AllAgentSpecs())+1 {
-		t.Fatalf("expected %d capability items (8 registered + web), got %d", len(AllAgentSpecs())+1, len(capClients))
-	}
 }

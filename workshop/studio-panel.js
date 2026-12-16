@@ -33,7 +33,10 @@ export function updatePoseCellDomPanel(ctx, idx) {
   let [imgEl, emptyEl] = [box.querySelector('img'), box.querySelector('span')];
   if (cell?.dataUrl && cell?.img) {
     if (emptyEl) emptyEl.remove();
-    if (!imgEl) { imgEl = h('img', { className: 'pose-thumb-img', alt: slot.full }); box.appendChild(imgEl); }
+    if (!imgEl) {
+      imgEl = h('img', { className: 'pose-thumb-img', alt: slot.full });
+      box.appendChild(imgEl);
+    }
     if (imgEl.src !== cell.dataUrl) imgEl.src = cell.dataUrl;
   } else {
     if (imgEl) imgEl.remove();
@@ -48,11 +51,24 @@ export async function setCellDataUrlPanel(ctx, idx, rawUrl, { preserveRaw = fals
   const cell = state.cells[idx];
   if (!cell) return;
   const cleanUrl = toDataUrl(rawUrl);
-  if (!cleanUrl) { Object.assign(cell, makeEmptyCell()); updatePoseCellDomPanel(ctx, idx); return; }
+  if (!cleanUrl) {
+    Object.assign(cell, makeEmptyCell());
+    updatePoseCellDomPanel(ctx, idx);
+    return;
+  }
   try {
-    const img = await loadImage(cleanUrl, true), bounds = detectAlphaBounds(img);
-    if (bounds.empty) Object.assign(cell, makeEmptyCell());
-    else Object.assign(cell, { rawDataUrl: preserveRaw ? (cell.rawDataUrl || cleanUrl) : cleanUrl, dataUrl: cleanUrl, img, bounds });
+    const img = await loadImage(cleanUrl, true);
+    const bounds = detectAlphaBounds(img);
+    if (bounds.empty) {
+      Object.assign(cell, makeEmptyCell());
+    } else {
+      Object.assign(cell, {
+        rawDataUrl: preserveRaw ? (cell.rawDataUrl || cleanUrl) : cleanUrl,
+        dataUrl: cleanUrl,
+        img,
+        bounds,
+      });
+    }
   } catch {
     Object.assign(cell, makeEmptyCell());
   }
@@ -62,23 +78,29 @@ export async function setCellDataUrlPanel(ctx, idx, rawUrl, { preserveRaw = fals
 function createPoseCellButton(ctx, slot) {
   const { showToast, unsupportedFileToast } = ctx;
   const cellEl = h('button', {
-    type: 'button',
-    id: `pose-cell-${slot.index}`,
-    className: 'pose-cell',
+    type: 'button', id: `pose-cell-${slot.index}`, className: 'pose-cell',
     title: `${slot.full}（${BATCH_META[slot.batch]?.shortTitle || ''} · ${slot.corner}）`,
     onclick: () => selectPoseCellPanel(ctx, slot.index, true),
   },
     h('div', { className: 'pose-thumb-box', id: `pose-box-${slot.index}` }),
     h('span', { className: 'pose-cell-lbl' }, slot.short)
   );
-  cellEl.ondragover = (e) => { e.preventDefault(); cellEl.classList.add('is-dragover'); };
+  cellEl.ondragover = (e) => {
+    e.preventDefault();
+    cellEl.classList.add('is-dragover');
+  };
   cellEl.ondragleave = () => cellEl.classList.remove('is-dragover');
   cellEl.ondrop = async (e) => {
-    e.preventDefault(); cellEl.classList.remove('is-dragover');
+    e.preventDefault();
+    cellEl.classList.remove('is-dragover');
     const allFiles = Array.from(e.dataTransfer?.files || []).filter(Boolean);
     const f = allFiles.find((x) => isSupportedImageFile(x));
-    if (f) { selectPoseCellPanel(ctx, slot.index, false); await replaceSingleCellWithFilePanel(ctx, slot.index, f); }
-    else if (allFiles.length > 0) showToast(unsupportedFileToast);
+    if (f) {
+      selectPoseCellPanel(ctx, slot.index, false);
+      await replaceSingleCellWithFilePanel(ctx, slot.index, f);
+    } else if (allFiles.length > 0) {
+      showToast(unsupportedFileToast);
+    }
   };
   return cellEl;
 }
@@ -172,8 +194,7 @@ export function renderBatchTabsAndRelayPanel(ctx) {
     const filled = countBatchFilled(state, meta.index);
     const [done, active] = [filled === total, meta.index === state.activeBatch];
     tabsWrap.appendChild(h('button', {
-      type: 'button',
-      className: `batch-tab${active ? ' is-active' : ''}`,
+      type: 'button', className: `batch-tab${active ? ' is-active' : ''}`,
       role: 'tab', 'aria-selected': String(active),
       onclick: () => setActiveBatchPanel(ctx, meta.index),
     },
@@ -185,15 +206,15 @@ export function renderBatchTabsAndRelayPanel(ctx) {
     ));
   }
 
-  const extWrap = $('ext-batch-pills'), rightPills = $('ext-right-pills');
-  extWrap.innerHTML = ''; rightPills.innerHTML = '';
+  const [extWrap, rightPills] = [$('ext-batch-pills'), $('ext-right-pills')];
+  extWrap.innerHTML = '';
+  rightPills.innerHTML = '';
   for (const meta of EXT_BATCHES) {
     const total = getBatchSlots(meta.index).length;
     const filled = countBatchFilled(state, meta.index);
     const [done, activeLeft, activeRight] = [filled === total, meta.index === state.activeBatch, meta.index === state.activeExtBatch];
     extWrap.appendChild(h('button', {
-      type: 'button',
-      className: `ext-pill${activeLeft ? ' is-active' : ''}${filled > 0 ? ' has-frames' : ''}`,
+      type: 'button', className: `ext-pill${activeLeft ? ' is-active' : ''}${filled > 0 ? ' has-frames' : ''}`,
       role: 'tab', 'aria-selected': String(activeLeft), title: `${meta.shortTitle}（${meta.subtitle}）`,
       onclick: () => setActiveBatchPanel(ctx, meta.index),
     },
@@ -201,10 +222,13 @@ export function renderBatchTabsAndRelayPanel(ctx) {
       filled > 0 && h('span', { className: `ext-pill-meta${done ? ' is-done' : ''}` }, done ? h('span', { className: 'batch-done-dot' }) : `${filled}/${total}`)
     ));
     rightPills.appendChild(h('button', {
-      type: 'button',
-      className: `ext-mini-pill${activeRight ? ' is-active' : ''}${filled > 0 ? ' has-frames' : ''}`,
+      type: 'button', className: `ext-mini-pill${activeRight ? ' is-active' : ''}${filled > 0 ? ' has-frames' : ''}`,
       role: 'tab', 'aria-selected': String(activeRight), title: `查看「${meta.shortTitle}」${total}格槽位`,
-      onclick: () => { state.activeExtBatch = meta.index; buildExtPoseGridDomPanel(ctx); setActiveBatchPanel(ctx, meta.index); },
+      onclick: () => {
+        state.activeExtBatch = meta.index;
+        buildExtPoseGridDomPanel(ctx);
+        setActiveBatchPanel(ctx, meta.index);
+      },
     },
       h('span', {}, meta.shortPill || meta.shortTitle),
       done && h('span', { className: 'batch-done-dot' })
@@ -227,9 +251,7 @@ export function renderBatchTabsAndRelayPanel(ctx) {
   getBatchSlots(state.activeBatch).forEach((slot) => {
     const filled = Boolean(state.cells[slot.index]?.img);
     tagsWrap.appendChild(h('button', {
-      type: 'button',
-      className: `quad-tag${filled ? ' is-filled' : ''}`,
-      title: `点击在右侧选中「${slot.full}」`,
+      type: 'button', className: `quad-tag${filled ? ' is-filled' : ''}`, title: `点击在右侧选中「${slot.full}」`,
       onclick: () => selectPoseCellPanel(ctx, slot.index, true),
     }, `${slot.corner} · `, h('strong', {}, slot.full)));
   });
@@ -267,39 +289,49 @@ export function renderStudioStatePanel(ctx) {
 }
 
 export async function autoNormalizeFilledPosesPanel(ctx) {
-  const { state, postJson, extractKeyedPoseMap } = ctx;
+  const { state, postJson } = ctx;
   if (state.normalizingPromise) await state.normalizingPromise;
   const filledSlots = POSE_SLOTS.filter((s) => Boolean(getCellSourceUrl(state.cells[s.index])));
-  if (filledSlots.length < 1) { state.lastNormalizedSig = ''; return false; }
+  if (filledSlots.length < 1) {
+    state.lastNormalizedSig = '';
+    return false;
+  }
   if (computeFilledFramesSignature(state) === state.lastNormalizedSig) return true;
 
   const runTask = (async () => {
     state.normalizingPoses = true;
     try {
       const curFilled = POSE_SLOTS.filter((s) => Boolean(getCellSourceUrl(state.cells[s.index])));
-      if (curFilled.length < 1) { state.lastNormalizedSig = ''; return false; }
-      const poseItems = curFilled.map((s) => ({ key: s.key, imageBase64: getCellSourceUrl(state.cells[s.index]) }));
-      const framesMap = Object.fromEntries(poseItems.map((it) => [it.key, it.imageBase64]));
-      const anchorKey = getCellSourceUrl(state.cells[0]) ? 'idle_open' : poseItems[0].key;
-      const res = await postJson('/api/workshop/normalize-poses', { anchorKey, frames: framesMap, poses: poseItems });
-      const keyMap = extractKeyedPoseMap(res);
+      if (curFilled.length < 1) {
+        state.lastNormalizedSig = '';
+        return false;
+      }
+      const frames = Object.fromEntries(
+        curFilled.map((s) => [s.key, getCellSourceUrl(state.cells[s.index])])
+      );
+      const res = await postJson('/api/workshop/normalize-poses', { frames });
+      const normFrames = (res?.frames && typeof res.frames === 'object' && !Array.isArray(res.frames))
+        ? res.frames
+        : {};
+      if (res?.scales && typeof res.scales === 'object' && !Array.isArray(res.scales)) {
+        state.lastPoseScales = res.scales;
+      }
       const updates = [];
       for (const s of curFilled) {
-        if (keyMap[s.key] && getCellSourceUrl(state.cells[s.index])) {
-          updates.push(setCellDataUrlPanel(ctx, s.index, keyMap[s.key], { preserveRaw: true }));
+        const normUrl = extractPoseUrl(normFrames[s.key]);
+        if (normUrl && getCellSourceUrl(state.cells[s.index])) {
+          updates.push(setCellDataUrlPanel(ctx, s.index, normUrl, { preserveRaw: true }));
         }
-      }
-      if (updates.length === 0 && Array.isArray(res.poses) && res.poses.length === curFilled.length) {
-        curFilled.forEach((s, i) => {
-          const u = extractPoseUrl(res.poses[i]);
-          if (u && getCellSourceUrl(state.cells[s.index])) updates.push(setCellDataUrlPanel(ctx, s.index, u, { preserveRaw: true }));
-        });
       }
       await Promise.all(updates);
       state.lastNormalizedSig = computeFilledFramesSignature(state);
       return true;
-    } catch { return false; }
-    finally { state.normalizingPoses = false; state.normalizingPromise = null; }
+    } catch {
+      return false;
+    } finally {
+      state.normalizingPoses = false;
+      state.normalizingPromise = null;
+    }
   })();
   state.normalizingPromise = runTask;
   return runTask;
@@ -309,25 +341,37 @@ export async function sliceIncomingBatchDataUrlPanel(ctx, rawDataUrl, targetBatc
   const $ = resolveDom(ctx);
   const { state, postJson, setStatus, syncAllPrompts } = ctx;
   if (!rawDataUrl) return;
-  const meta = BATCH_META[targetBatch] || BATCH_META[0], slots = getBatchSlots(targetBatch);
-  $('batch-messy-card').hidden = true; $('batch-status-msg').hidden = true; $('batch-loading').hidden = false;
+  const meta = BATCH_META[targetBatch] || BATCH_META[0];
+  const slots = getBatchSlots(targetBatch);
+  $('batch-messy-card').hidden = true;
+  $('batch-status-msg').hidden = true;
+  $('batch-loading').hidden = false;
   try {
     const res = await postJson('/api/workshop/batch-slice', {
-      imageBase64: rawDataUrl, batchIndex: targetBatch + 1, batchId: meta.id, keys: meta.keys,
+      imageBase64: rawDataUrl,
+      batchIndex: targetBatch + 1,
+      keys: meta.keys,
     });
-    const rawList = res.cells || res.poses || res.slices || res.images || (Array.isArray(res.frames) ? res.frames : []);
+    const rawCells = Array.isArray(res.cells) ? res.cells : [];
     const keyedFrames = (res.frames && typeof res.frames === 'object' && !Array.isArray(res.frames)) ? res.frames : {};
     const cellUrls = slots.map((slot, i) => {
-      const matched = Array.isArray(rawList) ? rawList.find((it) => it && typeof it === 'object' && it.key === slot.key) : null;
-      return extractPoseUrl(keyedFrames[slot.key] || matched || rawList[i]);
+      const matched = rawCells.find((it) => it && typeof it === 'object' && it.key === slot.key);
+      return extractPoseUrl(keyedFrames[slot.key] || matched || rawCells[i]);
     });
-    const autoColor = res.dominantColor || res.suggestedColor || '';
-    if (!state.colorTouched && autoColor && /^#[0-9a-fA-F]{6}$/.test(autoColor)) $('inp-cat-color').value = autoColor;
-    if (!meta.isCore && state.activeExtBatch !== targetBatch) { state.activeExtBatch = targetBatch; buildExtPoseGridDomPanel(ctx); }
+    const autoColor = res.dominantColor || '';
+    if (!state.colorTouched && autoColor && /^#[0-9a-fA-F]{6}$/.test(autoColor)) {
+      $('inp-cat-color').value = autoColor;
+    }
+    if (!meta.isCore && state.activeExtBatch !== targetBatch) {
+      state.activeExtBatch = targetBatch;
+      buildExtPoseGridDomPanel(ctx);
+    }
     await Promise.all(slots.map((slot, k) => setCellDataUrlPanel(ctx, slot.index, cellUrls[k] || '')));
     await autoNormalizeFilledPosesPanel(ctx);
     selectPoseCellPanel(ctx, slots[0].index, true);
-    syncAllPrompts?.(false); renderStudioStatePanel(ctx); triggerStageBouncePanel(state);
+    syncAllPrompts?.(false);
+    renderStudioStatePanel(ctx);
+    triggerStageBouncePanel(state);
     if (targetBatch === 2 || targetBatch === 6) {
       const walkCheck = detectWalkGaitCollapse(slots.map((s) => state.cells[s.index]?.img));
       if (walkCheck.collapsed) {
@@ -342,15 +386,25 @@ export async function sliceIncomingBatchDataUrlPanel(ctx, rawDataUrl, targetBatc
   } catch (err) {
     if (err.code === 'messy_photo' || err.status === 422) $('batch-messy-card').hidden = false;
     else setStatus('batch-status-msg', err.message, 'err');
-  } finally { $('batch-loading').hidden = true; }
+  } finally {
+    $('batch-loading').hidden = true;
+  }
 }
 
 export async function handleBatchFilePanel(ctx, file) {
   const { state, showToast, setStatus, unsupportedFileToast } = ctx;
   if (!file) return;
-  if (!isSupportedImageFile(file)) { showToast(unsupportedFileToast); return; }
-  try { await sliceIncomingBatchDataUrlPanel(ctx, await readFileAsDataURL(file, 2400), state.activeBatch); }
-  catch (err) { const msg = err?.message || '读取图片失败，请换一张 JPG 或 PNG 图片再试'; setStatus('batch-status-msg', msg, 'err'); showToast(msg); }
+  if (!isSupportedImageFile(file)) {
+    showToast(unsupportedFileToast);
+    return;
+  }
+  try {
+    await sliceIncomingBatchDataUrlPanel(ctx, await readFileAsDataURL(file, 2400), state.activeBatch);
+  } catch (err) {
+    const msg = err?.message || '读取图片失败，请换一张 JPG 或 PNG 图片再试';
+    setStatus('batch-status-msg', msg, 'err');
+    showToast(msg);
+  }
 }
 
 async function normalizeSingleCellDataUrl(srcUrl) {
@@ -362,10 +416,12 @@ async function normalizeSingleCellDataUrl(srcUrl) {
   if (bounds.empty) return '';
   if (nw === 192 && nh === 208 && bounds.sw <= 184 && bounds.sh <= 200) return clean;
   const cv = document.createElement('canvas');
-  cv.width = 192; cv.height = 208;
+  cv.width = 192;
+  cv.height = 208;
   const c2d = cv.getContext('2d');
   if (!c2d) return clean;
-  c2d.imageSmoothingEnabled = true; c2d.imageSmoothingQuality = 'high';
+  c2d.imageSmoothingEnabled = true;
+  c2d.imageSmoothingQuality = 'high';
   const fit = Math.min(172 / Math.max(1, bounds.sw), 188 / Math.max(1, bounds.sh));
   const [dw, dh] = [Math.max(1, Math.round(bounds.sw * fit)), Math.max(1, Math.round(bounds.sh * fit))];
   c2d.drawImage(img, bounds.sx, bounds.sy, bounds.sw, bounds.sh, Math.round((192 - dw) / 2), 200 - dh, dw, dh);
@@ -375,22 +431,36 @@ async function normalizeSingleCellDataUrl(srcUrl) {
 export async function replaceSingleCellWithFilePanel(ctx, idx, file) {
   const { state, postJson, setStatus, showToast, unsupportedFileToast } = ctx;
   if (!file) return;
-  if (!isSupportedImageFile(file)) { showToast(unsupportedFileToast); return; }
+  if (!isSupportedImageFile(file)) {
+    showToast(unsupportedFileToast);
+    return;
+  }
   let rawDataUrl;
-  try { rawDataUrl = await readFileAsDataURL(file, 1400); }
-  catch (err) { const msg = err?.message || '读取图片失败，请换一张 JPG 或 PNG 图片再试'; setStatus('refiner-status', msg, 'err'); showToast(msg); return; }
+  try {
+    rawDataUrl = await readFileAsDataURL(file, 1400);
+  } catch (err) {
+    const msg = err?.message || '读取图片失败，请换一张 JPG 或 PNG 图片再试';
+    setStatus('refiner-status', msg, 'err');
+    showToast(msg);
+    return;
+  }
   if (idx < 0 || idx >= POSE_SLOTS.length || !rawDataUrl) return;
   setStatus('refiner-status', '正在自动去底…');
   try {
-    const res = await postJson('/api/workshop/cutout', { imageBase64: rawDataUrl, normalizeCell: true });
-    const cutUrl = res.fallbackClientCanvas
-      ? toDataUrl(rawDataUrl)
-      : toDataUrl(res.dataUrl || res.pngBase64 || res.imageBase64 || res.previewUrl || res.previewBase64 || rawDataUrl);
+    const res = await postJson('/api/workshop/cutout', {
+      imageBase64: rawDataUrl,
+      normalizeCell: true,
+    });
+    if (!res?.dataUrl) {
+      throw new Error(res?.error || '未能完成自动抠底，请换一张纯色底全身图再试');
+    }
+    const cutUrl = toDataUrl(res.dataUrl);
     const alignedUrl = await normalizeSingleCellDataUrl(cutUrl);
     if (!alignedUrl) throw new Error('未能识别到清晰猫咪轮廓，请换一张纯色底全身图再试');
     await setCellDataUrlPanel(ctx, idx, alignedUrl);
     await autoNormalizeFilledPosesPanel(ctx);
-    renderStudioStatePanel(ctx); triggerStageBouncePanel(state);
+    renderStudioStatePanel(ctx);
+    triggerStageBouncePanel(state);
     setStatus('refiner-status', `已更新「${POSE_SLOTS[idx].full}」`, 'ok');
   } catch (err) {
     setStatus('refiner-status', (err.code === 'messy_photo' || err.status === 422)

@@ -24,12 +24,10 @@ type BridgeController interface {
 	ListenPort() int
 	HealthSnapshot() HealthResponse
 	StateSnapshot() AppStateSnapshot
-	UpdateSnapshot() UpdateInfo
 	CheckForUpdates(ctx context.Context, manual bool) UpdateInfo
 	DismissUpdate(version string) UpdateInfo
 	OpenUpdateDownload() (string, bool)
 	PacksSnapshot() []PetPack
-	ReloadPacksFromDisk() []PetPack
 	ApplySettingsPatch(patch PetSettingsPatch) (PetSettings, error)
 	ReceiveEvent(ev PetEvent)
 	DismissCompanionAttention(revision uint64) CompanionSnapshot
@@ -46,8 +44,6 @@ type BridgeServer struct {
 	port        int
 	controller  BridgeController
 	srv         *http.Server
-	sseMu       sync.Mutex
-	sseClients  map[chan string]struct{}
 	agentEnv    *AgentEnv
 	heavyImgSem chan struct{}
 }
@@ -58,7 +54,6 @@ func NewBridgeServer(port int, ctrl BridgeController) *BridgeServer {
 	b := &BridgeServer{
 		port:        port,
 		controller:  ctrl,
-		sseClients:  make(map[chan string]struct{}),
 		heavyImgSem: make(chan struct{}, 2),
 	}
 	b.srv = &http.Server{
@@ -103,22 +98,6 @@ func (b *BridgeServer) Stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	_ = b.srv.Shutdown(ctx)
-}
-
-func (b *BridgeServer) BroadcastSSE(eventName string, payload any) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	msg := fmt.Sprintf("event: %s\ndata: %s\n\n", eventName, string(raw))
-	b.sseMu.Lock()
-	defer b.sseMu.Unlock()
-	for ch := range b.sseClients {
-		select {
-		case ch <- msg:
-		default:
-		}
-	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -295,12 +274,8 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && p == "/api/state":
 		writeJSON(w, http.StatusOK, b.controller.StateSnapshot())
 		return
-	case r.Method == http.MethodGet && p == "/api/update":
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": b.controller.UpdateSnapshot()})
-		return
 	case r.Method == http.MethodPost && p == "/api/update/check":
 		upd := b.controller.CheckForUpdates(r.Context(), true)
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": upd})
 		return
 	case r.Method == http.MethodPost && p == "/api/update/dismiss":
@@ -319,7 +294,6 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		upd := b.controller.DismissUpdate(req.Version)
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": upd})
 		return
 	case r.Method == http.MethodPost && p == "/api/update/open":
@@ -329,17 +303,9 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && p == "/api/packs":
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot()})
 		return
-	case r.Method == http.MethodPost && p == "/api/packs/reload":
-		packs := b.controller.ReloadPacksFromDisk()
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": packs})
-		return
 	case r.Method == http.MethodPost && p == "/api/packs/open-dir":
 		b.controller.OpenPacksDirectory()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return
-	case r.Method == http.MethodGet && p == "/api/stream":
-		b.handleSSE(w, r)
 		return
 	case r.Method == http.MethodPost && p == "/api/settings":
 		raw, err := readBodyLimited(w, r)
@@ -359,7 +325,6 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		b.BroadcastSSE("state", b.controller.StateSnapshot())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": updated})
 		return
 
@@ -460,41 +425,6 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (b *BridgeServer) handleSSE(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeJSONError(w, http.StatusInternalServerError, "不支持流式推送")
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	ch := make(chan string, 16)
-	b.sseMu.Lock()
-	b.sseClients[ch] = struct{}{}
-	b.sseMu.Unlock()
-	defer func() {
-		b.sseMu.Lock()
-		delete(b.sseClients, ch)
-		b.sseMu.Unlock()
-	}()
-
-	if initJSON, err := json.Marshal(b.controller.StateSnapshot()); err == nil {
-		_, _ = fmt.Fprintf(w, "event: state\ndata: %s\n\n", string(initJSON))
-		flusher.Flush()
-	}
-	ctx := r.Context()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case msg := <-ch:
-			_, _ = io.WriteString(w, msg)
-			flusher.Flush()
-		}
-	}
-}
-
 func (b *BridgeServer) servePackAsset(w http.ResponseWriter, rest string, isTemplate bool) {
 	slash := strings.IndexByte(rest, '/')
 	if slash <= 0 {
@@ -549,34 +479,6 @@ func dirExists(p string) bool {
 	return err == nil && st.IsDir()
 }
 
-func validateOpenAppRequest(appID, clientID, rawURL string) (string, string, error) {
-	isAllowedTarget := func(id string) bool {
-		norm := strings.ToLower(strings.TrimSpace(id))
-		return norm == "" || norm == "web" || IsRegisteredClientID(norm)
-	}
-	if !isAllowedTarget(appID) || !isAllowedTarget(clientID) {
-		return "", "", fmt.Errorf("不支持的客户端标识")
-	}
-	normApp := strings.ToLower(firstNonEmpty(appID, clientID))
-	uStr := strings.TrimSpace(rawURL)
-	if uStr != "" {
-		if strings.IndexFunc(uStr, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
-			return "", "", fmt.Errorf("链接包含非法控制字符")
-		}
-		if !strings.HasPrefix(strings.ToLower(uStr), "https://") {
-			return "", "", fmt.Errorf("仅允许 https:// 协议链接")
-		}
-		parsed, err := url.Parse(uStr)
-		if err != nil || !strings.EqualFold(parsed.Scheme, "https") || strings.TrimSpace(parsed.Host) == "" {
-			return "", "", fmt.Errorf("无效的 https:// 链接")
-		}
-	}
-	if normApp == "" && uStr == "" {
-		return "", "", fmt.Errorf("请指定有效的客户端标识或 https:// 链接")
-	}
-	return normApp, uStr, nil
-}
-
 func startAndReap(cmd *exec.Cmd) bool {
 	if cmd == nil {
 		return false
@@ -587,31 +489,6 @@ func startAndReap(cmd *exec.Cmd) bool {
 	}
 	go func() { _ = cmd.Wait() }()
 	return true
-}
-
-func openExternalClientApp(clientID, targetURL string) (bool, error) {
-	norm, validURL, err := validateOpenAppRequest(clientID, "", targetURL)
-	if err != nil {
-		return false, err
-	}
-	if validURL != "" {
-		return openURLInBrowser(validURL), nil
-	}
-	if appPath := FindInstalledClientAppPath(norm); appPath != "" {
-		var cmd *exec.Cmd
-		if runtime.GOOS == "darwin" {
-			cmd = exec.Command("open", appPath)
-		} else {
-			cmd = exec.Command(appPath)
-		}
-		if startAndReap(cmd) {
-			return true, nil
-		}
-	}
-	if norm == "doubao" && openURLInBrowser("https://www.doubao.com/") {
-		return true, nil
-	}
-	return false, fmt.Errorf("本机暂未检测到对应软件，请手动打开")
 }
 
 func openDirectoryInExplorer(dirPath string) bool {

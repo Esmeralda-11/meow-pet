@@ -5,6 +5,7 @@ package main
 import (
 	"image"
 	"math"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -40,7 +41,15 @@ func (fs *winDPIFontSet) ensureZGlyph() ([]uint8, int, int) {
 	old, _, _ := procSelectObject.Call(tmp.dc, fs.fontSm)
 	u16, _ := syscall.UTF16FromString("Z")
 	rc := winRect{Left: 0, Top: 0, Right: int32(box), Bottom: int32(box)}
-	procDrawTextW.Call(tmp.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+	procDrawTextW.Call(
+		tmp.dc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		dtCenter|dtVCenter|dtSingleLine|dtNoPrefix,
+	)
+	runtime.KeepAlive(u16)
+	runtime.KeepAlive(&rc)
 	procSelectObject.Call(tmp.dc, old)
 	mask := make([]uint8, box*box)
 	for i := 0; i < box*box; i++ {
@@ -72,7 +81,9 @@ func blendSurfacePixel(s *dibSurface, x, y int, r, g, b, a uint8) {
 	idx := (y*s.w + x) * 4
 	pix, sa := s.pixels, uint32(a)
 	inv := 255 - sa
-	sb, sg, sr := (uint32(b)*sa+127)/255, (uint32(g)*sa+127)/255, (uint32(r)*sa+127)/255
+	sb := (uint32(b)*sa + 127) / 255
+	sg := (uint32(g)*sa + 127) / 255
+	sr := (uint32(r)*sa + 127) / 255
 	pix[idx+0] = uint8(minUint32(255, sb+(uint32(pix[idx+0])*inv+127)/255))
 	pix[idx+1] = uint8(minUint32(255, sg+(uint32(pix[idx+1])*inv+127)/255))
 	pix[idx+2] = uint8(minUint32(255, sr+(uint32(pix[idx+2])*inv+127)/255))
@@ -83,8 +94,10 @@ func drawSurfaceCircle(s *dibSurface, cx, cy int, radius float64, r, g, b, a uin
 	if !s.valid() {
 		return
 	}
-	x0, x1 := maxInt(0, int(math.Floor(float64(cx)-radius-1))), minInt(s.w-1, int(math.Ceil(float64(cx)+radius+1)))
-	y0, y1 := maxInt(0, int(math.Floor(float64(cy)-radius-1))), minInt(s.h-1, int(math.Ceil(float64(cy)+radius+1)))
+	x0 := maxInt(0, int(math.Floor(float64(cx)-radius-1)))
+	x1 := minInt(s.w-1, int(math.Ceil(float64(cx)+radius+1)))
+	y0 := maxInt(0, int(math.Floor(float64(cy)-radius-1)))
+	y1 := minInt(s.h-1, int(math.Ceil(float64(cy)+radius+1)))
 	for y := y0; y <= y1; y++ {
 		for x := x0; x <= x1; x++ {
 			if cov := clampFloat(radius+0.5-math.Hypot(float64(x-cx), float64(y-cy)), 0, 1); cov > 0 {
@@ -94,7 +107,12 @@ func drawSurfaceCircle(s *dibSurface, cx, cy int, radius float64, r, g, b, a uin
 	}
 }
 
-func computeWinCatCanvasRect(logicalPose PetPose, particles []PetParticle, dpi float64, vr winRect) (physW, physH int, drawL, drawT float64, winX, winY, needW, needH int, ok bool) {
+func computeWinCatCanvasRect(
+	logicalPose PetPose,
+	particles []PetParticle,
+	dpi float64,
+	vr winRect,
+) (physW, physH int, drawL, drawT float64, winX, winY, needW, needH int, ok bool) {
 	sc := sanitizeDPIScale(dpi)
 	physW = maxInt(16, int(math.Round(float64(logicalPose.DrawW)*sc)))
 	physH = maxInt(16, int(math.Round(float64(logicalPose.DrawH)*sc)))
@@ -123,8 +141,12 @@ func computeWinCatCanvasRect(logicalPose PetPose, particles []PetParticle, dpi f
 	if maxY <= minY {
 		maxY = minY + minCatCanvasSide
 	}
-	needW = clampInt(((int(maxX-minX)+catCanvasQuantize-1)/catCanvasQuantize)*catCanvasQuantize, minCatCanvasSide, minInt(maxOverlayCanvasSide, maxInt(minCatCanvasSide, int(vrR-vl))))
-	needH = clampInt(((int(maxY-minY)+catCanvasQuantize-1)/catCanvasQuantize)*catCanvasQuantize, minCatCanvasSide, minInt(maxOverlayCanvasSide, maxInt(minCatCanvasSide, int(vb-vt))))
+	maxW := minInt(maxOverlayCanvasSide, maxInt(minCatCanvasSide, int(vrR-vl)))
+	maxH := minInt(maxOverlayCanvasSide, maxInt(minCatCanvasSide, int(vb-vt)))
+	quantW := ((int(maxX-minX) + catCanvasQuantize - 1) / catCanvasQuantize) * catCanvasQuantize
+	quantH := ((int(maxY-minY) + catCanvasQuantize - 1) / catCanvasQuantize) * catCanvasQuantize
+	needW = clampInt(quantW, minCatCanvasSide, maxW)
+	needH = clampInt(quantH, minCatCanvasSide, maxH)
 	winX, winY = int(minX), int(minY)
 	if winX+needW > int(vrR) {
 		winX = maxInt(int(vl), int(vrR)-needW)
@@ -165,7 +187,9 @@ func blitSurfaceNRGBA(dst *dibSurface, src *image.NRGBA, dstX, dstY int) {
 				dst.pixels[di+0], dst.pixels[di+1], dst.pixels[di+2], dst.pixels[di+3] = src.Pix[si+2], src.Pix[si+1], src.Pix[si+0], 255
 				continue
 			}
-			sr, sg, sbC := (uint32(src.Pix[si+0])*sa+127)/255, (uint32(src.Pix[si+1])*sa+127)/255, (uint32(src.Pix[si+2])*sa+127)/255
+			sr := (uint32(src.Pix[si+0])*sa + 127) / 255
+			sg := (uint32(src.Pix[si+1])*sa + 127) / 255
+			sbC := (uint32(src.Pix[si+2])*sa + 127) / 255
 			inv := 255 - sa
 			dst.pixels[di+0] = uint8(minUint32(255, sbC+(uint32(dst.pixels[di+0])*inv+127)/255))
 			dst.pixels[di+1] = uint8(minUint32(255, sg+(uint32(dst.pixels[di+1])*inv+127)/255))
@@ -230,22 +254,22 @@ func drawSurfaceParticles(dst *dibSurface, winX, winY int, particles []PetPartic
 	}
 }
 
-func (o *OverlayHost) syncHUDTextResources(dpi float64, needBuf bool) {
+func (o *OverlayHost) syncHUDTextResources(dpi float64, needBuf bool) *winDPIFontSet {
 	dpi = sanitizeDPIScale(dpi)
 	o.hudDPI = dpi
+	var fs *winDPIFontSet
 	if o.pool != nil {
-		fs := o.pool.fontForDPI(dpi)
-		o.fontMain, o.fontSm = fs.fontMain, fs.fontSm
+		fs = o.pool.fontForDPI(dpi)
 	}
 	if !needBuf {
 		if o.textBuf != nil {
 			o.textBuf.destroy()
 			o.textBuf = nil
 		}
-		return
+		return fs
 	}
 	tbW := clampInt(maxInt(460, int(math.Round(460.0*dpi))), 64, maxOverlayCanvasSide)
-	tbH := clampInt(maxInt(136, int(math.Round(136.0*dpi))), 48, maxOverlayCanvasSide)
+	tbH := clampInt(maxInt(152, int(math.Round(152.0*dpi))), 48, maxOverlayCanvasSide)
 	if !o.textBuf.valid() || o.textBuf.w != tbW || o.textBuf.h != tbH {
 		if o.textBuf != nil {
 			o.textBuf.destroy()
@@ -256,6 +280,7 @@ func (o *OverlayHost) syncHUDTextResources(dpi float64, needBuf bool) {
 			procSetTextColor.Call(o.textBuf.dc, 0x00FFFFFF)
 		}
 	}
+	return fs
 }
 
 func (o *OverlayHost) currentGlassPalette(nowSec, dpi float64) winGlassPalette {
@@ -266,7 +291,19 @@ func (o *OverlayHost) currentGlassPalette(nowSec, dpi float64) winGlassPalette {
 			subKey, _ := syscall.UTF16PtrFromString(`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`)
 			valName, _ := syscall.UTF16PtrFromString("AppsUseLightTheme")
 			var lightVal, cbData uint32 = 1, 4
-			ret, _, _ := procRegGetValueW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(subKey)), uintptr(unsafe.Pointer(valName)), rrfRtRegDword, 0, uintptr(unsafe.Pointer(&lightVal)), uintptr(unsafe.Pointer(&cbData)))
+			ret, _, _ := procRegGetValueW.Call(
+				hkeyCurrentUser,
+				uintptr(unsafe.Pointer(subKey)),
+				uintptr(unsafe.Pointer(valName)),
+				rrfRtRegDword,
+				0,
+				uintptr(unsafe.Pointer(&lightVal)),
+				uintptr(unsafe.Pointer(&cbData)),
+			)
+			runtime.KeepAlive(subKey)
+			runtime.KeepAlive(valName)
+			runtime.KeepAlive(&lightVal)
+			runtime.KeepAlive(&cbData)
 			if ret == 0 {
 				o.isDarkTheme = (lightVal == 0)
 			}
@@ -274,15 +311,39 @@ func (o *OverlayHost) currentGlassPalette(nowSec, dpi float64) winGlassPalette {
 	}
 	if o.isDarkTheme {
 		return winGlassPalette{
-			isDark: true, fillR: 28, fillG: 29, fillB: 27, fillA: 224,
-			borderR: 255, borderG: 255, borderB: 255, borderA: 36, textR: 245, textG: 246, textB: 243,
-			shadowOffY: maxInt(2, int(math.Round(3.0*dpi))), shadowSpread: maxInt(4, int(math.Round(5.0*dpi))), shadowAlpha: 68,
+			isDark:       true,
+			fillR:        28,
+			fillG:        29,
+			fillB:        27,
+			fillA:        224,
+			borderR:      255,
+			borderG:      255,
+			borderB:      255,
+			borderA:      36,
+			textR:        245,
+			textG:        246,
+			textB:        243,
+			shadowOffY:   maxInt(2, int(math.Round(3.0*dpi))),
+			shadowSpread: maxInt(4, int(math.Round(5.0*dpi))),
+			shadowAlpha:  68,
 		}
 	}
 	return winGlassPalette{
-		isDark: false, fillR: 252, fillG: 251, fillB: 248, fillA: 230,
-		borderR: 28, borderG: 28, borderB: 30, borderA: 31, textR: 28, textG: 28, textB: 30,
-		shadowOffY: maxInt(2, int(math.Round(2.0*dpi))), shadowSpread: maxInt(3, int(math.Round(4.0*dpi))), shadowAlpha: 26,
+		isDark:       false,
+		fillR:        252,
+		fillG:        251,
+		fillB:        248,
+		fillA:        230,
+		borderR:      28,
+		borderG:      28,
+		borderB:      30,
+		borderA:      31,
+		textR:        28,
+		textG:        28,
+		textB:        30,
+		shadowOffY:   maxInt(2, int(math.Round(2.0*dpi))),
+		shadowSpread: maxInt(3, int(math.Round(4.0*dpi))),
+		shadowAlpha:  26,
 	}
 }
 
@@ -301,7 +362,15 @@ func (o *OverlayHost) measureText(font uintptr, text string) int {
 		return 0
 	}
 	rc := winRect{Right: int32(o.textBuf.w), Bottom: int32(o.textBuf.h)}
-	procDrawTextW.Call(o.textBuf.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtCalcRect|dtSingleLine|dtNoPrefix)
+	procDrawTextW.Call(
+		o.textBuf.dc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		dtCalcRect|dtSingleLine|dtNoPrefix,
+	)
+	runtime.KeepAlive(u16)
+	runtime.KeepAlive(&rc)
 	return int(rc.Right - rc.Left)
 }
 
@@ -316,8 +385,16 @@ func (o *OverlayHost) measureMultilineText(font uintptr, text string, maxTextW i
 		return 0, 0
 	}
 	rc := winRect{Right: int32(minInt(maxTextW, o.textBuf.w)), Bottom: int32(o.textBuf.h)}
-	procDrawTextW.Call(o.textBuf.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtCalcRect|dtWordBreak|dtEditControl|dtNoPrefix)
-	return clampInt(int(rc.Right-rc.Left), 8, maxTextW), clampInt(int(rc.Bottom-rc.Top), o.hudPx(16), o.hudPx(64))
+	procDrawTextW.Call(
+		o.textBuf.dc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		dtCalcRect|dtWordBreak|dtEditControl|dtNoPrefix,
+	)
+	runtime.KeepAlive(u16)
+	runtime.KeepAlive(&rc)
+	return clampInt(int(rc.Right-rc.Left), 8, maxTextW), clampInt(int(rc.Bottom-rc.Top), o.hudPx(18), o.hudPx(88))
 }
 
 func (o *OverlayHost) renderTextToSurface(dst *dibSurface, font uintptr, text string, dstX, dstY, maxW, maxH int, r, g, b, a uint8, centered, multiline bool) {
@@ -332,9 +409,27 @@ func (o *OverlayHost) renderTextToSurface(dst *dibSurface, font uintptr, text st
 	if len(u16) <= 1 {
 		return
 	}
-	flags := uintptr(dtNoPrefix|dtEndEllipsis) | iff(multiline, uintptr(dtWordBreak|dtEditControl), uintptr(dtSingleLine|dtVCenter)) | iff(centered, uintptr(dtCenter), uintptr(dtLeft))
+	flags := uintptr(dtNoPrefix | dtEndEllipsis)
+	if multiline {
+		flags |= uintptr(dtWordBreak | dtEditControl)
+	} else {
+		flags |= uintptr(dtSingleLine | dtVCenter)
+	}
+	if centered {
+		flags |= uintptr(dtCenter)
+	} else {
+		flags |= uintptr(dtLeft)
+	}
 	rc := winRect{Left: 0, Top: 0, Right: int32(bw), Bottom: int32(bh)}
-	procDrawTextW.Call(o.textBuf.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), flags)
+	procDrawTextW.Call(
+		o.textBuf.dc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		flags,
+	)
+	runtime.KeepAlive(u16)
+	runtime.KeepAlive(&rc)
 	for sy := 0; sy < bh; sy++ {
 		ty := dstY + sy
 		if ty < 0 || ty >= dst.h {

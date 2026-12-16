@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/color"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -236,17 +240,12 @@ func TestStreamingHookLargePayloadProvenanceAndSwitchCatPatch(t *testing.T) {
 		}
 	}
 
-	// 3. 验证 Bridge 新增伴读接口（test-attention / dismiss）、轻量 companion SSE 与 meow_pet_switch_cat 不误改 petHidden
+	// 3. 验证 Bridge 新增伴读接口（test-attention / dismiss）与 meow_pet_switch_cat 不误改 petHidden
 	ctrl := NewAppController(17991, true)
 	defer ctrl.QuitApplication()
 	if _, err := ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: boolPtrTest(true)}); err != nil {
 		t.Fatalf("hide pet failed: %v", err)
 	}
-
-	sseCh := make(chan string, 16)
-	ctrl.bridge.sseMu.Lock()
-	ctrl.bridge.sseClients[sseCh] = struct{}{}
-	ctrl.bridge.sseMu.Unlock()
 
 	callBridge := func(method, p, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, p, bytes.NewBufferString(body))
@@ -262,14 +261,6 @@ func TestStreamingHookLargePayloadProvenanceAndSwitchCatPatch(t *testing.T) {
 	recTestAttn := callBridge(http.MethodPost, "/api/companion/test-attention", `{"client":"claude-code","alertLevel":"terracotta"}`)
 	if recTestAttn.Code != http.StatusOK || ctrl.StateSnapshot().Status != "ATTENTION" {
 		t.Fatalf("POST /api/companion/test-attention failed: code=%d body=%s", recTestAttn.Code, recTestAttn.Body.String())
-	}
-	select {
-	case msg := <-sseCh:
-		if !strings.HasPrefix(msg, "event: companion\n") || strings.Contains(msg, `"packs"`) {
-			t.Fatalf("expected lightweight companion SSE without packs deep copy, got %s", msg)
-		}
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("expected immediate companion SSE on ATTENTION")
 	}
 
 	rev := ctrl.StateSnapshot().Attention.Revision
@@ -297,6 +288,238 @@ func TestStreamingHookLargePayloadProvenanceAndSwitchCatPatch(t *testing.T) {
 	}
 	if st := ctrl.StateSnapshot(); st.Status != "ATTENTION" || st.Attention.AlertLevel != "terracotta" {
 		t.Fatalf("expected RunHookCLI PermissionRequest with risky command to enter terracotta ATTENTION, got %+v", st)
+	}
+}
+
+func TestWave1WorkshopCutoutAndMCPContracts(t *testing.T) {
+	t.Setenv("MEOW_PET_HOME", t.TempDir())
+	t.Setenv("MEOW_DISABLE_UPDATE_CHECK", "1")
+	t.Setenv("MEOW_MCP_NO_AUTOSTART", "1")
+	t.Setenv("MEOW_PET_NO_OPEN", "1")
+
+	ctrl := NewAppController(17994, true)
+	defer ctrl.QuitApplication()
+
+	origTr := http.DefaultTransport
+	http.DefaultTransport = inMemBridgeTransport{h: ctrl.bridge}
+	defer func() { http.DefaultTransport = origTr }()
+
+	callBridge := func(method, p string, payload any) *httptest.ResponseRecorder {
+		var body []byte
+		if payload != nil {
+			switch v := payload.(type) {
+			case string:
+				body = []byte(v)
+			default:
+				body, _ = json.Marshal(v)
+			}
+		}
+		req := httptest.NewRequest(method, p, bytes.NewReader(body))
+		req.Host = "127.0.0.1:17994"
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		ctrl.bridge.ServeHTTP(rec, req)
+		return rec
+	}
+
+	removedRoutes := [][2]string{
+		{http.MethodGet, "/api/stream"},
+		{http.MethodGet, "/api/update"},
+		{http.MethodPost, "/api/packs/reload"},
+		{http.MethodPost, "/api/workshop/frame/edit"},
+		{http.MethodGet, "/api/workshop/capabilities"},
+		{http.MethodPost, "/api/workshop/open-app"},
+	}
+	for _, rt := range removedRoutes {
+		rec := callBridge(rt[0], rt[1], `{}`)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected removed route %s %s to return 404, got %d (%s)", rt[0], rt[1], rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, badB64 := range []string{"", "%%%not-base64%%%", base64.StdEncoding.EncodeToString([]byte("corrupt-png-bytes"))} {
+		recBad := callBridge(http.MethodPost, "/api/workshop/cutout", map[string]any{"imageBase64": badB64})
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("expected HTTP 400 for corrupt cutout payload %q, got %d (%s)", badB64, recBad.Code, recBad.Body.String())
+		}
+		if strings.Contains(recBad.Body.String(), "fallbackClientCanvas") {
+			t.Fatalf("cutout error must never return fallbackClientCanvas: %s", recBad.Body.String())
+		}
+	}
+
+	solidImg := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+	for y := 0; y < StandardCellH; y++ {
+		for x := 0; x < StandardCellW; x++ {
+			solidImg.SetNRGBA(x, y, color.NRGBA{255, 0, 255, 255})
+		}
+	}
+	for y := 48; y < 188; y++ {
+		for x := 56; x < 136; x++ {
+			solidImg.SetNRGBA(x, y, color.NRGBA{230, 145, 70, 255})
+		}
+	}
+	solidPNG, err := encodePNGBytes(solidImg)
+	if err != nil {
+		t.Fatalf("encode solidPNG: %v", err)
+	}
+	solidB64 := base64.StdEncoding.EncodeToString(solidPNG)
+
+	recCut := callBridge(http.MethodPost, "/api/workshop/cutout", map[string]any{"imageBase64": solidB64})
+	if recCut.Code != http.StatusOK {
+		t.Fatalf("valid cutout returned %d: %s", recCut.Code, recCut.Body.String())
+	}
+	var cutMap map[string]any
+	if err := json.Unmarshal(recCut.Body.Bytes(), &cutMap); err != nil {
+		t.Fatalf("unmarshal cutout response: %v", err)
+	}
+	durl, _ := cutMap["dataUrl"].(string)
+	if !strings.HasPrefix(durl, "data:image/png;base64,") {
+		t.Fatalf("expected cutout dataUrl prefix, got %q", durl)
+	}
+	for _, forbiddenKey := range []string{"pngBase64", "previewBase64", "fallbackClientCanvas"} {
+		if _, exists := cutMap[forbiddenKey]; exists {
+			t.Fatalf("cutout response must omit removed key %q: %+v", forbiddenKey, cutMap)
+		}
+	}
+
+	recPrev := callBridge(http.MethodPost, "/api/workshop/preview-cat", map[string]any{"imageBase64": solidB64})
+	if recPrev.Code != http.StatusOK {
+		t.Fatalf("preview-cat failed: %d %s", recPrev.Code, recPrev.Body.String())
+	}
+	var prevMap map[string]any
+	_ = json.Unmarshal(recPrev.Body.Bytes(), &prevMap)
+	if _, hasB64 := prevMap["previewBase64"]; hasB64 {
+		t.Fatalf("preview-cat must omit previewBase64: %+v", prevMap)
+	}
+	if _, hasSug := prevMap["suggestedColor"]; hasSug {
+		t.Fatalf("preview-cat must omit suggestedColor: %+v", prevMap)
+	}
+	if prevURL, _ := prevMap["previewUrl"].(string); !strings.HasPrefix(prevURL, "data:image/png;base64,") {
+		t.Fatalf("preview-cat missing previewUrl: %+v", prevMap)
+	}
+
+	recNorm := callBridge(http.MethodPost, "/api/workshop/normalize-poses", map[string]any{
+		"frames": map[string]string{"idle_open": durl},
+	})
+	if recNorm.Code != http.StatusOK {
+		t.Fatalf("normalize-poses failed: %d %s", recNorm.Code, recNorm.Body.String())
+	}
+	var normMap map[string]any
+	_ = json.Unmarshal(recNorm.Body.Bytes(), &normMap)
+	if _, hasPoses := normMap["poses"]; hasPoses {
+		t.Fatalf("normalize-poses must omit legacy poses array: %+v", normMap)
+	}
+	normFrames, _ := normMap["frames"].(map[string]any)
+	normScales, _ := normMap["scales"].(map[string]any)
+	if len(normFrames) != 1 || len(normScales) != 1 {
+		t.Fatalf("normalize-poses expected 1 frame and 1 scale, got %+v", normMap)
+	}
+
+	defs := mcpToolDefs()
+	foundOpen, foundNotify := false, false
+	for _, d := range defs {
+		name, _ := d["name"].(string)
+		schema, _ := d["inputSchema"].(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		switch name {
+		case "meow_pet_open_workshop":
+			foundOpen = true
+			tabProp, _ := props["tab"].(map[string]any)
+			gotEnum, _ := tabProp["enum"].([]string)
+			wantEnum := []string{"gallery", "create", "settings"}
+			if !reflect.DeepEqual(gotEnum, wantEnum) {
+				t.Fatalf("meow_pet_open_workshop tab enum = %v, want %v", gotEnum, wantEnum)
+			}
+		case "meow_pet_notify":
+			foundNotify = true
+			if _, ok := props["expression"]; ok {
+				t.Fatalf("meow_pet_notify schema must omit fake parameter expression: %+v", props)
+			}
+			if _, ok := props["motion"]; ok {
+				t.Fatalf("meow_pet_notify schema must omit fake parameter motion: %+v", props)
+			}
+		}
+	}
+	if !foundOpen || !foundNotify {
+		t.Fatalf("missing expected MCP tool definitions: open=%v notify=%v", foundOpen, foundNotify)
+	}
+
+	openWb, err := executeMCPTool(17994, "meow_pet_open_workshop", map[string]any{"tab": "workbench", "openBrowser": false})
+	if err != nil {
+		t.Fatalf("meow_pet_open_workshop(workbench) error: %v", err)
+	}
+	if gotURL, _ := openWb["url"].(string); !strings.HasSuffix(gotURL, "/workshop") || strings.Contains(gotURL, "workbench") {
+		t.Fatalf("meow_pet_open_workshop must reject dead workbench hash, got %q", gotURL)
+	}
+	openCreate, err := executeMCPTool(17994, "meow_pet_open_workshop", map[string]any{"tab": "create", "openBrowser": false})
+	if err != nil {
+		t.Fatalf("meow_pet_open_workshop(create) error: %v", err)
+	}
+	if gotURL, _ := openCreate["url"].(string); !strings.HasSuffix(gotURL, "/workshop#create") {
+		t.Fatalf("meow_pet_open_workshop(create) unexpected url: %q", gotURL)
+	}
+
+	notifyRes, err := executeMCPTool(17994, "meow_pet_notify", map[string]any{
+		"text":       "编译完成",
+		"status":     "DONE",
+		"expression": "happy",
+		"motion":     "jump",
+	})
+	if err != nil {
+		t.Fatalf("meow_pet_notify failed: %v", err)
+	}
+	evDelivered, _ := notifyRes["event"].(map[string]any)
+	if _, hasExpr := evDelivered["expression"]; hasExpr {
+		t.Fatalf("meow_pet_notify payload must omit expression: %+v", evDelivered)
+	}
+	if _, hasMot := evDelivered["motion"]; hasMot {
+		t.Fatalf("meow_pet_notify payload must omit motion: %+v", evDelivered)
+	}
+
+	tmpImgPath := filepath.Join(t.TempDir(), "orange-single.png")
+	if err := os.WriteFile(tmpImgPath, solidPNG, 0o644); err != nil {
+		t.Fatalf("write tmpImgPath: %v", err)
+	}
+	if _, err := executeMCPTool(17994, "meow_pet_import_sheet", map[string]any{
+		"filePath": tmpImgPath,
+		"catName":  "旧别名小猫",
+	}); err == nil {
+		t.Fatal("meow_pet_import_sheet must reject removed aliases filePath/catName")
+	}
+
+	impSingle, err := executeMCPTool(17994, "meow_pet_import_sheet", map[string]any{
+		"imagePath": tmpImgPath,
+		"name":      "单图小橘",
+		"layout":    "single-image",
+	})
+	if err != nil {
+		t.Fatalf("meow_pet_import_sheet(single-image) failed: %v", err)
+	}
+	if impSingle["layout"] != "single-image" {
+		t.Fatalf("meow_pet_import_sheet single-image layout = %v, want single-image", impSingle["layout"])
+	}
+
+	sheetPNG, err := encodePNGBytes(BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": solidImg}))
+	if err != nil {
+		t.Fatalf("encode sheetPNG: %v", err)
+	}
+	tmpSheetPath := filepath.Join(t.TempDir(), "sheet-cutout.png")
+	if err := os.WriteFile(tmpSheetPath, sheetPNG, 0o644); err != nil {
+		t.Fatalf("write tmpSheetPath: %v", err)
+	}
+	impSheet, err := executeMCPTool(17994, "meow_pet_import_sheet", map[string]any{
+		"imagePath": tmpSheetPath,
+		"name":      "精灵表小橘",
+		"layout":    "codex-v2-8x11",
+		"cutout":    true,
+	})
+	if err != nil {
+		t.Fatalf("meow_pet_import_sheet(codex-v2-8x11, cutout=true) failed: %v", err)
+	}
+	if impSheet["layout"] != "codex-v2-8x11" {
+		t.Fatalf("meow_pet_import_sheet sheet layout = %v, want codex-v2-8x11", impSheet["layout"])
 	}
 }
 

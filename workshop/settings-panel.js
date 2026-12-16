@@ -147,7 +147,7 @@ export function renderUpdateStatePanel(ctx) {
   statusEl.hidden = !statusText;
 }
 
-export async function checkAppUpdatePanel(ctx) {
+async function checkAppUpdatePanel(ctx) {
   const { state, postJson } = ctx;
   if (state.checkingUpdate) return;
   state.checkingUpdate = true;
@@ -179,7 +179,7 @@ export async function checkAppUpdatePanel(ctx) {
   }
 }
 
-export async function openAppUpdateDownloadPanel(ctx) {
+async function openAppUpdateDownloadPanel(ctx) {
   const $ = resolveDom(ctx);
   const { postJson, showToast } = ctx;
   const btn = $('btn-update-download');
@@ -198,7 +198,7 @@ export async function openAppUpdateDownloadPanel(ctx) {
   }
 }
 
-export async function dismissAppUpdatePanel(ctx) {
+async function dismissAppUpdatePanel(ctx) {
   const $ = resolveDom(ctx);
   const { state, postJson, showToast } = ctx;
   const ver = String(state.update?.latestVersion || '').trim();
@@ -271,14 +271,3 @@ export function bindSettingsEventsPanel(ctx) {
     if (el) el.onchange = (e) => patchSettings({ [key]: e.target.checked });
   }
 }
-
-export {
-  initAppearancePanel as initAppearance,
-  renderSettingsPanel as renderSettings,
-  renderUpdateStatePanel as renderUpdateState,
-  checkAppUpdatePanel as checkAppUpdate,
-  openAppUpdateDownloadPanel as openAppUpdateDownload,
-  dismissAppUpdatePanel as dismissAppUpdate,
-  bindSettingsEventsPanel as bindSettingsEvents,
-};
-

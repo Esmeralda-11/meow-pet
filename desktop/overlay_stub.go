@@ -2,11 +2,14 @@
 
 package main
 
+import "sync"
+
 type OverlayHost struct {
-	quitCh chan struct{}
+	quitCh   chan struct{}
+	stopOnce sync.Once
 }
 
-func NewOverlayHost(ctrl *AppController) *OverlayHost {
+func NewOverlayHost(_ *AppController) *OverlayHost {
 	return &OverlayHost{quitCh: make(chan struct{})}
 }
 
@@ -20,9 +23,7 @@ func (o *OverlayHost) RequestSync() {}
 func (o *OverlayHost) RequestResetPosition() {}
 
 func (o *OverlayHost) Stop() {
-	select {
-	case <-o.quitCh:
-	default:
+	o.stopOnce.Do(func() {
 		close(o.quitCh)
-	}
+	})
 }

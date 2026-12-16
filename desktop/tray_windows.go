@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -91,6 +92,23 @@ func (o *OverlayHost) ensureTrayIconForAtlas(atlas *SpriteAtlas) bool {
 	return false
 }
 
+func (o *OverlayHost) resolvePrimaryTrayAtlas(snap AppStateSnapshot) *SpriteAtlas {
+	if o.fleet != nil {
+		if prim := o.fleet.PrimaryMember(); prim != nil && prim.Actor != nil && prim.Actor.Atlas != nil {
+			return prim.Actor.Atlas
+		}
+	}
+	if pls := effectiveActiveCatPlacementsForSnapshot(snap); len(pls) > 0 {
+		for _, ac := range pls {
+			if ac.Primary {
+				return o.loadCatAtlas(ac.PackID, ac.VariantID)
+			}
+		}
+		return o.loadCatAtlas(pls[0].PackID, pls[0].VariantID)
+	}
+	return o.loadCatAtlas(snap.Settings.PackID, snap.Settings.VariantID)
+}
+
 func (o *OverlayHost) addTrayIcon() {
 	if o.trayAdded || o.ctrlHwnd == 0 {
 		return
@@ -99,7 +117,7 @@ func (o *OverlayHost) addTrayIcon() {
 	if snap.Settings.TrayHidden {
 		return
 	}
-	atlas := o.loadCatAtlas(snap.Settings.PackID, snap.Settings.VariantID)
+	atlas := o.resolvePrimaryTrayAtlas(snap)
 	o.ensureTrayIconForAtlas(atlas)
 
 	var nid notifyIconDataW
@@ -111,6 +129,7 @@ func (o *OverlayHost) addTrayIcon() {
 	nid.hIcon = o.trayIcon
 	copyUTF16(nid.szTip[:], "MeowPet · "+ResolveActiveCatName(snap))
 	ret, _, _ := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
+	runtime.KeepAlive(&nid)
 	o.trayAdded = (ret != 0)
 }
 
@@ -127,6 +146,9 @@ func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot, atlas 
 	if snap.Settings.TrayHidden {
 		o.removeTrayIcon()
 		return
+	}
+	if atlas == nil {
+		atlas = o.resolvePrimaryTrayAtlas(snap)
 	}
 	iconChanged := o.ensureTrayIconForAtlas(atlas)
 	if !o.trayAdded {
@@ -145,6 +167,7 @@ func (o *OverlayHost) syncTrayTooltipAndVisibility(snap AppStateSnapshot, atlas 
 	}
 	copyUTF16(nid.szTip[:], "MeowPet · "+ResolveActiveCatName(snap))
 	ret, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	runtime.KeepAlive(&nid)
 	if ret == 0 {
 		o.trayAdded = false
 		o.addTrayIcon()
@@ -161,6 +184,7 @@ func (o *OverlayHost) removeTrayIcon() {
 	nid.hWnd = o.ctrlHwnd
 	nid.uID = 1
 	procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+	runtime.KeepAlive(&nid)
 	o.trayAdded = false
 }
 
@@ -240,7 +264,9 @@ func appendWinTrayMenuItems(hMenu uintptr, items []TrayMenuItem, actions *[]stri
 			if it.Disabled {
 				flags |= mfGrayed | mfDisabled
 			}
-			appendMenuItem(hMenu, flags, hSub, it.Title)
+			if !appendMenuItem(hMenu, flags, hSub, it.Title) {
+				procDestroyMenu.Call(hSub)
+			}
 			continue
 		}
 		flags := uintptr(mfString)
@@ -302,11 +328,16 @@ func (o *OverlayHost) resetSingleCatToCorner(targetKey string) {
 		procReleaseCapture.Call()
 		o.pool.dragging = nil
 	}
+	o.cancelPendingPlacementOverlay()
+	o.lastMonSignature = o.refreshMonitorsAndRescale()
 	mon := o.monitorForDisplayID(m.EffectiveDisplayID)
 	dpi := sanitizeDPIScale(mon.DPIScale)
+	m.EffectiveDisplayID = mon.ID
+	m.SoftFallbackToPrimary = false
 	if o.pool != nil {
 		if w := o.pool.byKey[targetKey]; w != nil {
-			w.dpi, w.dispID, w.hMonitor = dpi, mon.ID, mon.HMonitor
+			w.dpi = dpi
+			w.dispID = mon.ID
 		}
 	}
 	wl, wt, wr, wb := physRectToLogical(mon.Work.Left, mon.Work.Top, mon.Work.Right, mon.Work.Bottom, dpi)
@@ -330,7 +361,7 @@ func (o *OverlayHost) executeMenuAction(action string) {
 		return
 	}
 	switch action {
-	case "reset_pos", "reset_all_pos":
+	case "reset_pos":
 		o.ctrl.ResetCornerPosition()
 	case "open_workshop":
 		o.openWorkshopURL()
@@ -348,12 +379,16 @@ func (o *OverlayHost) executeMenuAction(action string) {
 	}
 }
 
-func appendMenuItem(menu, flags, id uintptr, title string) {
+func appendMenuItem(menu, flags, id uintptr, title string) bool {
 	ptr, _ := syscall.UTF16PtrFromString(title)
-	procAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(ptr)))
+	ret, _, _ := procAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(ptr)))
+	runtime.KeepAlive(ptr)
+	return ret != 0
 }
 
-func appendMenuSep(menu uintptr) { procAppendMenuW.Call(menu, mfSeparator, 0, 0) }
+func appendMenuSep(menu uintptr) {
+	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+}
 
 func copyUTF16(dst []uint16, s string) {
 	u, _ := syscall.UTF16FromString(s)

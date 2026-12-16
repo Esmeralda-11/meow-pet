@@ -249,10 +249,10 @@ func TestNormalizePoseCellAndTrayMenu(t *testing.T) {
 
 	// 4. 验证双端统一的 9 项极简纯净状态栏/右键嵌套菜单结构（无猫咪体型、无顶部标题行、无激光玩具项，首项切换猫咪、次项打开猫咪工坊…）
 	snap := AppStateSnapshot{
-		Settings: DefaultSettings(),
+		Settings: DefaultPetSettings(),
 		Packs: []PetPack{
-			{ID: "my-cats", Name: "我的猫咪", SlotLabel: "我的猫咪", Variants: []PetVariant{{ID: "xueqiu", Name: "雪球"}}},
-			{ID: "dahei", Name: "大黑", SlotLabel: "大黑", Variants: []PetVariant{{ID: "dahei", Name: "大黑"}}},
+			{ID: "my-cats", Name: "我的猫咪", Variants: []PetVariant{{ID: "xueqiu", Name: "雪球"}}},
+			{ID: "dahei", Name: "大黑", Variants: []PetVariant{{ID: "dahei", Name: "大黑"}}},
 		},
 	}
 	items := BuildTrayMenuItems(snap)
@@ -490,9 +490,9 @@ func TestLegacySingleImageAutoUpgradeAndDirtyPowerSaver(t *testing.T) {
 		FrameWidth: 192, FrameHeight: 208, Cols: 1, Rows: 1,
 	}
 	atlas := NewSpriteAtlas(v, rawPNG)
-	if atlas.Variant.Layout != "codex-v2-8x11" || atlas.Cols != 8 || atlas.Rows != 11 || atlas.CellW != StandardCellW || atlas.CellH != StandardCellH || !atlas.HasHoldCell {
-		t.Fatalf("expected legacy single-image cat to auto-upgrade to 8x11 codex-v2-8x11, got layout=%q %dx%d cell=%dx%d hold=%v",
-			atlas.Variant.Layout, atlas.Cols, atlas.Rows, atlas.CellW, atlas.CellH, atlas.HasHoldCell)
+	if atlas.Variant.Layout != "codex-v2-8x11" || atlas.Cols != 8 || atlas.Rows != 11 || atlas.CellW != StandardCellW || atlas.CellH != StandardCellH {
+		t.Fatalf("expected legacy single-image cat to auto-upgrade to 8x11 codex-v2-8x11, got layout=%q %dx%d cell=%dx%d",
+			atlas.Variant.Layout, atlas.Cols, atlas.Rows, atlas.CellW, atlas.CellH)
 	}
 	actor := NewCatActor("single-test", atlas, 0, 0, 1440, 900, 1.0, 720, false)
 
@@ -531,10 +531,6 @@ func TestLegacySingleImageAutoUpgradeAndDirtyPowerSaver(t *testing.T) {
 		t.Fatalf("expected cat to snap & perch on active window top bar (Y=420), got OnWindowPerch=%v Y=%.1f", actor.OnWindowPerch, actor.Y)
 	}
 
-	// 4. 省电帧率映射验证（省电模式漫游 33ms/30FPS、交互无条件 16ms/60FPS、静止待命 100ms）
-	if FrameIntervalMsForFps(24, true) != 33 || FrameIntervalMsForFps(60, true) != 16 || FrameIntervalMsForFps(24, false) != 100 {
-		t.Fatal("unexpected frame interval mapping for PowerSaverFps")
-	}
 }
 
 func TestWorkshopBatchSliceRefineCommitAndCatPosesHTTP(t *testing.T) {
@@ -631,7 +627,7 @@ func TestWorkshopBatchSliceRefineCommitAndCatPosesHTTP(t *testing.T) {
 	if cCut != 200 || rCut["ok"] != true || rCut["width"] != float64(StandardCellW) || rCut["height"] != float64(StandardCellH) {
 		t.Fatalf("cutout(normalizeCell=true) failed: %d %+v", cCut, rCut)
 	}
-	refinedPrev, _ := rCut["previewBase64"].(string)
+	refinedPrev, _ := rCut["dataUrl"].(string)
 	if !strings.HasPrefix(refinedPrev, "data:image/png;base64,") {
 		t.Fatalf("expected data:image/png;base64, prefix from cutout, got %q", refinedPrev)
 	}
@@ -656,7 +652,7 @@ func TestWorkshopBatchSliceRefineCommitAndCatPosesHTTP(t *testing.T) {
 		t.Fatalf("expected 1536x2288 codex-v2-8x11 sheet, got err=%v bounds=%v", err, sheetDec.Bounds())
 	}
 	atlas4 := NewSpriteAtlas(createdVar, sheetRaw)
-	if !atlas4.HasHoldCell || !atlas4.HasHoldSwayLeft || !atlas4.HasHoldSwayRight || atlas4.HasGazeRows {
+	if !atlas4.IsCellNonEmpty(4, 5) || !atlas4.HasHoldSwayLeft || !atlas4.HasHoldSwayRight || atlas4.HasGazeRows {
 		t.Fatalf("expected 4-frame commit to synthesize hold cells without fake gaze tilt: %+v", atlas4)
 	}
 
@@ -769,7 +765,7 @@ func TestWorkshopAndBridgeHTTPAPI(t *testing.T) {
 	whiteB64 := encodeTestNRGBADataURL(t, whiteCat)
 
 	codePrev, resPrev := doJSON(http.MethodPost, "/api/workshop/preview-cat", map[string]any{"imageBase64": whiteB64})
-	if codePrev != 200 || resPrev["ok"] != true || resPrev["bgStripped"] != true || resPrev["previewBase64"] == "" {
+	if codePrev != 200 || resPrev["ok"] != true || resPrev["bgStripped"] != true || resPrev["previewUrl"] == "" {
 		t.Fatalf("unexpected preview-cat response: %d %+v", codePrev, resPrev)
 	}
 
@@ -1237,9 +1233,6 @@ func TestV3RetinaGPUMotionDragAndRenderState(t *testing.T) {
 	if def.PowerSaverFps != 60 {
 		t.Fatalf("expected DefaultPetSettings().PowerSaverFps == 60, got %d", def.PowerSaverFps)
 	}
-	if DefaultSettings().PowerSaverFps != 60 {
-		t.Fatalf("expected DefaultSettings().PowerSaverFps == 60, got %d", DefaultSettings().PowerSaverFps)
-	}
 	invalidSt := def
 	invalidSt.PowerSaverFps = 999
 	invalidSt.Sanitize()
@@ -1471,20 +1464,13 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 		if strings.Contains(c.Detail, "二进制") {
 			t.Fatalf("client %s detail must never contain developer jargon '二进制': %q", c.ID, c.Detail)
 		}
-		if c.ID == "antigravity" || c.ID == "codex" {
-			if !c.Connected || c.PathDrift {
-				t.Fatalf("expected %s with existing node script target to have connected=true and pathDrift=false, got %+v", c.ID, c)
-			}
-			if c.Detail != "已正常联动，无需额外配置" {
-				t.Fatalf("expected %s friendly connected detail, got %q", c.ID, c.Detail)
-			}
-		} else if c.ID == "qoder" {
-			// 旧可执行文件虽未删除但与当前 ExecutablePath 不同时，必须标记 PathDrift=true 提醒一键更新
+		if c.ID == "antigravity" || c.ID == "codex" || c.ID == "qoder" {
+			// 1.x node 脚本残留与不匹配旧可执行文件均统一标记 PathDrift=true 提醒一键升级
 			if !c.Connected || !c.PathDrift {
-				t.Fatalf("expected qoder pointing to undeleted old executable != ExecutablePath to report connected=true and pathDrift=true, got %+v", c)
+				t.Fatalf("expected %s with legacy node/old target != ExecutablePath to report connected=true and pathDrift=true, got %+v", c.ID, c)
 			}
 			if c.Detail != "原程序位置已移动或删除，点右侧按钮更新即可恢复" {
-				t.Fatalf("expected qoder friendly drift detail, got %q", c.Detail)
+				t.Fatalf("expected %s friendly drift detail, got %q", c.ID, c.Detail)
 			}
 		}
 	}
@@ -1539,7 +1525,7 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 		t.Fatalf("expected explicit user powerSaverFps=24 with settingsVersion=2 to stay 24 on reload, got fps=%d ver=%d", reloadedUserChoice.PowerSaverFps, reloadedUserChoice.SettingsVersion)
 	}
 
-	// ── 精修 3：底部 20% 透明留白 8×11 精灵图 FootBottomRatio == 0.80，停靠 TopY=300 窗口顶边时轻压窗檐 2.5pt ──
+	// ── 精修 3：底部 20% 透明留白 8×11 精灵图（脚底比例 0.80），停靠 TopY=300 窗口顶边时轻压窗檐 2.5pt ──
 	const cellW, cellH = 200, 200
 	paddedSheet := image.NewNRGBA(image.Rect(0, 0, cellW*8, cellH*11))
 	// 每格仅在 y=[32..159] 绘制不透明猫身与脚掌，底部 y=[160..199] 共 40 行（严格 20%）全透明留白
@@ -1561,10 +1547,6 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 		ID: "padded-cat", Name: "长毛奶牛猫", Layout: "codex-v2-8x11",
 		FrameWidth: cellW, FrameHeight: cellH, Cols: 8, Rows: 11,
 	}, paddedPNG)
-	gotFootRatio := paddedAtlas.FootBottomRatio(0, 0)
-	if math.Abs(gotFootRatio-0.80) > 0.005 {
-		t.Fatalf("expected FootBottomRatio(0,0) == 0.80 for 20%% bottom transparent margin, got %.4f", gotFootRatio)
-	}
 
 	actor := NewCatActor("perch-tight-test", paddedAtlas, 0, 0, 1440, 900, 1.0, 600, false)
 	if math.Abs(actor.FloorY-(900.0-2.0)) > 0.01 {
@@ -1614,19 +1596,6 @@ func TestRefinementV2AgentNodeScriptSettingsMigrationAndFootPerch(t *testing.T) 
 	}
 	if actor.HitTest(actor.X, 300.0-float64(pose.DrawH)+2.0) {
 		t.Fatalf("expected empty air 20pt above shifted cat ears not to falsely trigger HitTest")
-	}
-
-	// 验证腾空态（StateAirborne）与 codex-v2-8x11 拎起/跳跃帧返回 1.0，散步/呼吸帧脚底比例恒定不乱跳
-	daheiAtlas := ps.LoadTestDaheiAtlasHelper(t)
-	if daheiAtlas.FootBottomRatio(4, 2) != 1.0 || daheiAtlas.FootBottomRatio(4, 5) != 1.0 {
-		t.Fatalf("expected airborne/held frames to return FootBottomRatio == 1.0, got %.2f / %.2f",
-			daheiAtlas.FootBottomRatio(4, 2), daheiAtlas.FootBottomRatio(4, 5))
-	}
-	rRest := daheiAtlas.FootBottomRatio(0, 0)
-	for col := 0; col < 8; col++ {
-		if daheiAtlas.FootBottomRatio(0, col) != rRest || daheiAtlas.FootBottomRatio(1, col) != rRest || daheiAtlas.FootBottomRatio(2, col) != rRest {
-			t.Fatalf("expected idle/blink/walk frames to keep rock-solid constant foot ratio %.4f, col=%d", rRest, col)
-		}
 	}
 
 	// ── 精修 1/2/4 内存级 HTTP Handler 全链路核验（零回环端口依赖，沙盒内直接跑通）──
@@ -1800,13 +1769,13 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 	if codeNorm != 200 || respNorm["ok"] != true {
 		t.Fatalf("POST /api/workshop/normalize-poses failed: %d %+v", codeNorm, respNorm)
 	}
-	normList, _ := respNorm["poses"].([]any)
-	if len(normList) != 2 {
-		t.Fatalf("expected 2 normalized poses in response, got %d", len(normList))
+	normFrames, _ := respNorm["frames"].(map[string]any)
+	normScales, _ := respNorm["scales"].(map[string]any)
+	if len(normFrames) != 2 || respNorm["poses"] != nil {
+		t.Fatalf("expected 2 normalized frames without legacy poses array, got %+v", respNorm)
 	}
-	p1Map, _ := normList[1].(map[string]any)
-	if scApp, _ := p1Map["scaleApplied"].(float64); scApp <= 0.64 || scApp >= 1.0 {
-		t.Fatalf("expected oversized walk_right_0 scaleApplied < 1.0, got %.4f", scApp)
+	if scApp, _ := normScales["walk_right_0"].(float64); scApp <= 0.64 || scApp >= 1.0 {
+		t.Fatalf("expected oversized walk_right_0 scale < 1.0, got %.4f", scApp)
 	}
 
 	// ── 2. 贴地接触阴影：去尾巴横向区间 + 真实爪底扫描、底面防 Dock 裁切、窗檐紧贴 +1.0pt 与离地收缩淡出 ──
@@ -1957,11 +1926,10 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 		"gaze_left":    makeMarkerPose(240, 240, 100),
 	}
 	cP4, rP4 := doRec(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
-		"name":              "渐进四向橘",
-		"packId":            "prog-pack",
-		"variantId":         "prog-cat",
-		"skipAutoNormalize": true,
-		"frames":            progFrames,
+		"name":      "渐进四向橘",
+		"packId":    "prog-pack",
+		"variantId": "prog-cat",
+		"frames":    progFrames,
 	})
 	if cP4 != 200 || rP4["ok"] != true {
 		t.Fatalf("progressive 4-dir commit failed: %d %+v", cP4, rP4)
@@ -1984,9 +1952,8 @@ func TestMeowPetV2FirstPrinciplesNormalizeShadowStatesPosesAndTelemetry(t *testi
 
 	// 升级追加斜向 4 格（8 向张望）+ 不对称左走 4 格，验证无损增量合并与 ReadCatPoses 全量 28 格往返
 	cP8, rP8 := doRec(http.MethodPost, "/api/workshop/commit-batches", map[string]any{
-		"packId":            "prog-pack",
-		"variantId":         "prog-cat",
-		"skipAutoNormalize": true,
+		"packId":    "prog-pack",
+		"variantId": "prog-cat",
 		"frames": map[string]string{
 			"gaze_ur":     makeMarkerPose(250, 150, 80),
 			"gaze_dr":     makeMarkerPose(80, 250, 150),
@@ -2565,16 +2532,15 @@ func TestCommitBatchesAcceptsFrontendObjectArrayAndStringArrayPoses(t *testing.T
 		posesObjAll = append(posesObjAll, map[string]string{"key": spec.Key, "imageBase64": cellDataURL})
 	}
 	code1, res1 := postCommit(map[string]any{
-		"packId":            "my-cats",
-		"packName":          "我的猫咪",
-		"variantId":         "",
-		"name":              "大黑测",
-		"variantName":       "大黑测",
-		"color":             "#5A6B5C",
-		"activate":          true,
-		"skipAutoNormalize": true,
-		"frames":            framesAll,
-		"poses":             posesObjAll,
+		"packId":      "my-cats",
+		"packName":    "我的猫咪",
+		"variantId":   "",
+		"name":        "大黑测",
+		"variantName": "大黑测",
+		"color":       "#5A6B5C",
+		"activate":    true,
+		"frames":      framesAll,
+		"poses":       posesObjAll,
 	})
 	if code1 != http.StatusOK || res1["ok"] != true {
 		t.Fatalf("case 1 (%d frames + poses object array) failed: code=%d res=%+v", wantTotal, code1, res1)
@@ -2588,11 +2554,10 @@ func TestCommitBatchesAcceptsFrontendObjectArrayAndStringArrayPoses(t *testing.T
 
 	// 2) 仅传 poses 对象数组（不传 frames）
 	code2, res2 := postCommit(map[string]any{
-		"packId":            "my-cats",
-		"name":              "对象数组猫",
-		"color":             "#5A6B5C",
-		"activate":          false,
-		"skipAutoNormalize": true,
+		"packId":   "my-cats",
+		"name":     "对象数组猫",
+		"color":    "#5A6B5C",
+		"activate": false,
 		"poses": []map[string]string{
 			{"key": "idle_open", "imageBase64": cellDataURL},
 			{"key": "yarn_0", "imageBase64": cellDataURL},
@@ -2604,12 +2569,11 @@ func TestCommitBatchesAcceptsFrontendObjectArrayAndStringArrayPoses(t *testing.T
 
 	// 3) 兼容旧字符串数组 poses（不传 frames）
 	code3, res3 := postCommit(map[string]any{
-		"packId":            "my-cats",
-		"name":              "字符串数组猫",
-		"color":             "#5A6B5C",
-		"activate":          false,
-		"skipAutoNormalize": true,
-		"poses":             []string{cellDataURL, cellDataURL},
+		"packId":   "my-cats",
+		"name":     "字符串数组猫",
+		"color":    "#5A6B5C",
+		"activate": false,
+		"poses":    []string{cellDataURL, cellDataURL},
 	})
 	if code3 != http.StatusOK || res3["ok"] != true {
 		t.Fatalf("case 3 (legacy poses string array only) failed: code=%d res=%+v", code3, res3)
@@ -3086,8 +3050,9 @@ func TestStage2PawWaveZeroPaperRotationAndSmoothFourBeatSequence(t *testing.T) {
 	}, rawPNG)
 	actor := NewCatActor("wave-actor", atlas, 0, 0, 1440, 900, 1.0, 640, false)
 	actor.TriggerGesture(GesturePawWave)
-	if math.Abs(actor.GestureDuration-pawWaveTotalSec()) > 1e-6 {
-		t.Fatalf("expected GesturePawWave duration == pawWaveTotalSec (%.3fs), got %.3fs", pawWaveTotalSec(), actor.GestureDuration)
+	wantWaveDur := atlas.TimedRowTotalSec(3, pawWaveFrameMs)
+	if math.Abs(actor.GestureDuration-wantWaveDur) > 1e-6 {
+		t.Fatalf("expected GesturePawWave duration == %.3fs, got %.3fs", wantWaveDur, actor.GestureDuration)
 	}
 
 	seenCols := make([]int, 0, 8)
@@ -3315,11 +3280,10 @@ func TestStage2UnifiedCanonicalIdleSizeAcrossAllWorkshopPaths(t *testing.T) {
 			frames12[spec.Key] = tc.srcURL
 		}
 		batchPack, batchVar, err := ctrl.Store().CommitBatchesCat(CommitBatchesRequest{
-			Name:              fmt.Sprintf("十二格精绘-%d", idx),
-			PackID:            "size-align-pack",
-			VariantID:         fmt.Sprintf("batch12-%d", idx),
-			SkipAutoNormalize: true,
-			Frames:            frames12,
+			Name:      fmt.Sprintf("十二格精绘-%d", idx),
+			PackID:    "size-align-pack",
+			VariantID: fmt.Sprintf("batch12-%d", idx),
+			Frames:    frames12,
 		})
 		if err != nil {
 			t.Fatalf("case %d CommitBatchesCat failed: %v", idx, err)
@@ -3454,11 +3418,6 @@ func TestSparseLegacySpriteSheetSkipsBlankFramesAndFallsBack(t *testing.T) {
 			}
 		}
 	}
-	checkSweep("celebrate", func() {
-		actor.State = StateCelebrating
-		actor.Gesture = GestureNone
-		actor.ExternalStatus = "IDLE"
-	}, 40, 0.05)
 	checkSweep("yarn", func() {
 		actor.State = StateResting
 		actor.ExternalStatus = "IDLE"
@@ -3680,14 +3639,6 @@ func TestStage3ClickDeescalationDirectionalJumpFrontJumpAndLegacyCompat(t *testi
 		t.Fatalf("expected petting to spawn >=2 heart particles, got %d", heartCnt)
 	}
 
-	// 庆祝状态（StateCelebrating）仍播放 Row 3 + 弹性弹跳
-	celebActor := NewCatActor("celeb-row3", daheiAtlas, 0, 0, 1440, 900, 1.0, 640, false)
-	celebActor.transition(StateCelebrating)
-	celebActor.Step(0.03, 30.03, "off", "daily")
-	if pCeleb := celebActor.CurrentPoseMode(30.03, "daily", false); pCeleb.Row != 3 {
-		t.Fatalf("expected StateCelebrating to play Row 3, got (%d,%d)", pCeleb.Row, pCeleb.Col)
-	}
-
 	// 闲暇随机漫步（decideRoam）：绝不再无故触发 GesturePawWave，仅移动/跳跃或触发自然眨眼/好奇歪头
 	roamActor := NewCatActor("roam-no-wave", daheiAtlas, 0, 0, 1440, 900, 1.0, 640, false)
 	sawIdleBlinkOrTilt := false
@@ -3725,10 +3676,9 @@ func TestStage3ClickDeescalationDirectionalJumpFrontJumpAndLegacyCompat(t *testi
 	rightOrange := color.NRGBA{235, 115, 35, 255}
 	frontJumpImg := makeSplitColorPoseFixture(96, 128, leftCyan, rightOrange)
 	_, coreFrontVar, err := ctrl.Store().CommitBatchesCat(CommitBatchesRequest{
-		Name:              "核心正面跳猫",
-		PackID:            "stage3-jump-pack",
-		VariantID:         "core-front-cat",
-		SkipAutoNormalize: true,
+		Name:      "核心正面跳猫",
+		PackID:    "stage3-jump-pack",
+		VariantID: "core-front-cat",
 		Frames: map[string]string{
 			"idle_open": encodeTestNRGBADataURL(t, makeSolidPoseFixture(92, 132, 0, color.NRGBA{60, 65, 75, 255})),
 			"jump":      encodeTestNRGBADataURL(t, frontJumpImg),
@@ -3820,10 +3770,9 @@ func TestStage3ClickDeescalationDirectionalJumpFrontJumpAndLegacyCompat(t *testi
 	jumpApexImg := makeSolidPoseFixture(98, 126, 0, color.NRGBA{55, 125, 225, 255})
 	jumpFallImg := makeSplitColorPoseFixture(98, 126, leftCyan, rightOrange)
 	_, arcVar, err := ctrl.Store().CommitBatchesCat(CommitBatchesRequest{
-		Name:              "四段弧线跳猫",
-		PackID:            "stage3-jump-pack",
-		VariantID:         "arc-jump-cat",
-		SkipAutoNormalize: true,
+		Name:      "四段弧线跳猫",
+		PackID:    "stage3-jump-pack",
+		VariantID: "arc-jump-cat",
 		Frames: map[string]string{
 			"idle_open": encodeTestNRGBADataURL(t, makeSolidPoseFixture(92, 132, 0, color.NRGBA{60, 65, 75, 255})),
 			"jump":      encodeTestNRGBADataURL(t, makeSolidPoseFixture(92, 128, 0, color.NRGBA{200, 140, 60, 255})),
@@ -4539,11 +4488,6 @@ func TestEditFrameClearGuardAntiDisappearAndDaheiFingerprintUpgrade(t *testing.T
 		t.Fatal("RestoreDahei expected to restore built-in dahei")
 	}
 
-	// P0-4: EditFrame 禁止清空 (0,0) 保底格
-	if err := ps.EditFrame(EditFrameRequest{PackID: "dahei", VariantID: "dahei", Row: 0, Col: 0, Action: "clear"}); err == nil {
-		t.Fatal("P0-4 expected EditFrame clear on (0,0) to be rejected")
-	}
-
 	// P0-5: 全透明图集永不消失（自动兜底 fallback 猫），NaN/Inf 坐标不飞屏
 	emptyPNG, _ := encodePNGBytes(image.NewNRGBA(image.Rect(0, 0, StandardCellW*8, StandardCellH*11)))
 	safeAtlas := NewSpriteAtlas(PetVariant{ID: "empty", Layout: "codex-v2-8x11", Cols: 8, Rows: 11}, emptyPNG)
@@ -4588,17 +4532,6 @@ func TestSecurityGuardsImageBombOriginAndOpenApp(t *testing.T) {
 	bridge.ServeHTTP(recLocal, reqLocal)
 	if recLocal.Code != http.StatusOK {
 		t.Fatalf("expected 200 for localhost POST, got %d", recLocal.Code)
-	}
-
-	// 2) /api/workshop/open-app 拒绝 file:// 与非法 appId
-	for _, body := range []string{`{"appId":"web","url":"file:///etc/passwd"}`, `{"appId":"calc","url":""}`} {
-		reqOpen := httptest.NewRequest(http.MethodPost, "/api/workshop/open-app", strings.NewReader(body))
-		reqOpen.Header.Set("Content-Type", "application/json")
-		recOpen := httptest.NewRecorder()
-		bridge.ServeHTTP(recOpen, reqOpen)
-		if recOpen.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 for open-app payload %s, got %d", body, recOpen.Code)
-		}
 	}
 
 	// 3) 图片尺寸炸弹拦截（构造 9000×9000 PNG 头部，体积仅 ~60 字节）
@@ -4779,7 +4712,7 @@ func TestTrayClickDelayClampOpaqueHitTestFallbackAndTrayCatIcon(t *testing.T) {
 	}
 
 	// P1-3: 常态严格 9 项菜单；仅 ClickThroughLocked=true 时在「回到桌角」后动态追加「解除鼠标穿透锁定」
-	snapNormal := AppStateSnapshot{Settings: DefaultSettings()}
+	snapNormal := AppStateSnapshot{Settings: DefaultPetSettings()}
 	menuNormal := BuildTrayMenuItems(snapNormal)
 	if len(menuNormal) != 9 {
 		t.Fatalf("expected 9 normal tray menu items, got %d", len(menuNormal))
@@ -5309,7 +5242,7 @@ func TestDoubaoRoseBgCornerWatermarksJpegAndJfifCompat(t *testing.T) {
 	cPrev, rPrev := doJSON(http.MethodPost, "/api/workshop/preview-cat", map[string]any{
 		"imageBase64": jfifSingleURL,
 	})
-	if cPrev != 200 || rPrev["ok"] != true || rPrev["bgStripped"] != true || rPrev["previewBase64"] == "" {
+	if cPrev != 200 || rPrev["ok"] != true || rPrev["bgStripped"] != true || rPrev["previewUrl"] == "" {
 		t.Fatalf("expected real JFIF preview-cat 200 ok bgStripped=true, got %d %+v", cPrev, rPrev)
 	}
 
@@ -5554,17 +5487,13 @@ func TestUpdateCheckerSemverApiTrayAndPersistence(t *testing.T) {
 		t.Fatalf("expected 10 tray items with open_update at index 7, got %+v", trayWithUpdate)
 	}
 
-	recGetUpd, bodyGetUpd := doBridgeJSON(http.MethodGet, "/api/update", "")
-	if recGetUpd.Code != http.StatusOK || bodyGetUpd["ok"] != true {
-		t.Fatalf("GET /api/update failed: code=%d body=%v", recGetUpd.Code, bodyGetUpd)
-	}
 	recGetState, bodyGetState := doBridgeJSON(http.MethodGet, "/api/state", "")
 	if recGetState.Code != http.StatusOK || bodyGetState["version"] != "2.0.0" {
 		t.Fatalf("GET /api/state missing version: code=%d body=%v", recGetState.Code, bodyGetState)
 	}
 
 	// 24h 冷却期内后台检查直接命中本地缓存（不重复发请求、不重复弹气泡）
-	ctrl.ClearCareSpeech()
+	ctrl.companion.Advance(time.Now().Add(time.Minute), true, false)
 	hitsBeforeCooldown := atomic.LoadInt32(&hits)
 	fakeNow = fakeNow.Add(2 * time.Hour)
 	ctrl.CheckForUpdates(context.Background(), false)

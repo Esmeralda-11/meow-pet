@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -26,15 +27,7 @@ func normalizeCatKey(raw string) string {
 }
 
 func activeCatSlicesEqual(a, b []ActiveCatPlacement) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(a, b)
 }
 
 func dedupeActiveCatPlacements(list []ActiveCatPlacement) []ActiveCatPlacement {
@@ -265,7 +258,7 @@ func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 		if pi > 0 {
 			catSub = append(catSub, TrayMenuItem{Sep: true})
 		}
-		grpTitle := firstNonEmpty(trimStr(p.SlotLabel), trimStr(p.Name), p.ID)
+		grpTitle := firstNonEmpty(trimStr(p.Name), p.ID)
 		catSub = append(catSub, TrayMenuItem{Title: grpTitle, Disabled: true})
 		for _, v := range p.Variants {
 			k := CatKey(p.ID, v.ID)
@@ -395,7 +388,10 @@ func ApplyMenuSettingsAction(ctrl *AppController, act, fallbackTargetKey string)
 		_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{PerchOnWindows: &v})
 		return true
 	case act == "toggle_roam":
-		next := iff(st.Roam == "free", "off", "free")
+		next := "free"
+		if st.Roam == "free" {
+			next = "off"
+		}
 		_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{Roam: &next})
 		return true
 	case strings.HasPrefix(act, "toggle_cat:"):
@@ -407,21 +403,6 @@ func ApplyMenuSettingsAction(ctrl *AppController, act, fallbackTargetKey string)
 					patch.PetHidden = &show
 				}
 				_, _ = ctrl.ApplySettingsPatch(patch)
-			}
-		}
-		return true
-	case strings.HasPrefix(act, "cat:"):
-		if pid, vid, ok := splitCatKey(strings.TrimPrefix(act, "cat:")); ok {
-			if next, wake, changed := ToggleActiveCatPlacement(st, pid, vid); changed {
-				patch := PetSettingsPatch{ActiveCats: &next}
-				if wake {
-					show := false
-					patch.PetHidden = &show
-				}
-				_, _ = ctrl.ApplySettingsPatch(patch)
-			} else if st.PetHidden {
-				show := false
-				_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &show})
 			}
 		}
 		return true

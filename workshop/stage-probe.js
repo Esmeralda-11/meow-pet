@@ -98,12 +98,18 @@ export function probeFootContact(img, sx = 0, sy = 0, sw = 0, sh = 0, isStdCell 
       let acc = 0;
       for (let x = minX; x <= maxX; x++) {
         acc += colHist[x];
-        if (acc >= torsoMass * 0.06) { qLowX = x; break; }
+        if (acc >= torsoMass * 0.06) {
+          qLowX = x;
+          break;
+        }
       }
       acc = 0;
       for (let x = maxX; x >= minX; x--) {
         acc += colHist[x];
-        if (acc >= torsoMass * 0.06) { qHighX = x; break; }
+        if (acc >= torsoMass * 0.06) {
+          qHighX = x;
+          break;
+        }
       }
     }
 
@@ -112,13 +118,17 @@ export function probeFootContact(img, sx = 0, sy = 0, sw = 0, sh = 0, isStdCell 
     for (let y = minY; y <= maxY; y++) {
       const rowOff = y * cw * 4;
       const segs = [];
-      let cur = null, cnt = 0;
+      let cur = null;
+      let cnt = 0;
       for (let x = minX; x <= maxX; x++) {
         if (data[rowOff + x * 4 + 3] > ALPHA_MIN) {
           cnt++;
           if (!cur) cur = { x0: x, x1: x };
           else if (x - cur.x1 <= 2) cur.x1 = x;
-          else { segs.push(cur); cur = { x0: x, x1: x }; }
+          else {
+            segs.push(cur);
+            cur = { x0: x, x1: x };
+          }
         }
       }
       if (cur) segs.push(cur);

@@ -142,16 +142,16 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
   }
   assert.equal(healthy, true, `Bridge 服务 (${target.label}) 未能在端口 ${port} 正常就绪`);
 
-  await t.test('/health、/api/state、/api/packs 与 petHidden 状态切换', async () => {
+  await t.test('/health、/api/state 与 petHidden 状态切换', async () => {
     const health = await rawRequest(port, 'GET', '/health');
     assert.equal(health.status, 200);
     assert.equal(health.json.ok, true);
-    assert.ok(['meow-go-native', 'macos-swift', 'windows-node', 'windows-native'].includes(health.json.engine));
+    assert.equal(health.json.engine, 'meow-go-native');
 
-    const packsRes = await rawRequest(port, 'GET', '/api/packs');
-    assert.equal(packsRes.status, 200);
-    assert.equal(packsRes.json.ok, true);
-    assert.ok(packsRes.json.packs.some((p) => p.id === 'dahei'), '猫包列表必须包含内置 dahei');
+    const initSt = await rawRequest(port, 'GET', '/api/state');
+    assert.equal(initSt.status, 200);
+    assert.equal(initSt.json.ok, true);
+    assert.ok(initSt.json.packs.some((p) => p.id === 'dahei'), '猫包列表必须包含内置 dahei');
 
     // 携带已淘汰旧设置字段请求 POST /api/settings 时必须静默忽略且不报错，/api/state 不再暴露已移除字段
     const hideRes = await rawRequest(port, 'POST', '/api/settings', {
@@ -177,7 +177,7 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.equal(stShown.json.settings.petHidden, false);
   });
 
-  await t.test('旧钩子 POST /api/event 携带 telemetry/subagent/approval 兼容返回 200，且 /api/approval/* 与 /api/subagents/* 返回 404', async () => {
+  await t.test('旧钩子 POST /api/event 携带 telemetry/subagent/approval 兼容返回 200，已移除路由与测试脚本返回 404', async () => {
     const ev = await rawRequest(port, 'POST', '/api/event', {
       source: 'codex',
       event: 'PreToolUse',
@@ -208,19 +208,16 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
       assert.equal(res.status, 404, `已移除路由 ${method} ${removedPath} 必须返回 404，实际为 ${res.status}`);
     }
 
-    // 运行时嵌入工坊 DOM / 静态脚本零残留验证
+    // 运行时嵌入工坊静态资源可达，且绝不暴露离线单测脚本
     const wsHtml = await rawRequest(port, 'GET', '/workshop');
     assert.equal(wsHtml.status, 200);
     const wsJs = await rawRequest(port, 'GET', '/workshop/app.js');
     assert.equal(wsJs.status, 200);
-    const wsCombined = `${wsHtml.text}\n${wsJs.text}`;
-    for (const token of ['approval-bar', 'chk-telemetry', 'rng-sub-scale', 'chk-sub-hud', 'seg-safety-gate', '/api/approval/', '/api/subagents/']) {
-      assert.equal(wsCombined.includes(token), false, `嵌入式工坊页面与脚本不得残留已移除标识: ${token}`);
-    }
+    const wsTest = await rawRequest(port, 'GET', '/workshop/test-workshop.mjs');
+    assert.equal(wsTest.status, 404, '/workshop/test-workshop.mjs 不得被正式包内嵌或对外暴露');
   });
 
   await t.test('工坊猫包 import / rename / delete、保底至少保留 1 只猫、支持删改与恢复大黑及路径穿越拦截', async () => {
-    // 初始仅剩大黑 1 只猫时，删除最后一只猫必须被拒绝
     const delLastDahei = await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'dahei', variantId: 'dahei' });
     assert.ok(delLastDahei.status >= 400 || delLastDahei.json?.ok === false, '仅剩 1 只猫时必须拒绝删除');
 
@@ -230,8 +227,7 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
       packName: '集成测试组',
       variantId: 'cat-one',
       name: '初号猫',
-      variantName: '初号猫',
-      color: '#5E6AD2',
+      color: '#5A6B5C',
       layout: 'single-image',
       frameWidth: 192,
       frameHeight: 208,
@@ -246,15 +242,14 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.notEqual(imp.json?.ok, false);
 
     const ren = await rawRequest(port, 'POST', '/api/workshop/pack/rename', {
-      packId: 'it-pack', variantId: 'cat-one', name: '改名猫', variantName: '改名猫'
+      packId: 'it-pack', variantId: 'cat-one', name: '改名猫'
     });
     assert.equal(ren.status, 200);
-    const afterRen = await rawRequest(port, 'GET', '/api/packs');
+    const afterRen = await rawRequest(port, 'GET', '/api/state');
     const itPack = afterRen.json.packs.find((p) => p.id === 'it-pack');
     assert.ok(itPack);
     assert.equal(itPack.variants.find((v) => v.id === 'cat-one')?.name, '改名猫');
 
-    // 跨分组互移：选中大黑后将其移入 it-pack，验证路径归一化、空源组清理、当前展示自动跟随与静态图 200
     await rawRequest(port, 'POST', '/api/settings', { packId: 'dahei', variantId: 'dahei' });
     const moveDahei = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
       packId: 'dahei', variantId: 'dahei', targetPackId: 'it-pack'
@@ -271,7 +266,6 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.equal(movedAssetRes.status, 200, '移入后的精灵图应可正常读取');
     assert.equal(afterMoveState.json?.packs?.some((p) => p.id === 'dahei'), false, '移空后的旧分组应自动清理');
 
-    // 将大黑移回分组 dahei，再走原有删改与恢复验证
     const moveBack = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
       packId: 'it-pack', variantId: 'dahei', targetPackId: 'dahei', targetPackName: '大黑'
     });
@@ -279,30 +273,26 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     const backState = await rawRequest(port, 'GET', '/api/state');
     assert.equal(backState.json?.settings?.packId, 'dahei');
 
-    // 通过新建分组名移动 cat-one，验证新建子类别并安全迁出
     const moveNew = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
       packId: 'it-pack', variantId: 'cat-one', targetPackName: '新分组测试'
     });
     assert.equal(moveNew.status, 200);
     const newPackId = moveNew.json?.moved?.toPackId;
     assert.ok(newPackId && newPackId !== 'it-pack');
-    // 移回 it-pack 保持后续断言路径一致
     const moveBackCustom = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
       packId: newPackId, variantId: 'cat-one', targetPackId: 'it-pack', targetPackName: '集成测试组'
     });
     assert.equal(moveBackCustom.status, 200);
 
-    // 非法显式 targetPackId 必须返回 400，严禁静默建随机组
     const badMove = await rawRequest(port, 'POST', '/api/workshop/pack/move', {
       packId: 'it-pack', variantId: 'cat-one', targetPackId: '../evil'
     });
     assert.equal(badMove.status, 400, '显式非法 targetPackId 必须被 400 拒绝');
 
-    // 64 字符超长同名标识跨组冲突测试：派生后须 <= 64 字符且仍可正常删除
     const longId = 'c'.repeat(64);
     for (const pid of ['long-a', 'long-b']) {
       const impLong = await rawRequest(port, 'POST', '/api/workshop/import', {
-        packId: pid, packName: pid, variantId: longId, name: pid, variantName: pid,
+        packId: pid, packName: pid, variantId: longId, name: pid,
         color: '#22c55e', layout: 'single-image', frameWidth: 192, frameHeight: 208, cols: 1, rows: 1,
         pngBase64, imageBase64: pngBase64, spritesheetBase64: pngBase64, thumbBase64: pngBase64
       });
@@ -319,20 +309,17 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     const delOrigLong = await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'long-b', variantId: longId });
     assert.equal(delOrigLong.status, 200);
 
-    // 大黑现在支持改名，且因为已有其他猫，也允许删除大黑
     const renDahei = await rawRequest(port, 'POST', '/api/workshop/pack/rename', {
-      packId: 'dahei', variantId: 'dahei', name: '纪念大黑', variantName: '纪念大黑'
+      packId: 'dahei', variantId: 'dahei', name: '纪念大黑'
     });
     assert.equal(renDahei.status, 200);
 
     const delDahei = await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'dahei', variantId: 'dahei' });
     assert.equal(delDahei.status, 200, '存在其他猫咪时应允许删除大黑');
 
-    // 此时仅剩 cat-one 1 只猫，再次删除最后一只猫必须被拒绝
     const delLastCustom = await rawRequest(port, 'POST', '/api/workshop/pack/delete', { packId: 'it-pack', variantId: 'cat-one' });
     assert.ok(delLastCustom.status >= 400 || delLastCustom.json?.ok === false, '删除最后一只猫必须被拒绝');
 
-    // 恢复初始大黑后，删除 cat-one 恢复通过
     const restore = await rawRequest(port, 'POST', '/api/workshop/pack/restore-dahei', {});
     assert.equal(restore.status, 200);
     assert.ok(restore.json.packs.some((p) => p.id === 'dahei'));
@@ -352,7 +339,7 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     }
   });
 
-  await t.test('阶段 2 第 8 批完整跳跃 batch-slice、normalize-poses 单帧/多帧兼容与单图/分批体型对齐往返', async () => {
+  await t.test('第 8 批完整跳跃 batch-slice、normalize-poses 统一 frames、cutout 统一 dataUrl 与 preview-cat 统一 previewUrl', async () => {
     const makeWhiteGridPngBase64 = (w = 400, h = 440, boxes = [[60, 60, 140, 175], [260, 60, 340, 175], [60, 275, 140, 395], [260, 275, 340, 395]]) => {
       const crc32 = (b) => {
         let c = 0xffffffff;
@@ -414,10 +401,19 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
     assert.ok(typeof normSingle.json?.frames?.idle_open === 'string' && normSingle.json.frames.idle_open.startsWith('data:image/png;base64,'));
     assert.ok(typeof normSingle.json?.scales?.idle_open === 'number');
 
+    const cutRes = await rawRequest(port, 'POST', '/api/workshop/cutout', {
+      imageBase64: singleCatB64,
+      normalizeCell: true
+    });
+    assert.equal(cutRes.status, 200);
+    assert.equal(cutRes.json?.ok, true);
+    assert.ok(typeof cutRes.json?.dataUrl === 'string' && cutRes.json.dataUrl.startsWith('data:image/png;base64,'));
+
     const prevRes = await rawRequest(port, 'POST', '/api/workshop/preview-cat', { imageBase64: singleCatB64 });
     assert.equal(prevRes.status, 200);
     assert.equal(prevRes.json?.width, 192);
     assert.equal(prevRes.json?.height, 208);
+    assert.ok(typeof prevRes.json?.previewUrl === 'string' && prevRes.json.previewUrl.startsWith('data:image/png;base64,'));
 
     const impSingle = await rawRequest(port, 'POST', '/api/workshop/import-cat', {
       name: '单图对齐猫',
@@ -476,7 +472,7 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
   });
 });
 
-test('阶段 1 架构瘦身零残留校验（Antigravity sidecars 移除、清单净化、嵌入同步与旧钩子 CLI 兼容）', async () => {
+test('架构瘦身零残留与嵌入构建防污染校验（Antigravity sidecars 移除、清单净化、单测脚本不内嵌与旧钩子 CLI 兼容）', async () => {
   const sidecarDir = path.join(REPO_ROOT, 'adapters', 'antigravity', 'sidecars');
   assert.equal(fs.existsSync(sidecarDir), false, 'adapters/antigravity/sidecars 目录必须彻底删除');
 
@@ -492,25 +488,9 @@ test('阶段 1 架构瘦身零残留校验（Antigravity sidecars 移除、清�
     assert.equal(pluginRaw.includes(outdated), false, `plugin.json 不应残留过时描述: ${outdated}`);
   }
 
-  const removedTokens = [
-    'approval-bar', 'btn-approve-allow', 'btn-approve-deny', '/api/approval/',
-    'chk-telemetry', 'showTelemetryBar',
-    'rng-sub-scale', 'subagentScale', 'chk-sub-hud', 'showSubagentHud', 'sub-hud-children',
-    'btn-test-subs', 'btn-clear-subs', '/api/subagents/',
-    'seg-safety-gate', 'safetyGateEnabled', 'pendingApprovals'
-  ];
-  for (const dirRel of ['workshop', path.join('desktop', 'embedded', 'workshop')]) {
-    const dirAbs = path.join(REPO_ROOT, dirRel);
-    if (!fs.existsSync(path.join(dirAbs, 'index.html'))) continue;
-    const src = ['index.html', 'styles.css', 'app.js']
-      .map((f) => fs.readFileSync(path.join(dirAbs, f), 'utf8'))
-      .join('\n');
-    for (const removed of removedTokens) {
-      assert.equal(src.includes(removed), false, `${dirRel} DOM/源码不得残留已移除设置或接口: ${removed}`);
-    }
-  }
+  const embeddedTestFile = path.join(REPO_ROOT, 'desktop', 'embedded', 'workshop', 'test-workshop.mjs');
+  assert.equal(fs.existsSync(embeddedTestFile), false, 'desktop/embedded/workshop 不得内嵌 test-workshop.mjs 单测脚本');
 
-  // 若提供了已构建的二进制，同步验证原生 hook 子命令接收旧版 telemetry/subagent/approval 载荷静默返回 0
   const target = resolveBridgeCommand();
   if (target) {
     const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'meow-hook-compat-'));

@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: 配置 Go 1.23
         uses: actions/setup-go@v5
@@ -37,9 +39,10 @@ jobs:
         with:
           node-version: '22'
 
-      - name: 准备内嵌大黑模板、2.0 极简工坊与图标并运行 Go 单元测试
+      - name: 运行防劣化门禁 2.0、工坊单元测试与 Go 单元测试
         run: |
-          node scripts/prepare-desktop-embed.mjs
+          bash scripts/check-antislop.sh
+          node --test workshop/test-workshop.mjs
           cd desktop
           go vet ./...
           go test -v ./...
@@ -63,8 +66,9 @@ jobs:
           echo "Building macOS MeowPet v${APP_VER}"
           MEOW_APP_VERSION="${APP_VER}" bash scripts/package-macos.sh dist/macos
 
-      - name: 核验双架构通用二进制 (arm64 + x86_64)
+      - name: 核验双架构通用二进制 (arm64 + x86_64) 与嵌入目录纯净度
         run: |
+          bash scripts/check-antislop.sh
           INFO="$(file dist/macos/MeowPet.app/Contents/MacOS/MeowPet)"
           echo "$INFO"
           echo "$INFO" | grep -q "arm64"
@@ -91,6 +95,8 @@ jobs:
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: 配置 Go 1.23
         uses: actions/setup-go@v5
@@ -123,6 +129,12 @@ jobs:
           $env:MEOW_APP_VERSION = $APP_VER
           Write-Host "Resolved Windows MeowPet v$APP_VER"
           node scripts/prepare-desktop-embed.mjs
+
+      - name: 运行防劣化门禁 2.0 与工坊单元测试
+        shell: bash
+        run: |
+          bash scripts/check-antislop.sh
+          node --test workshop/test-workshop.mjs
 
       - name: 生成多分辨率 Windows 图标 (256/64/48/32/16) 与 PE 清单 (.syso)
         shell: powershell
@@ -169,7 +181,7 @@ jobs:
         run: |
           $env:MEOW_STRICT_INTEGRATION = "1"
           $env:MEOW_TEST_BIN = "$PWD\dist\windows\MeowPet.exe"
-          node --test tests/privacy-and-packs.test.mjs tests/bridge-api.test.mjs
+          node --test workshop/test-workshop.mjs tests/privacy-and-packs.test.mjs tests/bridge-api.test.mjs
 
       - name: 打包 Windows 免安装绿色压缩包 (MeowPet-Windows-x64.zip)
         shell: pwsh

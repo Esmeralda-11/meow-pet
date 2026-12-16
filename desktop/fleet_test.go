@@ -60,8 +60,8 @@ func TestCatFleetScalingCornersAndZeroHzConvergence(t *testing.T) {
 			pls = append(pls, pls[0])
 		}
 		fleet.Reconcile(pls, disp, 1.0, func(_, _ string) *SpriteAtlas { return atlas })
-		if len(fleet.Members) != n || fleet.ShouldSoftWarn() != (n > SoftWarnActiveCats) {
-			t.Fatalf("N=%d members=%d softWarn=%v", n, len(fleet.Members), fleet.ShouldSoftWarn())
+		if len(fleet.Members) != n {
+			t.Fatalf("N=%d members=%d", n, len(fleet.Members))
 		}
 		if pm, want := fleet.PrimaryMember(), fmt.Sprintf("fleet-pack/cat-%02d", n/2); pm == nil || pm.Key != want {
 			t.Fatalf("N=%d primary key mismatch: got %+v want %s", n, pm, want)
@@ -191,15 +191,11 @@ func TestNegativeSecondaryDisplayUnplugPerchAndDebouncedSave(t *testing.T) {
 
 	ctrl := NewAppController(17992, true)
 	defer ctrl.QuitApplication()
-	sseCh := make(chan string, 8)
-	ctrl.bridge.sseMu.Lock()
-	ctrl.bridge.sseClients[sseCh] = struct{}{}
-	ctrl.bridge.sseMu.Unlock()
-	if err := ctrl.SavePlacementsSilently([]ActiveCatPlacement{{PackID: "dahei", VariantID: "dahei", Primary: true, DisplayID: "disp-neg", AnchorX: 0.33, AnchorY: 0.88}}); err != nil {
-		t.Fatalf("SavePlacementsSilently failed: %v", err)
+	updatedPlacements := []ActiveCatPlacement{
+		{PackID: "dahei", VariantID: "dahei", Primary: true, DisplayID: "disp-neg", AnchorX: 0.33, AnchorY: 0.88},
 	}
-	if len(sseCh) != 0 {
-		t.Fatalf("SavePlacementsSilently must not emit workshop SSE, got %d messages", len(sseCh))
+	if err := ctrl.SavePlacementsSilently(updatedPlacements); err != nil {
+		t.Fatalf("SavePlacementsSilently failed: %v", err)
 	}
 	if reloaded := ctrl.Store().LoadSettings(); len(reloaded.ActiveCats) != 1 || reloaded.ActiveCats[0].DisplayID != "disp-neg" || math.Abs(reloaded.ActiveCats[0].AnchorX-0.33) > 1e-6 {
 		t.Fatalf("SavePlacementsSilently did not persist updated anchor to disk: %+v", reloaded.ActiveCats)

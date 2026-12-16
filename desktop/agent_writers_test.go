@@ -33,7 +33,9 @@ func TestAllSevenAgentWritersLosslessRoundtripAndRelayZeroPlaceholders(t *testin
 	if len(initSt.Clients) != 8 {
 		t.Fatalf("expected all 8 registered clients visible in Status(), got %d", len(initSt.Clients))
 	}
-	if strings.ContainsAny(initSt.UniversalSnippet, "<>") || !strings.Contains(initSt.UniversalSnippet, "/api/event") || !strings.Contains(initSt.UniversalSnippet, "17935") {
+	if strings.ContainsAny(initSt.UniversalSnippet, "<>") ||
+		!strings.Contains(initSt.UniversalSnippet, "/api/event") ||
+		!strings.Contains(initSt.UniversalSnippet, "17935") {
 		t.Fatalf("UniversalSnippet must contain real port/endpoint and zero <> placeholders: %s", initSt.UniversalSnippet)
 	}
 	for _, c := range initSt.Clients {
@@ -132,7 +134,10 @@ func TestAllSevenAgentWritersLosslessRoundtripAndRelayZeroPlaceholders(t *testin
 	claudeHooks, _ := claudeMerged["hooks"].(map[string]any)
 	for _, ev := range claudeHookEvents {
 		arr, _ := claudeHooks[ev].([]any)
-		wantLen := iff(ev == "PreToolUse", 2, 1)
+		wantLen := 1
+		if ev == "PreToolUse" {
+			wantLen = 2
+		}
 		if len(arr) != wantLen {
 			t.Fatalf("claude %s expected %d matcher items, got %d: %+v", ev, wantLen, len(arr), arr)
 		}
@@ -180,7 +185,9 @@ func TestAllSevenAgentWritersLosslessRoundtripAndRelayZeroPlaceholders(t *testin
 	// 4. OpenCode: JSONC 注释兼容、顶层 "mcp" 结构、AGENTS.md 锚点读写、零 .js 插件、锚点缺失漂移检测与对称卸载
 	ocDir := filepath.Join(tmpHome, ".config", "opencode")
 	_ = os.MkdirAll(ocDir, 0o755)
-	_ = os.WriteFile(filepath.Join(ocDir, "opencode.json"), []byte("// 用户带注释配置\n{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  /* 保留已有服务 */\n  \"mcp\": {\"fetch\": {\"type\": \"local\", \"command\": [\"uvx\", \"mcp-server-fetch\"]}}\n}\n"), 0o644)
+	ocOrig := "// 用户带注释配置\n{\n  \"$schema\": \"https://opencode.ai/config.json\",\n" +
+		"  /* 保留已有服务 */\n  \"mcp\": {\"fetch\": {\"type\": \"local\", \"command\": [\"uvx\", \"mcp-server-fetch\"]}}\n}\n"
+	_ = os.WriteFile(filepath.Join(ocDir, "opencode.json"), []byte(ocOrig), 0o644)
 	_ = os.WriteFile(filepath.Join(ocDir, "AGENTS.md"), []byte("# 团队通用规范\n保持测试纯净。\n"), 0o644)
 	if _, _, err := env.Connect("opencode", false); err != nil {
 		t.Fatalf("connect opencode failed: %v", err)

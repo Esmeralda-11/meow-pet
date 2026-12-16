@@ -18,10 +18,16 @@ function cleanDirExceptGitkeep(dir) {
   }
 }
 
+function shouldExcludeEmbedEntry(name) {
+  if (name === '.DS_Store' || name === 'test-workshop.mjs') return true;
+  const lower = String(name || '').toLowerCase();
+  return lower.includes('test') || lower.includes('.spec.') || lower.endsWith('.md');
+}
+
 function copyTree(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
   for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
-    if (ent.name === '.DS_Store') continue;
+    if (shouldExcludeEmbedEntry(ent.name)) continue;
     const s = path.join(src, ent.name);
     const d = path.join(dst, ent.name);
     if (ent.isDirectory()) {

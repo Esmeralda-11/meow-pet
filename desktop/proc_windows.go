@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -40,5 +41,7 @@ func notifyStartupError(title, msg string) {
 	}
 	if procStartupMessageBoxW.Find() == nil {
 		procStartupMessageBoxW.Call(0, uintptr(unsafe.Pointer(mPtr)), uintptr(unsafe.Pointer(tPtr)), mbIconErrorTopmost)
+		runtime.KeepAlive(mPtr)
+		runtime.KeepAlive(tPtr)
 	}
 }

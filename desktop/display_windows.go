@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -74,6 +75,8 @@ func queryMonitorDpiScale(hMon uintptr) float64 {
 	if hMon != 0 && procGetDpiForMonitor.Find() == nil {
 		var dpiX, dpiY uint32
 		hr, _, _ := procGetDpiForMonitor.Call(hMon, mdtEffectiveDpi, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
+		runtime.KeepAlive(&dpiX)
+		runtime.KeepAlive(&dpiY)
 		if hr == 0 && dpiX >= 72 && dpiX <= 480 {
 			return sanitizeDPIScale(float64(dpiX) / 96.0)
 		}
@@ -92,7 +95,9 @@ func enumMonitorCallback(hMon, _, _, _ uintptr) uintptr {
 	}
 	var mi monitorInfoExW
 	mi.cbSize = uint32(unsafe.Sizeof(mi))
-	if ret, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ret == 0 {
+	ret, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
+	runtime.KeepAlive(&mi)
+	if ret == 0 {
 		return 1
 	}
 	if mi.rcWork.Right <= mi.rcWork.Left || mi.rcWork.Bottom <= mi.rcWork.Top {
@@ -103,7 +108,10 @@ func enumMonitorCallback(hMon, _, _, _ uintptr) uintptr {
 	if devName != "" && procEnumDisplayDevicesW.Find() == nil {
 		var dd displayDeviceW
 		dd.cb = uint32(unsafe.Sizeof(dd))
-		if r, _, _ := procEnumDisplayDevicesW.Call(uintptr(unsafe.Pointer(&mi.szDevice[0])), 0, uintptr(unsafe.Pointer(&dd)), 0); r != 0 {
+		r, _, _ := procEnumDisplayDevicesW.Call(uintptr(unsafe.Pointer(&mi.szDevice[0])), 0, uintptr(unsafe.Pointer(&dd)), 0)
+		runtime.KeepAlive(&mi)
+		runtime.KeepAlive(&dd)
+		if r != 0 {
 			if hwID := cleanWinDeviceID(syscall.UTF16ToString(dd.DeviceID[:])); hwID != "" {
 				dispID = hwID
 			}
@@ -162,7 +170,11 @@ func normalizeWinMonitors(raw []winMonitor) []winMonitor {
 	for i := range out {
 		base := strings.TrimSpace(out[i].ID)
 		if base == "" {
-			base = iff(out[i].Primary, "primary", fmt.Sprintf("display-%d", i+1))
+			if out[i].Primary {
+				base = "primary"
+			} else {
+				base = fmt.Sprintf("display-%d", i+1)
+			}
 		}
 		seen[base]++
 		if seen[base] > 1 {
@@ -178,7 +190,9 @@ func enumerateWinMonitors() []winMonitor {
 	if procEnumDisplayMonitors.Find() != nil {
 		return normalizeWinMonitors(nil)
 	}
-	monEnumOnce.Do(func() { monEnumCallback = syscall.NewCallback(enumMonitorCallback) })
+	monEnumOnce.Do(func() {
+		monEnumCallback = syscall.NewCallback(enumMonitorCallback)
+	})
 	monEnumMu.Lock()
 	monEnumCollected = monEnumCollected[:0]
 	procEnumDisplayMonitors.Call(0, 0, monEnumCallback, 0)
@@ -223,13 +237,16 @@ func findMonitorForPhysPoint(mons []winMonitor, px, py int32) winMonitor {
 			return m
 		}
 	}
-	best, bestDist := mons[0], int64(math.MaxInt64)
+	best := mons[0]
+	bestDist := int64(math.MaxInt64)
 	for _, m := range mons {
 		cx := clampInt(int(px), int(m.Monitor.Left), int(m.Monitor.Right-1))
 		cy := clampInt(int(py), int(m.Monitor.Top), int(m.Monitor.Bottom-1))
-		dx, dy := int64(int(px)-cx), int64(int(py)-cy)
+		dx := int64(int(px) - cx)
+		dy := int64(int(py) - cy)
 		if dist := dx*dx + dy*dy; dist < bestDist || (dist == bestDist && m.Primary) {
-			best, bestDist = m, dist
+			best = m
+			bestDist = dist
 		}
 	}
 	return best
@@ -269,7 +286,9 @@ func getMonitorWorkAreaForPoint(x, y int32) winRect {
 	if hMon != 0 {
 		var mi monitorInfo
 		mi.cbSize = uint32(unsafe.Sizeof(mi))
-		if ret, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ret != 0 && mi.rcWork.Right > mi.rcWork.Left && mi.rcWork.Bottom > mi.rcWork.Top {
+		ret, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
+		runtime.KeepAlive(&mi)
+		if ret != 0 && mi.rcWork.Right > mi.rcWork.Left && mi.rcWork.Bottom > mi.rcWork.Top {
 			return mi.rcWork
 		}
 	}
@@ -291,7 +310,8 @@ func reconcileTopBarsByDisplay(
 		if mon, rc, ok := ownerMonitor(fg, mons); ok {
 			fgMonID = mon.ID
 			if bar, valid := inspect(fg, rc, mon); valid {
-				nextBars[mon.ID], nextHwnds[mon.ID] = bar, fg
+				nextBars[mon.ID] = bar
+				nextHwnds[mon.ID] = fg
 			}
 		}
 	}
@@ -305,7 +325,8 @@ func reconcileTopBarsByDisplay(
 		}
 		if owner, rc, ok := ownerMonitor(prev, mons); ok && owner.ID == m.ID {
 			if bar, valid := inspect(prev, rc, m); valid {
-				nextBars[m.ID], nextHwnds[m.ID] = bar, prev
+				nextBars[m.ID] = bar
+				nextHwnds[m.ID] = prev
 			}
 		}
 	}
@@ -318,6 +339,7 @@ func isOwnProcessWindow(hwnd uintptr, selfPID uint32) bool {
 	}
 	var pid uint32
 	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	runtime.KeepAlive(&pid)
 	return pid != 0 && pid == selfPID
 }
 
@@ -355,7 +377,11 @@ func getWindowClassName(hwnd uintptr) string {
 	}
 	var buf [128]uint16
 	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	return iff(n == 0, "", syscall.UTF16ToString(buf[:n]))
+	runtime.KeepAlive(&buf)
+	if n == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:n])
 }
 
 func isWindowCloaked(hwnd uintptr) bool {
@@ -364,6 +390,7 @@ func isWindowCloaked(hwnd uintptr) bool {
 	}
 	var cloaked uint32
 	hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaCloaked, uintptr(unsafe.Pointer(&cloaked)), uintptr(unsafe.Sizeof(cloaked)))
+	runtime.KeepAlive(&cloaked)
 	return hr == 0 && cloaked != 0
 }
 
@@ -373,11 +400,14 @@ func getVisibleWindowFrameRect(hwnd uintptr) (winRect, bool) {
 		return rc, false
 	}
 	if procDwmGetWindowAttribute.Find() == nil {
-		if hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&rc)), uintptr(unsafe.Sizeof(rc))); hr == 0 && rc.Right > rc.Left && rc.Bottom > rc.Top {
+		hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&rc)), uintptr(unsafe.Sizeof(rc)))
+		runtime.KeepAlive(&rc)
+		if hr == 0 && rc.Right > rc.Left && rc.Bottom > rc.Top {
 			return rc, true
 		}
 	}
 	ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	runtime.KeepAlive(&rc)
 	if ret == 0 || rc.Right <= rc.Left || rc.Bottom <= rc.Top {
 		return winRect{}, false
 	}

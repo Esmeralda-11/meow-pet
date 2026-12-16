@@ -13,16 +13,32 @@ static CGImageRef gShadowCGImage = NULL;
 static CGImageRef gParticleCGImages[4] = {NULL, NULL, NULL, NULL};
 
 static CGImageRef meowCreatePremulCGImage(const uint8_t *rgba, int w, int h) {
-    if (!rgba || w <= 0 || h <= 0) return NULL;
+    if (!rgba || w <= 0 || h <= 0) {
+        return NULL;
+    }
     CFDataRef data = CFDataCreate(kCFAllocatorDefault, rgba, (CFIndex)(w * h * 4));
-    if (!data) return NULL;
+    if (!data) {
+        return NULL;
+    }
     CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
     CFRelease(data);
-    if (!provider) return NULL;
+    if (!provider) {
+        return NULL;
+    }
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGImageRef img = CGImageCreate((size_t)w, (size_t)h, 8, 32, (size_t)(w * 4), cs,
-                                   (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big),
-                                   provider, NULL, true, kCGRenderingIntentDefault);
+    CGImageRef img = CGImageCreate(
+        (size_t)w,
+        (size_t)h,
+        8,
+        32,
+        (size_t)(w * 4),
+        cs,
+        (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big),
+        provider,
+        NULL,
+        true,
+        kCGRenderingIntentDefault
+    );
     CGColorSpaceRelease(cs);
     CGDataProviderRelease(provider);
     return img;
@@ -158,7 +174,10 @@ const void *meowDarwinSharedParticleImage(int kind) {
 @public
     uint64_t _atlasID;
     CGImageRef _sheet;
-    int _cols, _rows, _cellW, _cellH;
+    int _cols;
+    int _rows;
+    int _cellW;
+    int _cellH;
     CGImageRef *_cells;
 }
 - (instancetype)initWithID:(uint64_t)aid sheet:(CGImageRef)sheet cols:(int)cols rows:(int)rows cellW:(int)cw cellH:(int)ch;
@@ -182,9 +201,19 @@ const void *meowDarwinSharedParticleImage(int kind) {
 }
 
 - (CGImageRef)cellImageLockedAtRow:(int)row col:(int)col {
-    if (!_sheet || !_cells) return NULL;
-    if (row < 0) row = 0; else if (row >= _rows) row = _rows - 1;
-    if (col < 0) col = 0; else if (col >= _cols) col = _cols - 1;
+    if (!_sheet || !_cells) {
+        return NULL;
+    }
+    if (row < 0) {
+        row = 0;
+    } else if (row >= _rows) {
+        row = _rows - 1;
+    }
+    if (col < 0) {
+        col = 0;
+    } else if (col >= _cols) {
+        col = _cols - 1;
+    }
     int idx = row * _cols + col;
     if (!_cells[idx]) {
         if (_cols == 1 && _rows == 1) {
@@ -201,7 +230,9 @@ const void *meowDarwinSharedParticleImage(int kind) {
     if (_cells) {
         int total = _cols * _rows;
         for (int i = 0; i < total; i++) {
-            if (_cells[i]) CGImageRelease(_cells[i]);
+            if (_cells[i]) {
+                CGImageRelease(_cells[i]);
+            }
         }
         free(_cells);
         _cells = NULL;
@@ -215,14 +246,25 @@ const void *meowDarwinSharedParticleImage(int kind) {
 @end
 
 void meowDarwinUploadAtlas(uint64_t atlasID, const void *premulRGBA, int imgW, int imgH, int cols, int rows, int cellW, int cellH) {
-    if (atlasID == 0 || !premulRGBA || imgW <= 0 || imgH <= 0) return;
+    if (atlasID == 0 || !premulRGBA || imgW <= 0 || imgH <= 0) {
+        return;
+    }
     CGImageRef sheet = meowCreatePremulCGImage((const uint8_t *)premulRGBA, imgW, imgH);
-    if (!sheet) return;
-    MeowGPUAtlas *atlas = [[MeowGPUAtlas alloc] initWithID:atlasID sheet:sheet cols:cols rows:rows cellW:cellW cellH:cellH];
+    if (!sheet) {
+        return;
+    }
+    MeowGPUAtlas *atlas = [[MeowGPUAtlas alloc] initWithID:atlasID
+                                                     sheet:sheet
+                                                      cols:cols
+                                                      rows:rows
+                                                     cellW:cellW
+                                                     cellH:cellH];
     CGImageRelease(sheet);
     id replaced = nil;
     os_unfair_lock_lock(&gAtlasLock);
-    if (!gAtlasTable) gAtlasTable = [NSMutableDictionary dictionaryWithCapacity:16];
+    if (!gAtlasTable) {
+        gAtlasTable = [NSMutableDictionary dictionaryWithCapacity:16];
+    }
     NSNumber *key = @(atlasID);
     replaced = gAtlasTable[key];
     gAtlasTable[key] = atlas;
@@ -231,7 +273,9 @@ void meowDarwinUploadAtlas(uint64_t atlasID, const void *premulRGBA, int imgW, i
 }
 
 void meowDarwinReleaseAtlas(uint64_t atlasID) {
-    if (atlasID == 0) return;
+    if (atlasID == 0) {
+        return;
+    }
     id doomed = nil;
     os_unfair_lock_lock(&gAtlasLock);
     if (gAtlasTable) {
@@ -255,18 +299,28 @@ void meowDarwinReleaseAllAtlases(void) {
 }
 
 const void *meowDarwinLookupAtlasCell(uint64_t atlasID, int row, int col) {
-    if (atlasID == 0) return NULL;
+    if (atlasID == 0) {
+        return NULL;
+    }
     os_unfair_lock_lock(&gAtlasLock);
     MeowGPUAtlas *atlas = gAtlasTable ? gAtlasTable[@(atlasID)] : nil;
     CGImageRef img = atlas ? [atlas cellImageLockedAtRow:row col:col] : NULL;
-    if (img) CGImageRetain(img);
+    if (img) {
+        CGImageRetain(img);
+    }
     os_unfair_lock_unlock(&gAtlasLock);
-    return img ? (const void *)CFAutorelease(img) : NULL;
+    return (const void *)img;
 }
 
 int meowDarwinGetAtlasGrid(uint64_t atlasID, int *outCols, int *outRows, int *outCellW, int *outCellH) {
-    if (atlasID == 0) return 0;
-    int ok = 0, cols = 0, rows = 0, cw = 0, ch = 0;
+    if (atlasID == 0) {
+        return 0;
+    }
+    int ok = 0;
+    int cols = 0;
+    int rows = 0;
+    int cw = 0;
+    int ch = 0;
     os_unfair_lock_lock(&gAtlasLock);
     MeowGPUAtlas *atlas = gAtlasTable ? gAtlasTable[@(atlasID)] : nil;
     if (atlas) {
@@ -278,10 +332,18 @@ int meowDarwinGetAtlasGrid(uint64_t atlasID, int *outCols, int *outRows, int *ou
     }
     os_unfair_lock_unlock(&gAtlasLock);
     if (ok) {
-        if (outCols) *outCols = cols;
-        if (outRows) *outRows = rows;
-        if (outCellW) *outCellW = cw;
-        if (outCellH) *outCellH = ch;
+        if (outCols) {
+            *outCols = cols;
+        }
+        if (outRows) {
+            *outRows = rows;
+        }
+        if (outCellW) {
+            *outCellW = cw;
+        }
+        if (outCellH) {
+            *outCellH = ch;
+        }
     }
     return ok;
 }

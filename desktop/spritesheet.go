@@ -1299,12 +1299,12 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 			pack.Variants = append(pack.Variants, newVar)
 		}
 		if pTitle := strings.TrimSpace(req.PackName); pTitle != "" && (rawPackID == "" || rawPackID == "__new__") {
-			pack.Name, pack.SlotLabel = pTitle, pTitle
+			pack.Name = pTitle
 		}
 		pack.DefaultVariant = firstNonEmpty(pack.DefaultVariant, varID)
 	} else {
 		pTitle := firstNonEmpty(req.PackName, "我的猫咪")
-		pack = PetPack{ID: packID, Name: pTitle, SlotLabel: pTitle, Type: "sprite", DefaultVariant: varID, Variants: []PetVariant{newVar}}
+		pack = PetPack{ID: packID, Name: pTitle, Type: "sprite", DefaultVariant: varID, Variants: []PetVariant{newVar}}
 	}
 	if err := atomicWriteJSON(pjson, pack.StrippedForDisk()); err != nil {
 		return PetPack{}, PetVariant{}, err
@@ -1401,7 +1401,8 @@ func extractPosesFromSheet(sheet *image.NRGBA, v PetVariant) map[string]*image.N
 	out["hold"] = pick([][2]int{{4, 5}, {4, 6}, {4, 2}}, false)
 	out["tilt"] = pick([][2]int{{5, 1}, {5, 0}}, false)
 
-	legacyFull8x11 := (v.Layout == "codex-v2-8x11" || v.Layout == "") && v.WalkFrames == 0 && v.YarnFrames == 0 && v.GazeDirs == 0 && v.JumpFrames == 0 && rows >= 11
+	legacyFull8x11 := (v.Layout == "codex-v2-8x11" || v.Layout == "") &&
+		v.WalkFrames == 0 && v.YarnFrames == 0 && v.GazeDirs == 0 && v.JumpFrames == 0 && rows >= 11
 	walkExtractN := 4
 	if (v.WalkFrames >= 5 || legacyFull8x11) && cols >= 8 {
 		walkExtractN = 8

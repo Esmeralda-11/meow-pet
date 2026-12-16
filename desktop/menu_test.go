@@ -24,14 +24,12 @@ func buildMenuTestPacks(totalExtra int) []PetPack {
 		{
 			ID:             "dahei",
 			Name:           "大黑模板",
-			SlotLabel:      "内置同伴",
 			DefaultVariant: "dahei",
 			Variants:       []PetVariant{{ID: "dahei", Name: "大黑"}},
 		},
 		{
 			ID:             "my-cats",
 			Name:           "我的猫咪",
-			SlotLabel:      "我的猫窝",
 			DefaultVariant: "cat-01",
 			Variants:       customVars,
 		},
@@ -61,7 +59,7 @@ func countPrimaryPlacements(list []ActiveCatPlacement) (int, string) {
 
 func TestTrayMenuSingleCatAntiZeroAndDynamicItems(t *testing.T) {
 	packs := buildMenuTestPacks(3)
-	st := DefaultSettings()
+	st := DefaultPetSettings()
 	// Duplicate entry must deduplicate to 1 active cat.
 	st.ActiveCats = []ActiveCatPlacement{
 		{PackID: "dahei", VariantID: "dahei", Primary: true, AnchorX: 0.90, AnchorY: 1.0},
@@ -151,7 +149,7 @@ func TestTrayMenuMultiCatAndBeyondEightNoHardCap(t *testing.T) {
 	}
 
 	for _, activeN := range []int{3, 9, 12} {
-		st := DefaultSettings()
+		st := DefaultPetSettings()
 		st.ActiveCats = make([]ActiveCatPlacement, 0, activeN)
 		wantPrimaryKey := CatKey(allKeys[1].pid, allKeys[1].vid)
 		wantPrimaryName := allKeys[1].name
@@ -212,7 +210,7 @@ func TestPlacementHelpersUnlimitedTogglePrimaryTransferAndHiddenWake(t *testing.
 	}
 
 	// Single cat on desk cannot be removed by toggle or RemoveActiveCatPlacement.
-	st := DefaultSettings()
+	st := DefaultPetSettings()
 	if afterRefuse, wakeRefuse, changedRefuse := ToggleActiveCatPlacement(st, "dahei", "dahei"); changedRefuse || wakeRefuse || len(afterRefuse) != 1 {
 		t.Fatalf("expected sole cat toggle-off to be blocked, got len=%d wake=%v changed=%v", len(afterRefuse), wakeRefuse, changedRefuse)
 	}
@@ -278,7 +276,7 @@ func TestPlacementHelpersUnlimitedTogglePrimaryTransferAndHiddenWake(t *testing.
 
 func TestBuildCatContextMenuItemsDifferentiation(t *testing.T) {
 	packs := buildMenuTestPacks(3)
-	stSingle := DefaultSettings()
+	stSingle := DefaultPetSettings()
 	snapSingle := AppStateSnapshot{Settings: stSingle, Packs: packs}
 
 	// 1) Single-cat right-click menu: no set_primary, no remove_cat, no duplicate reset_pos.
@@ -304,7 +302,7 @@ func TestBuildCatContextMenuItemsDifferentiation(t *testing.T) {
 	}
 
 	// 2) Multi-cat right-click on PRIMARY cat: no set_primary, has remove_cat & reset_pos.
-	stMulti := DefaultSettings()
+	stMulti := DefaultPetSettings()
 	stMulti.ActiveCats = []ActiveCatPlacement{
 		{PackID: "dahei", VariantID: "dahei", Primary: true, AnchorX: 0.90, AnchorY: 1.0},
 		{PackID: "my-cats", VariantID: "cat-01", Primary: false, AnchorX: 0.72, AnchorY: 1.0},

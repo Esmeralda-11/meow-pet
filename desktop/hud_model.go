@@ -42,14 +42,42 @@ type HUDAttentionPalette struct {
 func MorandiAttentionPalette(alertLevel string, isDark bool) HUDAttentionPalette {
 	if strings.EqualFold(strings.TrimSpace(alertLevel), "terracotta") {
 		if isDark {
-			return HUDAttentionPalette{true, "terracotta", HUDColorRGB{0x2D, 0x1E, 0x1D}, HUDColorRGB{0xD4, 0x7A, 0x72}, HUDColorRGB{0xE0, 0x89, 0x80}, HUDColorRGB{0xF5, 0xE8, 0xE7}}
+			return HUDAttentionPalette{
+				IsDark:     true,
+				AlertLevel: "terracotta",
+				Bg:         HUDColorRGB{0x2D, 0x1E, 0x1D},
+				Border:     HUDColorRGB{0xD4, 0x7A, 0x72},
+				Dot:        HUDColorRGB{0xE0, 0x89, 0x80},
+				Text:       HUDColorRGB{0xF5, 0xE8, 0xE7},
+			}
 		}
-		return HUDAttentionPalette{false, "terracotta", HUDColorRGB{0xFC, 0xF3, 0xF2}, HUDColorRGB{0xA6, 0x52, 0x52}, HUDColorRGB{0xC8, 0x5A, 0x4A}, HUDColorRGB{0x33, 0x1B, 0x1A}}
+		return HUDAttentionPalette{
+			IsDark:     false,
+			AlertLevel: "terracotta",
+			Bg:         HUDColorRGB{0xFC, 0xF3, 0xF2},
+			Border:     HUDColorRGB{0xA6, 0x52, 0x52},
+			Dot:        HUDColorRGB{0xC8, 0x5A, 0x4A},
+			Text:       HUDColorRGB{0x33, 0x1B, 0x1A},
+		}
 	}
 	if isDark {
-		return HUDAttentionPalette{true, "amber", HUDColorRGB{0x2B, 0x22, 0x18}, HUDColorRGB{0xD9, 0x9B, 0x52}, HUDColorRGB{0xE5, 0xA9, 0x5C}, HUDColorRGB{0xF4, 0xEC, 0xE2}}
+		return HUDAttentionPalette{
+			IsDark:     true,
+			AlertLevel: "amber",
+			Bg:         HUDColorRGB{0x2B, 0x22, 0x18},
+			Border:     HUDColorRGB{0xD9, 0x9B, 0x52},
+			Dot:        HUDColorRGB{0xE5, 0xA9, 0x5C},
+			Text:       HUDColorRGB{0xF4, 0xEC, 0xE2},
+		}
 	}
-	return HUDAttentionPalette{false, "amber", HUDColorRGB{0xFD, 0xF7, 0xEF}, HUDColorRGB{0xB8, 0x73, 0x2E}, HUDColorRGB{0xD9, 0x8A, 0x36}, HUDColorRGB{0x2E, 0x24, 0x19}}
+	return HUDAttentionPalette{
+		IsDark:     false,
+		AlertLevel: "amber",
+		Bg:         HUDColorRGB{0xFD, 0xF7, 0xEF},
+		Border:     HUDColorRGB{0xB8, 0x73, 0x2E},
+		Dot:        HUDColorRGB{0xD9, 0x8A, 0x36},
+		Text:       HUDColorRGB{0x2E, 0x24, 0x19},
+	}
 }
 
 type HUDBuildOptions struct {
@@ -73,7 +101,10 @@ type HUDViewModel struct {
 
 func unlockHintForPlatform(platform string) string {
 	p := firstNonEmpty(strings.ToLower(strings.TrimSpace(platform)), runtime.GOOS)
-	return iff(p == "windows", HUDUnlockHintWindows, HUDUnlockHintDarwin)
+	if p == "windows" {
+		return HUDUnlockHintWindows
+	}
+	return HUDUnlockHintDarwin
 }
 
 func collapseSpaces(s string) string { return strings.Join(strings.Fields(strings.TrimSpace(s)), " ") }
@@ -104,12 +135,23 @@ func BuildHUDViewModel(rs RenderSnapshot, opts HUDBuildOptions) HUDViewModel {
 		if bubble == "" {
 			return HUDViewModel{Mode: HUDModeNone, ClickThrough: true, PillDot: pillDot}
 		}
-		return HUDViewModel{Mode: HUDModeNormal, Visible: true, ShowBubble: true, ClickThrough: true, BubbleText: bubble, PillDot: pillDot}
+		return HUDViewModel{
+			Mode:         HUDModeNormal,
+			Visible:      true,
+			ShowBubble:   true,
+			ClickThrough: true,
+			BubbleText:   bubble,
+			PillDot:      pillDot,
+		}
 	}
 
 	if rs.Attention.Visible || normSt == "ATTENTION" {
 		pal := MorandiAttentionPalette(rs.Attention.AlertLevel, opts.IsDark)
-		rawBody := firstNonEmpty(collapseSpaces(rs.Attention.Summary), collapseSpaces(rs.SpeechText), "等待你在终端或编辑器中确认操作")
+		rawBody := firstNonEmpty(
+			collapseSpaces(rs.Attention.Summary),
+			collapseSpaces(rs.SpeechText),
+			"等待你在终端或编辑器中确认操作",
+		)
 		body := clipCompanionRunes(rawBody, HUDMaxBodyRunes)
 		if opts.FallbackRev > 0 && opts.FallbackRev == rs.Attention.Revision && !opts.Now.IsZero() && opts.Now.Before(opts.FallbackUntil) {
 			body = HUDFallbackNoticeText
@@ -121,14 +163,29 @@ func BuildHUDViewModel(rs RenderSnapshot, opts HUDBuildOptions) HUDViewModel {
 		}
 		animating, prog := false, 1.0
 		if opts.HasEntrance && opts.EntranceElapsed >= 0 && opts.EntranceElapsed < HUDEntranceDuration {
-			animating, prog = true, clampFloat(float64(opts.EntranceElapsed)/float64(HUDEntranceDuration), 0.0, 1.0)
+			animating = true
+			prog = clampFloat(float64(opts.EntranceElapsed)/float64(HUDEntranceDuration), 0.0, 1.0)
+		}
+		unlockHint := ""
+		if locked {
+			unlockHint = unlockHintForPlatform(opts.Platform)
 		}
 		return HUDViewModel{
-			Mode: HUDModeAttention, Visible: true, ShowAttention: true,
-			ShowCloseButton: !locked && !collapsed, CollapsedToPill: collapsed, ClickThrough: locked,
-			Animating: animating, EntranceProgress: prog, Revision: rs.Attention.Revision,
-			AlertLevel: pal.AlertLevel, Title: formatAttentionTitle(rs.Attention), Body: body,
-			UnlockHint: iff(locked, unlockHintForPlatform(opts.Platform), ""), Palette: pal, PillDot: pal.Dot,
+			Mode:             HUDModeAttention,
+			Visible:          true,
+			ShowAttention:    true,
+			ShowCloseButton:  !locked && !collapsed,
+			CollapsedToPill:  collapsed,
+			ClickThrough:     locked,
+			Animating:        animating,
+			EntranceProgress: prog,
+			Revision:         rs.Attention.Revision,
+			AlertLevel:       pal.AlertLevel,
+			Title:            formatAttentionTitle(rs.Attention),
+			Body:             body,
+			UnlockHint:       unlockHint,
+			Palette:          pal,
+			PillDot:          pal.Dot,
 		}
 	}
 
@@ -143,25 +200,40 @@ func BuildHUDViewModel(rs RenderSnapshot, opts HUDBuildOptions) HUDViewModel {
 	}
 	if bubbleText != "" {
 		return HUDViewModel{
-			Mode: HUDModeNormal, Visible: true, ShowBubble: true, ShowBubbleDot: hasWorkStatus,
-			ClickThrough: true, BubbleText: bubbleText, PillDot: pillDot,
+			Mode:          HUDModeNormal,
+			Visible:       true,
+			ShowBubble:    true,
+			ShowBubbleDot: hasWorkStatus,
+			ClickThrough:  true,
+			BubbleText:    bubbleText,
+			PillDot:       pillDot,
 		}
 	}
 	showPill := st.ShowStatusPill || hasWorkStatus
-	pillText := iff(showPill, clipCompanionRunes(firstNonEmpty(strings.TrimSpace(rs.Badge), defaultBadgeForStatus(normSt)), 18), "")
+	pillText := ""
+	if showPill {
+		pillText = clipCompanionRunes(firstNonEmpty(strings.TrimSpace(rs.Badge), defaultBadgeForStatus(normSt)), 18)
+	}
 	if pillText == "" {
 		return HUDViewModel{Mode: HUDModeNone, ClickThrough: true, PillDot: pillDot}
 	}
 	return HUDViewModel{
-		Mode: HUDModeNormal, Visible: true, ShowPill: true,
-		ClickThrough: true, PillText: pillText, PillDot: pillDot,
+		Mode:         HUDModeNormal,
+		Visible:      true,
+		ShowPill:     true,
+		ClickThrough: true,
+		PillText:     pillText,
+		PillDot:      pillDot,
 	}
 }
 
 type HUDChimeGate struct{ lastChimedRev uint64 }
 
 func (g *HUDChimeGate) ShouldPlay(rs RenderSnapshot) bool {
-	if !rs.Settings.GeekCompanionEnabled || !rs.Settings.SoundOn || !rs.ShouldChime || !rs.Attention.Visible || rs.Attention.Revision == 0 || rs.Attention.Revision == g.lastChimedRev {
+	if !rs.Settings.GeekCompanionEnabled || !rs.Settings.SoundOn || !rs.ShouldChime || !rs.Attention.Visible {
+		return false
+	}
+	if rs.Attention.Revision == 0 || rs.Attention.Revision == g.lastChimedRev {
 		return false
 	}
 	g.lastChimedRev = rs.Attention.Revision
@@ -180,7 +252,9 @@ func (t *HUDTracker) NotifyActivateFailed(revision uint64, now time.Time) {
 	if revision == 0 {
 		return
 	}
-	now = iff(now.IsZero(), time.Now(), now)
+	if now.IsZero() {
+		now = time.Now()
+	}
 	t.mu.Lock()
 	t.fallbackRev, t.fallbackUntil, t.fallbackActive = revision, now.Add(HUDFallbackTipDuration), true
 	t.mu.Unlock()
@@ -207,7 +281,9 @@ func (t *HUDTracker) PollDue(rs RenderSnapshot, now time.Time) bool {
 }
 
 func (t *HUDTracker) Eval(rs RenderSnapshot, now time.Time, platform string, isDark bool) (HUDViewModel, bool, bool) {
-	now = iff(now.IsZero(), time.Now(), now)
+	if now.IsZero() {
+		now = time.Now()
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -237,9 +313,14 @@ func (t *HUDTracker) Eval(rs RenderSnapshot, now time.Time, platform string, isD
 	}
 
 	vm := BuildHUDViewModel(rs, HUDBuildOptions{
-		Now: now, FallbackUntil: t.fallbackUntil, Platform: platform,
-		IsDark: isDark, HasEntrance: hasEntrance,
-		LockedDuration: lockedDur, EntranceElapsed: entranceElapsed, FallbackRev: t.fallbackRev,
+		Now:             now,
+		FallbackUntil:   t.fallbackUntil,
+		Platform:        platform,
+		IsDark:          isDark,
+		HasEntrance:     hasEntrance,
+		LockedDuration:  lockedDur,
+		EntranceElapsed: entranceElapsed,
+		FallbackRev:     t.fallbackRev,
 	})
 	t.lockCollapsed = vm.CollapsedToPill
 	return vm, t.chimeGate.ShouldPlay(rs), triggerEntrance
@@ -270,11 +351,35 @@ type HUDPlacement struct {
 }
 
 func ComputeHUDPlacement(in HUDPlacementInput) HUDPlacement {
-	baseline := iff(in.IsAttention, HUDAttentionHeadroomPt, HUDNormalHeadroomPt)
-	w := iff(in.Width > 0, in.Width, iff(in.IsAttention, 210.0, 160.0))
-	h := iff(in.Height > 0, in.Height, iff(in.IsAttention, 76.0, 38.0))
+	baseline := HUDNormalHeadroomPt
+	if in.IsAttention {
+		baseline = HUDAttentionHeadroomPt
+	}
+	w := in.Width
+	if w <= 0 {
+		if in.IsAttention {
+			w = 210.0
+		} else {
+			w = 160.0
+		}
+	}
+	h := in.Height
+	if h <= 0 {
+		if in.IsAttention {
+			h = 76.0
+		} else {
+			h = 38.0
+		}
+	}
 	wl, wt := in.WorkLeft, in.WorkTop
-	wr, wb := iff(in.WorkRight > wl, in.WorkRight, wl+1440.0), iff(in.WorkBottom > wt, in.WorkBottom, wt+860.0)
+	wr := wl + 1440.0
+	if in.WorkRight > wl {
+		wr = in.WorkRight
+	}
+	wb := wt + 860.0
+	if in.WorkBottom > wt {
+		wb = in.WorkBottom
+	}
 	catL, catR := in.CatLeft, in.CatRight
 	if catR <= catL {
 		catL, catR = in.HeadX-48.0, in.HeadX+48.0
@@ -368,17 +473,45 @@ func ResolveHostActivationTargets(att AttentionCardState) HostActivationTargets 
 		cid = normalizeCompanionClientID(cid)
 	}
 	clientMap := map[string][2][]string{
-		"cursor": {{"com.todesktop.230313mzl4w4u92", "com.cursor.Cursor"}, {"Cursor.exe"}}, "antigravity": {{"com.google.antigravity", "com.antigravity.app"}, {"Antigravity.exe"}},
-		"qoder": {{"com.qoder.app", "com.qoder.ide", "com.alibaba.qoder"}, {"Qoder.exe"}}, "workbuddy": {{"com.tencent.workbuddy", "com.workbuddy.app"}, {"WorkBuddy.exe"}},
-		"doubao": {{"com.bot.pc.doubao", "com.bytedance.doubao"}, {"Doubao.exe"}}, "claude-code": {{"com.anthropic.claudefordesktop"}, {"Claude.exe"}},
-		"codex": {{"com.openai.codex"}, {"Codex.exe"}}, "opencode": {{"ai.opencode.app"}, {"OpenCode.exe"}},
+		"cursor":      {{"com.todesktop.230313mzl4w4u92", "com.cursor.Cursor"}, {"Cursor.exe"}},
+		"antigravity": {{"com.google.antigravity", "com.antigravity.app"}, {"Antigravity.exe"}},
+		"qoder":       {{"com.qoder.app", "com.qoder.ide", "com.alibaba.qoder"}, {"Qoder.exe"}},
+		"workbuddy":   {{"com.tencent.workbuddy", "com.workbuddy.app"}, {"WorkBuddy.exe"}},
+		"doubao":      {{"com.bot.pc.doubao", "com.bytedance.doubao"}, {"Doubao.exe"}},
+		"claude-code": {{"com.anthropic.claudefordesktop"}, {"Claude.exe"}},
+		"codex":       {{"com.openai.codex"}, {"Codex.exe"}},
+		"opencode":    {{"ai.opencode.app"}, {"OpenCode.exe"}},
 	}
 	if pair, ok := clientMap[cid]; ok {
 		add(&out.DarwinBundleIDs, seenMac, pair[0]...)
 		add(&out.WindowsExes, seenWin, pair[1]...)
 		if cid == "claude-code" || cid == "codex" || cid == "opencode" {
-			add(&out.DarwinBundleIDs, seenMac, "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "com.github.wez.wezterm", "com.apple.Terminal", "com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.google.antigravity", "com.qoder.ide")
-			add(&out.WindowsExes, seenWin, "WindowsTerminal.exe", "wt.exe", "pwsh.exe", "powershell.exe", "cmd.exe", "Code.exe", "Cursor.exe", "Antigravity.exe", "Qoder.exe")
+			add(
+				&out.DarwinBundleIDs,
+				seenMac,
+				"com.googlecode.iterm2",
+				"dev.warp.Warp-Stable",
+				"com.mitchellh.ghostty",
+				"com.github.wez.wezterm",
+				"com.apple.Terminal",
+				"com.microsoft.VSCode",
+				"com.todesktop.230313mzl4w4u92",
+				"com.google.antigravity",
+				"com.qoder.ide",
+			)
+			add(
+				&out.WindowsExes,
+				seenWin,
+				"WindowsTerminal.exe",
+				"wt.exe",
+				"pwsh.exe",
+				"powershell.exe",
+				"cmd.exe",
+				"Code.exe",
+				"Cursor.exe",
+				"Antigravity.exe",
+				"Qoder.exe",
+			)
 		}
 	}
 	return out

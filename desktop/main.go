@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-const companionSSEThrottle = 120 * time.Millisecond
-
 type AppController struct {
 	mu              sync.Mutex
 	store           *PackStore
@@ -32,9 +30,6 @@ type AppController struct {
 	overlay         *OverlayHost
 	timerMu         sync.Mutex
 	watchdogTimer   *time.Timer
-	sseTimer        *time.Timer
-	lastCompSSEAt   time.Time
-	pendingCompSSE  *CompanionSnapshot
 	quitCh          chan struct{}
 	once            sync.Once
 }
@@ -172,7 +167,7 @@ func (c *AppController) onWatchdogTick(gen uint64) {
 		c.mu.Unlock()
 		return
 	}
-	snap, nextAt, changed := c.companion.Advance(time.Time{}, c.settings.GeekCompanionEnabled, c.settings.SoundOn)
+	_, nextAt, changed := c.companion.Advance(time.Time{}, c.settings.GeekCompanionEnabled, c.settings.SoundOn)
 	c.watchdogGen++
 	nextGen := c.watchdogGen
 	c.mu.Unlock()
@@ -180,43 +175,7 @@ func (c *AppController) onWatchdogTick(gen uint64) {
 	c.armWatchdogOutsideLock(nextGen, nextAt)
 	if changed {
 		c.syncOverlay()
-		c.emitCompanionSSE(snap)
 	}
-}
-
-func (c *AppController) emitCompanionSSE(snap CompanionSnapshot) {
-	if c.bridge == nil {
-		return
-	}
-	isWorking := snap.Status == "WORKING" || snap.Status == "READING" || snap.Status == "CODING" || snap.Status == "THINKING"
-	now := time.Now()
-	c.timerMu.Lock()
-	if !isWorking || c.lastCompSSEAt.IsZero() || now.Sub(c.lastCompSSEAt) >= companionSSEThrottle {
-		if c.sseTimer != nil {
-			c.sseTimer.Stop()
-			c.sseTimer = nil
-		}
-		c.pendingCompSSE = nil
-		c.lastCompSSEAt = now
-		c.timerMu.Unlock()
-		c.bridge.BroadcastSSE("companion", snap)
-		return
-	}
-	cp := snap
-	c.pendingCompSSE = &cp
-	if c.sseTimer == nil {
-		wait := companionSSEThrottle - now.Sub(c.lastCompSSEAt)
-		c.sseTimer = time.AfterFunc(wait, func() {
-			c.timerMu.Lock()
-			pending := c.pendingCompSSE
-			c.pendingCompSSE, c.sseTimer, c.lastCompSSEAt = nil, nil, time.Now()
-			c.timerMu.Unlock()
-			if pending != nil && c.bridge != nil {
-				c.bridge.BroadcastSSE("companion", *pending)
-			}
-		})
-	}
-	c.timerMu.Unlock()
 }
 
 func (c *AppController) CheckCareReminders(now time.Time) string {
@@ -230,12 +189,11 @@ func (c *AppController) CheckCareReminders(now time.Time) string {
 			c.lastBedtimeDate, msg = today, "夜深啦喵～早点保存进度去休息吧，明天我再陪你继续！"
 		}
 	}
-	var snap CompanionSnapshot
 	var nextAt time.Time
 	var changed bool
 	var gen uint64
 	if msg != "" {
-		snap, nextAt, changed = c.companion.PushCare(msg, c.settings.ShowSpeechBubble)
+		_, nextAt, changed = c.companion.PushCare(msg, c.settings.ShowSpeechBubble)
 		c.watchdogGen++
 		gen = c.watchdogGen
 	}
@@ -244,21 +202,9 @@ func (c *AppController) CheckCareReminders(now time.Time) string {
 		c.armWatchdogOutsideLock(gen, nextAt)
 		if changed {
 			c.syncOverlay()
-			c.emitCompanionSSE(snap)
 		}
 	}
 	return msg
-}
-
-func (c *AppController) ClearCareSpeech() {
-	c.mu.Lock()
-	snap, nextAt := c.companion.ClearCare()
-	c.watchdogGen++
-	gen := c.watchdogGen
-	c.mu.Unlock()
-	c.armWatchdogOutsideLock(gen, nextAt)
-	c.syncOverlay()
-	c.emitCompanionSSE(snap)
 }
 
 func (c *AppController) ListenPort() int          { return c.port }
@@ -317,19 +263,16 @@ func (c *AppController) CheckForUpdates(ctx context.Context, manual bool) Update
 	info, notifyVer := c.updater.Check(ctx, manual)
 	if notifyVer != "" {
 		c.mu.Lock()
-		snap, nextAt, changed := c.companion.PushCare("喵～发现 MeowPet v"+notifyVer+" 新版本啦，在工坊设置里可一键下载", c.settings.ShowSpeechBubble)
+		_, nextAt, _ := c.companion.PushCare(
+			"喵～发现 MeowPet v"+notifyVer+" 新版本啦，在工坊设置里可一键下载",
+			c.settings.ShowSpeechBubble,
+		)
 		c.watchdogGen++
 		gen := c.watchdogGen
 		c.mu.Unlock()
 		c.armWatchdogOutsideLock(gen, nextAt)
-		if changed {
-			c.emitCompanionSSE(snap)
-		}
 	}
 	c.syncOverlay()
-	if !manual && c.bridge != nil {
-		c.bridge.BroadcastSSE("state", c.StateSnapshot())
-	}
 	return info
 }
 
@@ -364,21 +307,9 @@ func (c *AppController) StateSnapshot() AppStateSnapshot {
 	st := c.settings.Clone()
 	comp := c.companion.Snapshot()
 	c.mu.Unlock()
-	var active *PetPack
-	for i := range packs {
-		if packs[i].ID == st.PackID {
-			cp := packs[i]
-			active = &cp
-			break
-		}
-	}
-	if active == nil && len(packs) > 0 {
-		cp := packs[0]
-		active = &cp
-	}
 	return AppStateSnapshot{
 		OK: true, Version: firstNonEmpty(NormalizeVersionString(AppVersion), AppVersion), Update: &upd,
-		Settings: st, Packs: packs, ActivePack: active,
+		Settings: st, Packs: packs,
 		Status: comp.Status, Badge: comp.Badge, ThinkingText: comp.ThinkingText, SpeechText: comp.SpeechText,
 		ClientSource: comp.ClientSource, EventSeq: comp.EventSeq, Attention: comp.Attention,
 	}
@@ -441,11 +372,10 @@ func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings,
 		c.resetHydrationTimerLocked(time.Now())
 	}
 	var muted bool
-	var snap CompanionSnapshot
 	var nextAt time.Time
 	var gen uint64
 	if prevGeek && !next.GeekCompanionEnabled {
-		snap, nextAt = c.companion.MuteExternal(next.SoundOn)
+		_, nextAt = c.companion.MuteExternal(next.SoundOn)
 		c.watchdogGen++
 		gen, muted = c.watchdogGen, true
 	}
@@ -454,7 +384,6 @@ func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings,
 	c.atlases.SetPinned(pinned)
 	if muted {
 		c.armWatchdogOutsideLock(gen, nextAt)
-		c.emitCompanionSSE(snap)
 	}
 	if err := c.store.SaveSettings(next); err != nil {
 		return next, err
@@ -488,11 +417,9 @@ func (c *AppController) SavePlacementsSilently(placements []ActiveCatPlacement) 
 	return c.store.SaveSettings(st)
 }
 
-func (c *AppController) HandleEvent(ev PetEvent) { c.ReceiveEvent(ev) }
-
 func (c *AppController) ReceiveEvent(ev PetEvent) {
 	c.mu.Lock()
-	snap, nextAt, changed := c.companion.IngestEvent(ev, c.settings.GeekCompanionEnabled, c.settings.SoundOn)
+	_, nextAt, changed := c.companion.IngestEvent(ev, c.settings.GeekCompanionEnabled, c.settings.SoundOn)
 	c.watchdogGen++
 	gen := c.watchdogGen
 	c.mu.Unlock()
@@ -500,7 +427,6 @@ func (c *AppController) ReceiveEvent(ev PetEvent) {
 	c.armWatchdogOutsideLock(gen, nextAt)
 	if changed {
 		c.syncOverlay()
-		c.emitCompanionSSE(snap)
 	}
 }
 
@@ -514,7 +440,6 @@ func (c *AppController) DismissCompanionAttention(revision uint64) CompanionSnap
 	c.armWatchdogOutsideLock(gen, nextAt)
 	if changed {
 		c.syncOverlay()
-		c.emitCompanionSSE(snap)
 	}
 	return snap
 }
@@ -537,7 +462,6 @@ func (c *AppController) TriggerTestAttention(clientID, alertLevel, summary strin
 	c.armWatchdogOutsideLock(gen, nextAt)
 	if changed {
 		c.syncOverlay()
-		c.emitCompanionSSE(snap)
 	}
 	return snap
 }
@@ -623,10 +547,6 @@ func (c *AppController) QuitApplication() {
 			c.watchdogTimer.Stop()
 			c.watchdogTimer = nil
 		}
-		if c.sseTimer != nil {
-			c.sseTimer.Stop()
-			c.sseTimer = nil
-		}
 		c.timerMu.Unlock()
 		if c.bridge != nil {
 			c.bridge.Stop()
@@ -652,6 +572,7 @@ func main() {
 	port := resolveListenPort()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "run":
 		case "mcp":
 			os.Exit(RunMCPServer(os.Stdin, os.Stdout, port))
 		case "hook":

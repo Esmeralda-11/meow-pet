@@ -14,8 +14,7 @@ function isUniversalClientItem(raw, norm) {
 
 function makeCopyActionBtn(ctx, text, cls, label, toastMsg) {
   const btn = h('button', {
-    type: 'button',
-    className: cls,
+    type: 'button', className: cls,
     onclick: async () => {
       const ok = await copyTextSafe(text);
       if (ok && ctx?.flashButtonLabel) ctx.flashButtonLabel(btn, '已复制 ✓', label);
@@ -25,7 +24,7 @@ function makeCopyActionBtn(ctx, text, cls, label, toastMsg) {
   return btn;
 }
 
-export async function triggerTestAttentionPanel(ctx = {}, btnEl = null) {
+async function triggerTestAttentionPanel(ctx = {}, btnEl = null) {
   const $ = resolveDom(ctx);
   const state = ctx.state || {};
   const btn = btnEl || $('btn-test-attention');
@@ -55,10 +54,7 @@ export async function refreshAgentsStatusPanel(ctx = {}) {
   try {
     const data = await ctx.api('/api/agents/status');
     state.agentsLoaded = true;
-    state.agentUniversalSnippet = String(
-      data.universalSnippet || data.relayPrompt || data.selfConfigPrompt || ''
-    ).trim();
-    state.agentHonestBoundary = String(data.honestBoundary || '').trim();
+    state.agentUniversalSnippet = String(data.universalSnippet || '').trim();
 
     const noticeEl = $('agents-app-notice');
     if (noticeEl) {
@@ -78,10 +74,8 @@ export async function refreshAgentsStatusPanel(ctx = {}) {
       }
     }
 
-    const rawItems = Array.isArray(data.items)
-      ? data.items
-      : (Array.isArray(data.clients) ? data.clients : (Array.isArray(data.agents) ? data.agents : []));
-    renderAgentsListPanel(ctx, rawItems);
+    const clients = Array.isArray(data.clients) ? data.clients : [];
+    renderAgentsListPanel(ctx, clients);
   } catch (err) {
     const noticeEl = $('agents-app-notice');
     if (noticeEl) noticeEl.hidden = true;
@@ -96,15 +90,13 @@ export async function refreshAgentsStatusPanel(ctx = {}) {
   }
 }
 
-export async function mutateAgentConnectionPanel(ctx = {}, action, id, name, force = false) {
+async function mutateAgentConnectionPanel(ctx = {}, action, clientId, name, force = false) {
   const { postJson, showToast, openDialog } = ctx;
+  const endpoint = action === 'connect' ? '/api/agents/connect' : '/api/agents/disconnect';
   try {
-    await postJson(`/api/agents/${action}`, {
-      id,
-      agentId: id,
-      client: id,
-      clientId: id,
-      ...(action === 'connect' ? { force: Boolean(force) } : {}),
+    await postJson(endpoint, {
+      client: clientId,
+      force: action === 'connect' ? Boolean(force) : false,
     });
     showToast?.(action === 'connect' ? `已接入 ${name}` : `已断开 ${name}`);
     await refreshAgentsStatusPanel(ctx);
@@ -121,7 +113,7 @@ export async function mutateAgentConnectionPanel(ctx = {}, action, id, name, for
           message: `${conflictMsg}。建议复制配置片段至 Magpie 注册，确定仍要强制直接写入吗？`,
           okText: '仍要写入',
         });
-        if (yes) await mutateAgentConnectionPanel(ctx, 'connect', id, name, true);
+        if (yes) await mutateAgentConnectionPanel(ctx, 'connect', clientId, name, true);
       }
       return;
     }
@@ -129,32 +121,20 @@ export async function mutateAgentConnectionPanel(ctx = {}, action, id, name, for
   }
 }
 
-function renderClientRow(ctx, raw, norm) {
+function renderClientRow(ctx, norm, companionRule) {
   const { openDialog } = ctx;
   const { id, name, isGuide, connected, pathDrift, managedByMagpie, snippet, subNote, badge } = norm;
-  const rawMode = String(raw?.mode || '').trim().toLowerCase();
-  const isRelayOnly = isGuide || rawMode === 'relay';
-  const relayPrompt = String(
-    raw?.relayPrompt || raw?.selfConfigPrompt || (isRelayOnly ? snippet : '') || ''
-  ).trim();
-  const companionRule = String(raw?.companionRule || '').trim();
-  const honestBoundary = String(raw?.honestBoundary || raw?.boundaryNote || '').trim();
 
   const actions = h('div', { className: 'agent-actions' });
-  if (isRelayOnly) {
-    if (relayPrompt) {
-      actions.appendChild(makeCopyActionBtn(ctx, relayPrompt, 'btn btn-xs', '复制接力指令', `已复制 ${name} 接力指令`));
+  if (isGuide) {
+    if (snippet) {
+      actions.appendChild(makeCopyActionBtn(ctx, snippet, 'btn btn-xs', '复制接力指令', `已复制 ${name} 接力指令`));
     }
   } else if (managedByMagpie && !connected) {
-    if (snippet) {
-      actions.appendChild(makeCopyActionBtn(ctx, snippet, 'btn btn-xs', '复制配置片段', `已复制 ${name} 配置片段`));
-    }
-    if (companionRule) {
-      actions.appendChild(makeCopyActionBtn(ctx, companionRule, 'btn btn-ghost btn-xs', '复制伴读规则', `已复制 ${name} 伴读规则`));
-    }
+    if (snippet) actions.appendChild(makeCopyActionBtn(ctx, snippet, 'btn btn-xs', '复制配置片段', `已复制 ${name} 配置片段`));
+    if (companionRule) actions.appendChild(makeCopyActionBtn(ctx, companionRule, 'btn btn-ghost btn-xs', '复制伴读规则', `已复制 ${name} 伴读规则`));
     actions.appendChild(h('button', {
-      type: 'button',
-      className: 'link-btn',
+      type: 'button', className: 'link-btn',
       onclick: async () => {
         const yes = typeof openDialog === 'function'
           ? await openDialog({
@@ -168,53 +148,24 @@ function renderClientRow(ctx, raw, norm) {
     }, '仍要写入'));
   } else {
     const labels = ctx.agentActionLabels || { connect: '一键接入', repair: '更新位置', disconnect: '断开' };
-    if (!connected) {
-      actions.appendChild(h('button', {
-        type: 'button',
-        className: 'btn btn-primary btn-xs',
-        onclick: () => mutateAgentConnectionPanel(ctx, 'connect', id, name, false),
-      }, labels.connect));
-    } else if (pathDrift) {
-      actions.append(
-        h('button', {
-          type: 'button',
-          className: 'btn btn-primary btn-xs',
-          onclick: () => mutateAgentConnectionPanel(ctx, 'connect', id, name, false),
-        }, labels.repair),
-        h('button', {
-          type: 'button',
-          className: 'btn btn-xs',
-          onclick: () => mutateAgentConnectionPanel(ctx, 'disconnect', id, name, false),
-        }, labels.disconnect)
-      );
-    } else {
-      actions.appendChild(h('button', {
-        type: 'button',
-        className: 'btn btn-xs',
-        onclick: () => mutateAgentConnectionPanel(ctx, 'disconnect', id, name, false),
-      }, labels.disconnect));
-    }
-    if (snippet) {
-      actions.appendChild(makeCopyActionBtn(ctx, snippet, 'btn btn-ghost btn-xs', '复制片段', `已复制 ${name} 配置片段`));
-    }
-    if (companionRule) {
-      actions.appendChild(makeCopyActionBtn(ctx, companionRule, 'btn btn-ghost btn-xs', '复制伴读规则', `已复制 ${name} 伴读规则`));
-    }
-    if (relayPrompt) {
-      actions.appendChild(makeCopyActionBtn(ctx, relayPrompt, 'btn btn-ghost btn-xs', '复制接力指令', `已复制 ${name} 接力指令`));
-    }
+    const mkMutBtn = (act, cls, lbl) => h('button', {
+      type: 'button', className: cls, onclick: () => mutateAgentConnectionPanel(ctx, act, id, name, false),
+    }, lbl);
+    if (!connected) actions.appendChild(mkMutBtn('connect', 'btn btn-primary btn-xs', labels.connect));
+    else if (pathDrift) actions.append(mkMutBtn('connect', 'btn btn-primary btn-xs', labels.repair), mkMutBtn('disconnect', 'btn btn-xs', labels.disconnect));
+    else actions.appendChild(mkMutBtn('disconnect', 'btn btn-xs', labels.disconnect));
+    if (snippet) actions.appendChild(makeCopyActionBtn(ctx, snippet, 'btn btn-ghost btn-xs', '复制片段', `已复制 ${name} 配置片段`));
+    if (companionRule) actions.appendChild(makeCopyActionBtn(ctx, companionRule, 'btn btn-ghost btn-xs', '复制伴读规则', `已复制 ${name} 伴读规则`));
   }
 
-  const badgeText = (!isRelayOnly && pathDrift) ? '位置已变动' : badge.text;
-  const showBoundary = Boolean(honestBoundary && honestBoundary !== subNote);
+  const badgeText = (!isGuide && pathDrift) ? '位置已变动' : badge.text;
   return h('div', { className: 'agent-row', 'data-agent-id': id },
     h('div', { className: 'agent-info' },
       h('div', { className: 'agent-title-row' },
         h('span', { className: 'agent-name' }, name),
-        !isRelayOnly && h('span', { className: `agent-badge ${badge.cls}` }, badge.dot && h('span', { className: 'badge-dot' }), badgeText)
+        !isGuide && h('span', { className: `agent-badge ${badge.cls}` }, badge.dot && h('span', { className: 'badge-dot' }), badgeText)
       ),
-      subNote && h('span', { className: 'agent-sub' }, subNote),
-      showBoundary && h('span', { className: 'agent-boundary' }, honestBoundary)
+      subNote && h('span', { className: 'agent-sub' }, subNote)
     ),
     actions
   );
@@ -223,19 +174,16 @@ function renderClientRow(ctx, raw, norm) {
 function renderUniversalCardRow(ctx, universalRaw = null) {
   const state = ctx.state || {};
   const norm = universalRaw ? normalizeAgentItem(universalRaw) : null;
-  const title = (universalRaw && (universalRaw.name || universalRaw.displayName)) || '通用接入 / 其他智能体';
-  const relayPrompt = String(
-    universalRaw?.relayPrompt || universalRaw?.selfConfigPrompt || norm?.snippet || state.agentUniversalSnippet || ctx.universalSnippet || ''
-  ).trim();
+  const title = (universalRaw && universalRaw.name) || '通用接入 / 其他智能体';
+  const universalSnippet = String(norm?.snippet || state.agentUniversalSnippet || '').trim();
   const detailText = String(
-    norm?.subNote || universalRaw?.honestBoundary || state.agentHonestBoundary
+    norm?.subNote
     || '支持本地 MCP 或终端命令的其他智能体可复制接力指令自动接通；纯网页端受浏览器沙盒隔离，无法自动回传对话状态'
   ).trim();
-  const extraBoundary = String(universalRaw?.honestBoundary || '').trim();
 
   const actions = h('div', { className: 'agent-actions' });
-  if (relayPrompt) {
-    actions.appendChild(makeCopyActionBtn(ctx, relayPrompt, 'btn btn-xs', '复制接力指令', '已复制通用接力指令'));
+  if (universalSnippet) {
+    actions.appendChild(makeCopyActionBtn(ctx, universalSnippet, 'btn btn-xs', '复制接力指令', '已复制通用接力指令'));
   }
   const testBtn = h('button', {
     type: 'button',
@@ -249,31 +197,31 @@ function renderUniversalCardRow(ctx, universalRaw = null) {
   return h('div', { className: 'agent-row agent-row-universal', 'data-agent-id': norm?.id || 'universal' },
     h('div', { className: 'agent-info' },
       h('div', { className: 'agent-title-row' }, h('span', { className: 'agent-name' }, title)),
-      detailText && h('span', { className: 'agent-sub' }, detailText),
-      extraBoundary && extraBoundary !== detailText && h('span', { className: 'agent-boundary' }, extraBoundary)
+      detailText && h('span', { className: 'agent-sub' }, detailText)
     ),
     actions
   );
 }
 
-export function renderAgentsListPanel(ctx = {}, rawItems = []) {
+function renderAgentsListPanel(ctx = {}, rawClients = []) {
   const $ = resolveDom(ctx);
   const listEl = $('agents-list');
   if (!listEl) return;
   listEl.innerHTML = '';
 
-  const items = Array.isArray(rawItems) ? rawItems : [];
+  const clients = Array.isArray(rawClients) ? rawClients : [];
   let universalRaw = null;
   const clientRows = [];
 
-  for (const raw of items) {
+  for (const raw of clients) {
     if (!raw || typeof raw !== 'object') continue;
     const norm = normalizeAgentItem(raw);
     if (isUniversalClientItem(raw, norm)) {
       universalRaw = raw;
       continue;
     }
-    clientRows.push(renderClientRow(ctx, raw, norm));
+    const companionRule = String(raw.companionRule || '').trim();
+    clientRows.push(renderClientRow(ctx, norm, companionRule));
   }
 
   if (clientRows.length === 0 && !universalRaw) {

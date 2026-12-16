@@ -11,9 +11,24 @@ import (
 type CompanionPriority uint8
 
 const (
-	PrioIdle, PrioCare, PrioDone, PrioWorking, PrioError, PrioAttention CompanionPriority = 0, 1, 2, 3, 4, 5
-	ttlThinking, ttlWorking, ttlDone, ttlError, ttlAttention, ttlCare                     = 45 * time.Second, 90 * time.Second, 4 * time.Second, 12 * time.Second, 15 * time.Minute, 8 * time.Second
-	chimeDebounceDur, defaultRiskyDelay, careSlotKey                                      = 10 * time.Second, 3 * time.Second, "__care__"
+	PrioIdle CompanionPriority = iota
+	PrioCare
+	PrioDone
+	PrioWorking
+	PrioError
+	PrioAttention
+)
+
+const (
+	ttlThinking       = 45 * time.Second
+	ttlWorking        = 90 * time.Second
+	ttlDone           = 4 * time.Second
+	ttlError          = 12 * time.Second
+	ttlAttention      = 15 * time.Minute
+	ttlCare           = 8 * time.Second
+	chimeDebounceDur  = 10 * time.Second
+	defaultRiskyDelay = 3 * time.Second
+	careSlotKey       = "__care__"
 )
 
 type AgentSessionSlot struct {
@@ -25,6 +40,7 @@ type AgentSessionSlot struct {
 	EventSeq                                                         uint64
 	Dismissed                                                        bool
 }
+
 type AttentionCardState struct {
 	Visible        bool      `json:"visible"`
 	Revision       uint64    `json:"revision"`
@@ -39,6 +55,7 @@ type AttentionCardState struct {
 	TermProgram    string    `json:"termProgram,omitempty"`
 	ExpiresAt      time.Time `json:"expiresAt,omitempty"`
 }
+
 type CompanionSnapshot struct {
 	Status         string             `json:"status"`
 	Badge          string             `json:"badge,omitempty"`
@@ -50,47 +67,85 @@ type CompanionSnapshot struct {
 	ShouldChime    bool               `json:"shouldChime,omitempty"`
 	ActiveSessions int                `json:"activeSessions"`
 }
+
 type pendingRiskyGate struct {
-	sourceKey, clientID, rawSource, summary string
-	ev                                      PetEvent
-	dueAt                                   time.Time
-}
-type CompanionHub struct {
-	mu                    sync.Mutex
-	nowFn                 func() time.Time
-	riskyDelay            time.Duration
-	slots                 map[string]*AgentSessionSlot
-	pendingRisky          map[string]pendingRiskyGate
-	seq, lastFrontAttnRev uint64
-	lastClientSource      string
-	lastChimeAt           time.Time
-	lastSnap              CompanionSnapshot
+	sourceKey string
+	clientID  string
+	rawSource string
+	summary   string
+	ev        PetEvent
+	dueAt     time.Time
 }
 
-func iff[T any](cond bool, a, b T) T {
-	if cond {
-		return a
-	}
-	return b
+type CompanionHub struct {
+	mu               sync.Mutex
+	nowFn            func() time.Time
+	riskyDelay       time.Duration
+	slots            map[string]*AgentSessionSlot
+	pendingRisky     map[string]pendingRiskyGate
+	seq              uint64
+	lastFrontAttnRev uint64
+	lastClientSource string
+	lastChimeAt      time.Time
+	lastSnap         CompanionSnapshot
 }
+
 func NewCompanionHub() *CompanionHub {
-	return &CompanionHub{nowFn: time.Now, riskyDelay: defaultRiskyDelay, slots: map[string]*AgentSessionSlot{}, pendingRisky: map[string]pendingRiskyGate{}, lastClientSource: "standalone", lastSnap: CompanionSnapshot{Status: "IDLE", Badge: "待命", ClientSource: "standalone"}}
+	return &CompanionHub{
+		nowFn:            time.Now,
+		riskyDelay:       defaultRiskyDelay,
+		slots:            map[string]*AgentSessionSlot{},
+		pendingRisky:     map[string]pendingRiskyGate{},
+		lastClientSource: "standalone",
+		lastSnap: CompanionSnapshot{
+			Status:       "IDLE",
+			Badge:        "待命",
+			ClientSource: "standalone",
+		},
+	}
 }
+
 func (h *CompanionHub) SetClock(nowFn func() time.Time, riskyDelay time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.nowFn, h.riskyDelay = iff(nowFn != nil, nowFn, h.nowFn), iff(riskyDelay > 0, riskyDelay, h.riskyDelay)
+	if nowFn != nil {
+		h.nowFn = nowFn
+	}
+	if riskyDelay > 0 {
+		h.riskyDelay = riskyDelay
+	}
 }
-func (h *CompanionHub) Now() time.Time              { h.mu.Lock(); defer h.mu.Unlock(); return h.nowFn() }
-func (h *CompanionHub) Snapshot() CompanionSnapshot { h.mu.Lock(); defer h.mu.Unlock(); return h.lastSnap }
+
+func (h *CompanionHub) Now() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.nowFn()
+}
+
+func (h *CompanionHub) Snapshot() CompanionSnapshot {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lastSnap
+}
+
 func (h *CompanionHub) unchangedLocked() (CompanionSnapshot, time.Time, bool) {
 	s := h.lastSnap
 	s.ShouldChime = false
 	return s, h.nextDeadlineLocked(), false
 }
+
 func resetSlotIdle(s *AgentSessionSlot, dismissed bool) {
-	s.Priority, s.Status, s.Badge, s.AlertLevel, s.SpeechTitle, s.SpeechText, s.ThinkingText, s.Dismissed, s.ExpiresAt = PrioIdle, "IDLE", "待命", "normal", "", "", "", dismissed, time.Time{}
+	s.Priority = PrioIdle
+	s.Status = "IDLE"
+	s.Badge = "待命"
+	s.AlertLevel = "normal"
+	s.SpeechTitle = ""
+	s.SpeechText = ""
+	s.ThinkingText = ""
+	s.Dismissed = dismissed
+	s.ExpiresAt = time.Time{}
 }
+
 func (h *CompanionHub) ensureSlotLocked(key, cid, raw string) *AgentSessionSlot {
 	if h.slots[key] == nil {
 		h.slots[key] = &AgentSessionSlot{SourceKey: key, ClientID: cid}
@@ -98,17 +153,24 @@ func (h *CompanionHub) ensureSlotLocked(key, cid, raw string) *AgentSessionSlot 
 	h.slots[key].RawSource = firstNonEmpty(raw, h.slots[key].RawSource, h.lastClientSource)
 	return h.slots[key]
 }
+
 func (h *CompanionHub) IngestEvent(ev PetEvent, companionEnabled, soundEnabled bool) (CompanionSnapshot, time.Time, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !companionEnabled {
 		return h.unchangedLocked()
 	}
-	now, rawSrc := h.nowFn(), strings.TrimSpace(ev.Source)
+	now := h.nowFn()
+	rawSrc := strings.TrimSpace(ev.Source)
 	h.expireLocked(now)
 	h.lastClientSource = firstNonEmpty(rawSrc, h.lastClientSource)
-	clientID, sid := normalizeCompanionClientID(rawSrc), strings.TrimSpace(ev.SessionID)
-	sourceKey, evLow := iff(sid != "", clientID+":"+sid, clientID), strings.ToLower(strings.TrimSpace(ev.Event))
+	clientID := normalizeCompanionClientID(rawSrc)
+	sid := strings.TrimSpace(ev.SessionID)
+	sourceKey := clientID
+	if sid != "" {
+		sourceKey = clientID + ":" + sid
+	}
+	evLow := strings.ToLower(strings.TrimSpace(ev.Event))
 	isDoneHook := isCompletionHookEvent(evLow)
 	if isDoneHook {
 		delete(h.pendingRisky, sourceKey)
@@ -117,12 +179,25 @@ func (h *CompanionHub) IngestEvent(ev PetEvent, companionEnabled, soundEnabled b
 	if !isAttn && (evLow == "beforeshellexecution" || evLow == "beforemcpexecution") {
 		if cmd := extractCommandFromEvent(ev); isHighRiskCommand(cmd) {
 			sum := strings.TrimSpace(ev.Text)
-			h.pendingRisky[sourceKey] = pendingRiskyGate{sourceKey, clientID, firstNonEmpty(rawSrc, clientID), iff(sum == "" || sum == "在跑命令…", "请求执行："+clipCompanionRunes(cmd, 32), sum), ev, now.Add(h.riskyDelay)}
+			if sum == "" || sum == "在跑命令…" {
+				sum = "请求执行：" + clipCompanionRunes(cmd, 32)
+			}
+			h.pendingRisky[sourceKey] = pendingRiskyGate{
+				sourceKey: sourceKey,
+				clientID:  clientID,
+				rawSource: firstNonEmpty(rawSrc, clientID),
+				summary:   sum,
+				ev:        ev,
+				dueAt:     now.Add(h.riskyDelay),
+			}
 		}
 	}
 	slot := h.ensureSlotLocked(sourceKey, clientID, rawSrc)
-	slot.HostPID = iff(ev.HostPID > 0, ev.HostPID, slot.HostPID)
-	slot.HostBundleID, slot.TermProgram = firstNonEmpty(strings.TrimSpace(ev.HostBundleID), slot.HostBundleID), firstNonEmpty(strings.TrimSpace(ev.TermProgram), slot.TermProgram)
+	if ev.HostPID > 0 {
+		slot.HostPID = ev.HostPID
+	}
+	slot.HostBundleID = firstNonEmpty(strings.TrimSpace(ev.HostBundleID), slot.HostBundleID)
+	slot.TermProgram = firstNonEmpty(strings.TrimSpace(ev.TermProgram), slot.TermProgram)
 	if isAttn {
 		delete(h.pendingRisky, sourceKey)
 		h.applyAttentionLocked(slot, ev, alertLvl, "", now)
@@ -130,46 +205,91 @@ func (h *CompanionHub) IngestEvent(ev PetEvent, companionEnabled, soundEnabled b
 	}
 	hasExplicitSt := strings.TrimSpace(ev.Status) != ""
 	normSt, autoText := mapToolAndEventToCompanion(ev.Event, ev.ToolName, ev.Text)
-	normSt = iff(hasExplicitSt, normalizeStatus(ev.Status), normSt)
-	if slot.Priority == PrioAttention && !slot.Dismissed && !(isDoneHook || (hasExplicitSt && normSt != "ATTENTION") || evLow == "pretooluse" || evLow == "preinvocation" || evLow == "userpromptsubmit") {
+	if hasExplicitSt {
+		normSt = normalizeStatus(ev.Status)
+	}
+	canClearAttn := isDoneHook ||
+		(hasExplicitSt && normSt != "ATTENTION") ||
+		evLow == "pretooluse" ||
+		evLow == "preinvocation" ||
+		evLow == "userpromptsubmit"
+	if slot.Priority == PrioAttention && !slot.Dismissed && !canClearAttn {
 		return h.unchangedLocked()
 	}
 	h.seq++
-	slot.Dismissed, slot.UpdatedAt, slot.EventSeq, slot.AlertLevel, slot.SpeechTitle = false, now, h.seq, "normal", ""
-	effText, explicitBadge, th := firstNonEmpty(strings.TrimSpace(ev.Text), autoText), strings.TrimSpace(ev.Badge), strings.TrimSpace(ev.ThinkingText)
+	slot.Dismissed = false
+	slot.UpdatedAt = now
+	slot.EventSeq = h.seq
+	slot.AlertLevel = "normal"
+	slot.SpeechTitle = ""
+	effText := firstNonEmpty(strings.TrimSpace(ev.Text), autoText)
+	explicitBadge := strings.TrimSpace(ev.Badge)
+	th := strings.TrimSpace(ev.ThinkingText)
 	if normSt == "IDLE" || normSt == "WAITING" {
 		if !hasExplicitSt && !isDoneHook && evLow != "sessionstart" && (effText != "" || explicitBadge != "") {
 			if slot.Priority <= PrioIdle {
-				slot.Status, slot.Priority, slot.EnteredAt = "IDLE", PrioDone, now
+				slot.Status = "IDLE"
+				slot.Priority = PrioDone
+				slot.EnteredAt = now
 			}
-			slot.Badge, slot.ExpiresAt = firstNonEmpty(explicitBadge, slot.Badge, "待命"), now.Add(ttlCare)
-			slot.SpeechText, slot.ThinkingText = firstNonEmpty(clipCompanionRunes(effText, 120), slot.SpeechText), firstNonEmpty(clipCompanionRunes(th, 120), slot.ThinkingText)
+			slot.Badge = firstNonEmpty(explicitBadge, slot.Badge, "待命")
+			slot.ExpiresAt = now.Add(ttlCare)
+			slot.SpeechText = firstNonEmpty(clipCompanionRunes(effText, 120), slot.SpeechText)
+			slot.ThinkingText = firstNonEmpty(clipCompanionRunes(th, 120), slot.ThinkingText)
 		} else {
 			resetSlotIdle(slot, false)
-			slot.Status, slot.Badge = firstNonEmpty(normSt, "IDLE"), firstNonEmpty(explicitBadge, defaultBadgeForStatus(firstNonEmpty(normSt, "IDLE")))
+			resolvedSt := firstNonEmpty(normSt, "IDLE")
+			slot.Status = resolvedSt
+			slot.Badge = firstNonEmpty(explicitBadge, defaultBadgeForStatus(resolvedSt))
 		}
 		return h.recomputeLocked(now, soundEnabled), h.nextDeadlineLocked(), true
 	}
 	newPrio, ttl := priorityAndTTLForStatus(normSt)
-	slot.EnteredAt = iff(slot.Priority != newPrio, now, slot.EnteredAt)
-	slot.Status, slot.Priority, slot.Badge, slot.ExpiresAt = normSt, newPrio, firstNonEmpty(explicitBadge, defaultBadgeForStatus(normSt)), now.Add(ttl)
-	slot.SpeechText = iff(effText != "", clipCompanionRunes(effText, 120), iff(normSt == "DONE" && slot.SpeechText == "", "已完成当前步骤", slot.SpeechText))
-	slot.ThinkingText = iff(th != "" || !hasExplicitSt, clipCompanionRunes(th, 120), slot.ThinkingText)
+	if slot.Priority != newPrio {
+		slot.EnteredAt = now
+	}
+	slot.Status = normSt
+	slot.Priority = newPrio
+	slot.Badge = firstNonEmpty(explicitBadge, defaultBadgeForStatus(normSt))
+	slot.ExpiresAt = now.Add(ttl)
+	if effText != "" {
+		slot.SpeechText = clipCompanionRunes(effText, 120)
+	} else if normSt == "DONE" && slot.SpeechText == "" {
+		slot.SpeechText = "已完成当前步骤"
+	}
+	if th != "" || !hasExplicitSt {
+		slot.ThinkingText = clipCompanionRunes(th, 120)
+	}
 	return h.recomputeLocked(now, soundEnabled), h.nextDeadlineLocked(), true
 }
+
 func (h *CompanionHub) PushCare(text string, showSpeechBubble bool) (CompanionSnapshot, time.Time, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	now, msg := h.nowFn(), strings.TrimSpace(text)
+	now := h.nowFn()
+	msg := strings.TrimSpace(text)
 	h.expireLocked(now)
 	if msg == "" || !showSpeechBubble {
 		return h.unchangedLocked()
 	}
 	h.seq++
-	h.slots[careSlotKey] = &AgentSessionSlot{SourceKey: careSlotKey, ClientID: "care", RawSource: h.lastClientSource, Status: "IDLE", Priority: PrioCare, AlertLevel: "normal", Badge: "待命", SpeechText: msg, EnteredAt: now, UpdatedAt: now, ExpiresAt: now.Add(ttlCare), EventSeq: h.seq}
+	h.slots[careSlotKey] = &AgentSessionSlot{
+		SourceKey:  careSlotKey,
+		ClientID:   "care",
+		RawSource:  h.lastClientSource,
+		Status:     "IDLE",
+		Priority:   PrioCare,
+		AlertLevel: "normal",
+		Badge:      "待命",
+		SpeechText: msg,
+		EnteredAt:  now,
+		UpdatedAt:  now,
+		ExpiresAt:  now.Add(ttlCare),
+		EventSeq:   h.seq,
+	}
 	return h.recomputeLocked(now, false), h.nextDeadlineLocked(), true
 }
-func (h *CompanionHub) ClearCare() (CompanionSnapshot, time.Time) { h.mu.Lock(); defer h.mu.Unlock(); delete(h.slots, careSlotKey); return h.recomputeLocked(h.nowFn(), false), h.nextDeadlineLocked() }
+
 func (h *CompanionHub) MuteExternal(soundEnabled bool) (CompanionSnapshot, time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -182,6 +302,7 @@ func (h *CompanionHub) MuteExternal(soundEnabled bool) (CompanionSnapshot, time.
 	h.seq++
 	return h.recomputeLocked(h.nowFn(), soundEnabled), h.nextDeadlineLocked()
 }
+
 func (h *CompanionHub) DismissAttention(revision uint64, soundEnabled bool) (CompanionSnapshot, time.Time, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -210,16 +331,21 @@ func (h *CompanionHub) DismissAttention(revision uint64, soundEnabled bool) (Com
 	}
 	return h.recomputeLocked(now, soundEnabled), h.nextDeadlineLocked(), true
 }
+
 func (h *CompanionHub) Advance(now time.Time, companionEnabled, soundEnabled bool) (CompanionSnapshot, time.Time, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	now, expired, promoted := iff(now.IsZero(), h.nowFn(), now), false, false
-	expired = h.expireLocked(now)
+	if now.IsZero() {
+		now = h.nowFn()
+	}
+	expired := h.expireLocked(now)
+	promoted := false
 	for k, g := range h.pendingRisky {
 		if !now.Before(g.dueAt) {
 			delete(h.pendingRisky, k)
 			if companionEnabled {
-				h.applyAttentionLocked(h.ensureSlotLocked(g.sourceKey, g.clientID, g.rawSource), g.ev, "terracotta", g.summary, now)
+				slot := h.ensureSlotLocked(g.sourceKey, g.clientID, g.rawSource)
+				h.applyAttentionLocked(slot, g.ev, "terracotta", g.summary, now)
 				promoted = true
 			}
 		}
@@ -227,21 +353,54 @@ func (h *CompanionHub) Advance(now time.Time, companionEnabled, soundEnabled boo
 	if !expired && !promoted {
 		return h.unchangedLocked()
 	}
-	h.seq += iff[uint64](expired && !promoted, 1, 0)
+	if expired && !promoted {
+		h.seq++
+	}
 	return h.recomputeLocked(now, soundEnabled), h.nextDeadlineLocked(), true
 }
+
 func (h *CompanionHub) applyAttentionLocked(slot *AgentSessionSlot, ev PetEvent, alertLvl, overrideSum string, now time.Time) {
 	wasActive := slot.Priority == PrioAttention && !slot.Dismissed && (slot.ExpiresAt.IsZero() || now.Before(slot.ExpiresAt))
 	h.seq++
-	slot.EnteredAt = iff(!wasActive, now, slot.EnteredAt)
-	slot.EventSeq = iff(!wasActive || (alertLvl == "terracotta" && slot.AlertLevel != "terracotta"), h.seq, slot.EventSeq)
-	slot.AlertLevel = iff(alertLvl == "terracotta" || (wasActive && slot.AlertLevel == "terracotta"), "terracotta", "amber")
-	slot.UpdatedAt, slot.Dismissed, slot.Status, slot.Priority = now, false, "ATTENTION", PrioAttention
-	slot.Badge, slot.SpeechTitle = firstNonEmpty(strings.TrimSpace(ev.Badge), "待确认"), companionClientTitle(slot.ClientID)+" · 待确认"
-	cmd, tn := extractCommandFromEvent(ev), strings.TrimSpace(ev.ToolName)
-	sum := firstNonEmpty(overrideSum, strings.TrimSpace(ev.Text), iff(cmd != "", "请求执行："+clipCompanionRunes(cmd, 32), ""), iff(tn != "", "等待授权工具："+clipCompanionRunes(tn, 24), ""), "等待你在终端或编辑器中确认操作")
-	slot.SpeechText, slot.ThinkingText, slot.ExpiresAt = clipCompanionRunes(sum, 120), strings.TrimSpace(ev.ThinkingText), now.Add(ttlAttention)
+	if !wasActive {
+		slot.EnteredAt = now
+	}
+	if !wasActive || (alertLvl == "terracotta" && slot.AlertLevel != "terracotta") {
+		slot.EventSeq = h.seq
+	}
+	if alertLvl == "terracotta" || (wasActive && slot.AlertLevel == "terracotta") {
+		slot.AlertLevel = "terracotta"
+	} else {
+		slot.AlertLevel = "amber"
+	}
+	slot.UpdatedAt = now
+	slot.Dismissed = false
+	slot.Status = "ATTENTION"
+	slot.Priority = PrioAttention
+	slot.Badge = firstNonEmpty(strings.TrimSpace(ev.Badge), "待确认")
+	slot.SpeechTitle = companionClientTitle(slot.ClientID) + " · 待确认"
+	cmd := extractCommandFromEvent(ev)
+	tn := strings.TrimSpace(ev.ToolName)
+	cmdHint := ""
+	if cmd != "" {
+		cmdHint = "请求执行：" + clipCompanionRunes(cmd, 32)
+	}
+	toolHint := ""
+	if tn != "" {
+		toolHint = "等待授权工具：" + clipCompanionRunes(tn, 24)
+	}
+	sum := firstNonEmpty(
+		overrideSum,
+		strings.TrimSpace(ev.Text),
+		cmdHint,
+		toolHint,
+		"等待你在终端或编辑器中确认操作",
+	)
+	slot.SpeechText = clipCompanionRunes(sum, 120)
+	slot.ThinkingText = strings.TrimSpace(ev.ThinkingText)
+	slot.ExpiresAt = now.Add(ttlAttention)
 }
+
 func (h *CompanionHub) expireLocked(now time.Time) bool {
 	changed := false
 	for _, s := range h.slots {
@@ -252,6 +411,7 @@ func (h *CompanionHub) expireLocked(now time.Time) bool {
 	}
 	return changed
 }
+
 func (h *CompanionHub) pendingAttentionLocked(now time.Time) []*AgentSessionSlot {
 	var list []*AgentSessionSlot
 	for _, s := range h.slots {
@@ -260,42 +420,112 @@ func (h *CompanionHub) pendingAttentionLocked(now time.Time) []*AgentSessionSlot
 		}
 	}
 	sort.Slice(list, func(i, j int) bool {
-		return iff((list[i].AlertLevel == "terracotta") != (list[j].AlertLevel == "terracotta"), list[i].AlertLevel == "terracotta", iff(!list[i].EnteredAt.Equal(list[j].EnteredAt), list[i].EnteredAt.Before(list[j].EnteredAt), list[i].EventSeq < list[j].EventSeq))
+		iTerra := list[i].AlertLevel == "terracotta"
+		jTerra := list[j].AlertLevel == "terracotta"
+		if iTerra != jTerra {
+			return iTerra
+		}
+		if !list[i].EnteredAt.Equal(list[j].EnteredAt) {
+			return list[i].EnteredAt.Before(list[j].EnteredAt)
+		}
+		return list[i].EventSeq < list[j].EventSeq
 	})
 	return list
 }
+
 func (h *CompanionHub) recomputeLocked(now time.Time, soundEnabled bool) CompanionSnapshot {
-	activeCnt, defSrc := 0, firstNonEmpty(h.lastClientSource, "standalone")
+	activeCnt := 0
+	defSrc := firstNonEmpty(h.lastClientSource, "standalone")
 	for k, s := range h.slots {
-		activeCnt += iff(k != careSlotKey && s.Priority >= PrioDone, 1, 0)
+		if k != careSlotKey && s.Priority >= PrioDone {
+			activeCnt++
+		}
 	}
 	if pending := h.pendingAttentionLocked(now); len(pending) > 0 {
-		head, chime := pending[0], false
+		head := pending[0]
+		chime := false
 		if head.EventSeq != h.lastFrontAttnRev {
 			h.lastFrontAttnRev = head.EventSeq
 			chime = soundEnabled && (h.lastChimeAt.IsZero() || now.Sub(h.lastChimeAt) >= chimeDebounceDur)
-			h.lastChimeAt = iff(chime, now, h.lastChimeAt)
+			if chime {
+				h.lastChimeAt = now
+			}
 		}
-		h.lastSnap = CompanionSnapshot{Status: "ATTENTION", Badge: firstNonEmpty(head.Badge, "待确认"), ThinkingText: head.ThinkingText, SpeechText: head.SpeechText, ClientSource: firstNonEmpty(head.RawSource, defSrc), EventSeq: max(h.seq, head.EventSeq), ShouldChime: chime, ActiveSessions: activeCnt, Attention: AttentionCardState{Visible: true, Revision: head.EventSeq, SourceKey: head.SourceKey, ClientID: head.ClientID, AlertLevel: head.AlertLevel, Title: head.SpeechTitle, Summary: head.SpeechText, QueueExtra: len(pending) - 1, TargetPID: head.HostPID, TargetBundleID: head.HostBundleID, TermProgram: head.TermProgram, ExpiresAt: head.ExpiresAt}}
+		h.lastSnap = CompanionSnapshot{
+			Status:         "ATTENTION",
+			Badge:          firstNonEmpty(head.Badge, "待确认"),
+			ThinkingText:   head.ThinkingText,
+			SpeechText:     head.SpeechText,
+			ClientSource:   firstNonEmpty(head.RawSource, defSrc),
+			EventSeq:       max(h.seq, head.EventSeq),
+			ShouldChime:    chime,
+			ActiveSessions: activeCnt,
+			Attention: AttentionCardState{
+				Visible:        true,
+				Revision:       head.EventSeq,
+				SourceKey:      head.SourceKey,
+				ClientID:       head.ClientID,
+				AlertLevel:     head.AlertLevel,
+				Title:          head.SpeechTitle,
+				Summary:        head.SpeechText,
+				QueueExtra:     len(pending) - 1,
+				TargetPID:      head.HostPID,
+				TargetBundleID: head.HostBundleID,
+				TermProgram:    head.TermProgram,
+				ExpiresAt:      head.ExpiresAt,
+			},
+		}
 		return h.lastSnap
 	}
 	h.lastFrontAttnRev = 0
 	var win *AgentSessionSlot
 	for _, s := range h.slots {
-		if s.Priority > PrioIdle && (win == nil || s.Priority > win.Priority || (s.Priority == win.Priority && (s.UpdatedAt.After(win.UpdatedAt) || (s.UpdatedAt.Equal(win.UpdatedAt) && s.EventSeq > win.EventSeq)))) {
+		if s.Priority <= PrioIdle {
+			continue
+		}
+		if win == nil || s.Priority > win.Priority {
 			win = s
+			continue
+		}
+		if s.Priority == win.Priority {
+			if s.UpdatedAt.After(win.UpdatedAt) || (s.UpdatedAt.Equal(win.UpdatedAt) && s.EventSeq > win.EventSeq) {
+				win = s
+			}
 		}
 	}
 	if win == nil {
-		h.lastSnap = CompanionSnapshot{Status: "IDLE", Badge: "待命", ClientSource: defSrc, EventSeq: h.seq, ActiveSessions: activeCnt}
+		h.lastSnap = CompanionSnapshot{
+			Status:         "IDLE",
+			Badge:          "待命",
+			ClientSource:   defSrc,
+			EventSeq:       h.seq,
+			ActiveSessions: activeCnt,
+		}
 		return h.lastSnap
 	}
-	h.lastSnap = CompanionSnapshot{Status: win.Status, Badge: firstNonEmpty(win.Badge, defaultBadgeForStatus(win.Status)), ThinkingText: win.ThinkingText, SpeechText: win.SpeechText, ClientSource: iff(win.SourceKey == careSlotKey || win.RawSource == "", defSrc, win.RawSource), EventSeq: max(h.seq, win.EventSeq), ActiveSessions: activeCnt}
+	clientSrc := win.RawSource
+	if win.SourceKey == careSlotKey || clientSrc == "" {
+		clientSrc = defSrc
+	}
+	h.lastSnap = CompanionSnapshot{
+		Status:         win.Status,
+		Badge:          firstNonEmpty(win.Badge, defaultBadgeForStatus(win.Status)),
+		ThinkingText:   win.ThinkingText,
+		SpeechText:     win.SpeechText,
+		ClientSource:   clientSrc,
+		EventSeq:       max(h.seq, win.EventSeq),
+		ActiveSessions: activeCnt,
+	}
 	return h.lastSnap
 }
+
 func (h *CompanionHub) nextDeadlineLocked() time.Time {
 	var earliest time.Time
-	pick := func(t time.Time) { earliest = iff(!t.IsZero() && (earliest.IsZero() || t.Before(earliest)), t, earliest) }
+	pick := func(t time.Time) {
+		if !t.IsZero() && (earliest.IsZero() || t.Before(earliest)) {
+			earliest = t
+		}
+	}
 	for _, s := range h.slots {
 		if s.Priority > PrioIdle {
 			pick(s.ExpiresAt)
@@ -306,6 +536,7 @@ func (h *CompanionHub) nextDeadlineLocked() time.Time {
 	}
 	return earliest
 }
+
 func containsAnySub(s string, subs ...string) bool {
 	for _, p := range subs {
 		if s != "" && (strings.Contains(s, p) || s == strings.TrimSpace(p)) {
@@ -314,63 +545,143 @@ func containsAnySub(s string, subs ...string) bool {
 	}
 	return false
 }
+
 func isCompletionHookEvent(evLow string) bool {
-	return evLow != "" && strings.Contains("|posttooluse|posttoolusefailure|aftershellexecution|aftermcpexecution|postinvocation|stop|sessionend|", "|"+evLow+"|")
+	if evLow == "" {
+		return false
+	}
+	const doneHooks = "|posttooluse|posttoolusefailure|aftershellexecution|aftermcpexecution|postinvocation|stop|sessionend|"
+	return strings.Contains(doneHooks, "|"+evLow+"|")
 }
+
 func normalizeCompanionClientID(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
-	return iff(s == "", "hook", iff(s == "claude" || s == "claude_code" || s == "claude code", "claude-code", strings.ReplaceAll(s, " ", "-")))
+	if s == "" {
+		return "hook"
+	}
+	if s == "claude" || s == "claude_code" || s == "claude code" {
+		return "claude-code"
+	}
+	return strings.ReplaceAll(s, " ", "-")
 }
+
 func companionClientTitle(clientID string) string {
 	if spec, ok := LookupAgentSpec(clientID); ok {
 		return spec.DisplayName
 	}
 	s := strings.TrimSpace(clientID)
-	return iff(s != "" && s != "hook" && s != "mcp", s, "AI 助手")
+	if s != "" && s != "hook" && s != "mcp" {
+		return s
+	}
+	return "AI 助手"
 }
+
 func classifyProtocolAttention(ev PetEvent) (bool, string) {
-	evName, nt, st := strings.TrimSpace(ev.Event), strings.TrimSpace(ev.NotificationType), strings.ToUpper(strings.TrimSpace(ev.Status))
-	if !(strings.EqualFold(evName, "PermissionRequest") || (strings.EqualFold(evName, "Notification") && strings.EqualFold(nt, "permission_prompt")) || st == "ATTENTION" || st == "WAITING_USER" || st == "APPROVAL_REQUIRED") {
+	evName := strings.TrimSpace(ev.Event)
+	nt := strings.TrimSpace(ev.NotificationType)
+	st := strings.ToUpper(strings.TrimSpace(ev.Status))
+	isPerm := strings.EqualFold(evName, "PermissionRequest") ||
+		(strings.EqualFold(evName, "Notification") && strings.EqualFold(nt, "permission_prompt")) ||
+		st == "ATTENTION" ||
+		st == "WAITING_USER" ||
+		st == "APPROVAL_REQUIRED"
+	if !isPerm {
 		return false, ""
 	}
-	return true, iff(strings.EqualFold(strings.TrimSpace(ev.AlertLevel), "terracotta") || isHighRiskCommand(extractCommandFromEvent(ev)), "terracotta", "amber")
+	if strings.EqualFold(strings.TrimSpace(ev.AlertLevel), "terracotta") || isHighRiskCommand(extractCommandFromEvent(ev)) {
+		return true, "terracotta"
+	}
+	return true, "amber"
 }
+
 func extractCommandFromEvent(ev PetEvent) string {
 	var m map[string]string
 	_ = json.Unmarshal(ev.ToolArgs, &m)
-	return firstNonEmpty(strings.TrimSpace(m["command"]), strings.TrimSpace(m["cmd"]), strings.TrimSpace(m["commandLine"]), strings.TrimSpace(m["CommandLine"]))
+	return firstNonEmpty(
+		strings.TrimSpace(m["command"]),
+		strings.TrimSpace(m["cmd"]),
+		strings.TrimSpace(m["commandLine"]),
+		strings.TrimSpace(m["CommandLine"]),
+	)
 }
+
 func isHighRiskCommand(raw string) bool {
-	return containsAnySub(strings.ToLower(strings.TrimSpace(raw)), "rm -rf", "rm -fr", "rm -r /", "sudo ", "sudo\t", "git push --force", "git push -f", "git reset --hard", "git clean -fd", "git branch -d", "chmod ", "chown ", "mkfs", "dd if=", "del /s", "rmdir /s", "remove-item -recurse", "> /etc/", ">> /etc/", "/system/", "c:\\windows\\")
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	return containsAnySub(
+		norm,
+		"rm -rf", "rm -fr", "rm -r /",
+		"sudo ", "sudo\t",
+		"git push --force", "git push -f",
+		"git reset --hard", "git clean -fd", "git branch -d",
+		"chmod ", "chown ", "mkfs", "dd if=",
+		"del /s", "rmdir /s", "remove-item -recurse",
+		"> /etc/", ">> /etc/", "/system/", "c:\\windows\\",
+	)
 }
+
 func mapToolAndEventToCompanion(evName, toolName, explicitText string) (string, string) {
-	tn, evLow, txt := strings.ToLower(strings.TrimSpace(toolName)), strings.ToLower(strings.TrimSpace(evName)), strings.TrimSpace(explicitText)
+	tn := strings.ToLower(strings.TrimSpace(toolName))
+	evLow := strings.ToLower(strings.TrimSpace(evName))
+	txt := strings.TrimSpace(explicitText)
 	if evLow == "posttoolusefailure" {
 		return "ERROR", "工具执行遇到异常"
 	}
 	if evLow == "stop" || evLow == "postinvocation" || evLow == "sessionend" || evLow == "sessionstart" {
-		return iff(evLow != "sessionstart" && txt != "", "DONE", "IDLE"), iff(evLow != "sessionstart", txt, "")
+		if evLow == "sessionstart" {
+			return "IDLE", ""
+		}
+		if txt != "" {
+			return "DONE", txt
+		}
+		return "IDLE", txt
 	}
 	if tn != "" {
 		if containsAnySub(tn, "read", "grep", "glob", "view_file", "find_by_name", "list_dir", "search") {
 			return "READING", "在看代码…"
 		}
-		isCode := containsAnySub(tn, "edit", "write", "replace_file", "patch")
-		return iff(isCode, "CODING", "WORKING"), iff(isCode, "在改代码…", "在跑命令…")
+		if containsAnySub(tn, "edit", "write", "replace_file", "patch") {
+			return "CODING", "在改代码…"
+		}
+		return "WORKING", "在跑命令…"
 	}
-	isThink, isPre := evLow == "preinvocation" || evLow == "userpromptsubmit", evLow == "beforeshellexecution" || evLow == "beforemcpexecution" || evLow == "pretooluse"
-	isPost := evLow == "posttooluse" || evLow == "aftershellexecution" || evLow == "aftermcpexecution"
-	return iff(isThink, "THINKING", iff(isPre || isPost, "WORKING", "IDLE")), iff(isThink, "正在整理思路…", iff(isPre, "在跑命令…", ""))
+	if evLow == "preinvocation" || evLow == "userpromptsubmit" {
+		return "THINKING", "正在整理思路…"
+	}
+	if evLow == "beforeshellexecution" || evLow == "beforemcpexecution" || evLow == "pretooluse" {
+		return "WORKING", "在跑命令…"
+	}
+	if evLow == "posttooluse" || evLow == "aftershellexecution" || evLow == "aftermcpexecution" {
+		return "WORKING", ""
+	}
+	return "IDLE", ""
 }
+
 func priorityAndTTLForStatus(st string) (CompanionPriority, time.Duration) {
-	p := map[string]CompanionPriority{"ATTENTION": PrioAttention, "ERROR": PrioError, "THINKING": PrioWorking, "READING": PrioWorking, "CODING": PrioWorking, "WORKING": PrioWorking, "DONE": PrioDone}[st]
-	d := map[string]time.Duration{"ATTENTION": ttlAttention, "ERROR": ttlError, "THINKING": ttlThinking, "READING": ttlWorking, "CODING": ttlWorking, "WORKING": ttlWorking, "DONE": ttlDone}[st]
+	p := map[string]CompanionPriority{
+		"ATTENTION": PrioAttention,
+		"ERROR":     PrioError,
+		"THINKING":  PrioWorking,
+		"READING":   PrioWorking,
+		"CODING":    PrioWorking,
+		"WORKING":   PrioWorking,
+		"DONE":      PrioDone,
+	}[st]
+	d := map[string]time.Duration{
+		"ATTENTION": ttlAttention,
+		"ERROR":     ttlError,
+		"THINKING":  ttlThinking,
+		"READING":   ttlWorking,
+		"CODING":    ttlWorking,
+		"WORKING":   ttlWorking,
+		"DONE":      ttlDone,
+	}[st]
 	return p, d
 }
+
 func clipCompanionRunes(s string, maxLen int) string {
-	if r := []rune(strings.TrimSpace(s)); maxLen <= 0 || len(r) <= maxLen {
+	r := []rune(strings.TrimSpace(s))
+	if maxLen <= 0 || len(r) <= maxLen {
 		return string(r)
-	} else {
-		return string(r[:maxLen-1]) + "…"
 	}
+	return string(r[:maxLen-1]) + "…"
 }

@@ -65,7 +65,7 @@ func (a *SpriteAtlas) computeBounds() {
 	if a.sheet == nil {
 		return
 	}
-	a.HasHoldCell, a.HasHoldSwayLeft, a.HasHoldSwayRight = false, false, false
+	a.HasHoldSwayLeft, a.HasHoldSwayRight = false, false
 	a.HasBlink, a.HasWalk, a.HasWave = false, false, false
 	a.HasHopCell, a.HasFullJump, a.HasCustomHold = false, false, false
 	a.HasTilt, a.HasSleep, a.HasYarnRow = false, false, false
@@ -252,9 +252,7 @@ func (a *SpriteAtlas) computeBounds() {
 			}
 
 			if r == 4 && opaque >= 24 {
-				if c == 5 {
-					a.HasHoldCell = true
-				} else if c == 6 {
+				if c == 6 {
 					a.HasHoldSwayLeft = true
 				} else if c == 7 {
 					a.HasHoldSwayRight = true

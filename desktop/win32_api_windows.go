@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -285,6 +286,8 @@ func newDIBSurface(w, h int) *dibSurface {
 
 	var bits unsafe.Pointer
 	hbmp, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	runtime.KeepAlive(&bi)
+	runtime.KeepAlive(&bits)
 	if hbmp == 0 || bits == nil {
 		if hbmp != 0 {
 			procDeleteObject.Call(hbmp)
@@ -293,7 +296,14 @@ func newDIBSurface(w, h int) *dibSurface {
 		return nil
 	}
 	old, _, _ := procSelectObject.Call(memDC, hbmp)
-	return &dibSurface{dc: memDC, bmp: hbmp, oldBmp: old, w: w, h: h, pixels: unsafe.Slice((*byte)(bits), w*h*4)}
+	return &dibSurface{
+		dc:     memDC,
+		bmp:    hbmp,
+		oldBmp: old,
+		w:      w,
+		h:      h,
+		pixels: unsafe.Slice((*byte)(bits), w*h*4),
+	}
 }
 
 func (s *dibSurface) valid() bool {
@@ -321,6 +331,8 @@ func shellOpenURLWin32(target string) bool {
 	verb, _ := syscall.UTF16PtrFromString("open")
 	file, _ := syscall.UTF16PtrFromString(target)
 	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, swShowNormal)
+	runtime.KeepAlive(verb)
+	runtime.KeepAlive(file)
 	return r > 32
 }
 
@@ -334,7 +346,16 @@ func createIconFromNRGBA(img *image.NRGBA) uintptr {
 		return 0
 	}
 	b := buf.Bytes()
-	hicon, _, _ := procCreateIconFromResourceEx.Call(uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 1, 0x00030000, uintptr(size), uintptr(size), 0)
+	hicon, _, _ := procCreateIconFromResourceEx.Call(
+		uintptr(unsafe.Pointer(&b[0])),
+		uintptr(len(b)),
+		1,
+		0x00030000,
+		uintptr(size),
+		uintptr(size),
+		0,
+	)
+	runtime.KeepAlive(b)
 	return hicon
 }
 
@@ -350,7 +371,23 @@ func createIconFromPNGBytes(raw []byte, size int) uintptr {
 
 func createFontByName(faceName string, heightPx, weight int) uintptr {
 	face, _ := syscall.UTF16PtrFromString(faceName)
-	hFont, _, _ := procCreateFontW.Call(uintptr(uint32(int32(-heightPx))), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 4, 0, uintptr(unsafe.Pointer(face)))
+	hFont, _, _ := procCreateFontW.Call(
+		uintptr(uint32(int32(-heightPx))),
+		0,
+		0,
+		0,
+		uintptr(weight),
+		0,
+		0,
+		0,
+		1,
+		0,
+		0,
+		4,
+		0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	runtime.KeepAlive(face)
 	return hFont
 }
 
@@ -371,6 +408,7 @@ func fontFaceMatchesYaHei(hFont uintptr) bool {
 	defer procSelectObject.Call(memDC, old)
 	var buf [64]uint16
 	n, _, _ := procGetTextFaceW.Call(memDC, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
+	runtime.KeepAlive(&buf)
 	if n == 0 {
 		return true
 	}
@@ -392,6 +430,7 @@ func createUIFont(heightPx, weight int) uintptr {
 func getPrimaryWorkArea() winRect {
 	var rc winRect
 	ret, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&rc)), 0)
+	runtime.KeepAlive(&rc)
 	if ret == 0 || rc.Right <= rc.Left || rc.Bottom <= rc.Top {
 		return winRect{Left: 0, Top: 0, Right: 1440, Bottom: 860}
 	}
@@ -406,16 +445,24 @@ func getVirtualScreenRect() winRect {
 	if int32(vw) <= 0 || int32(vh) <= 0 {
 		return getPrimaryWorkArea()
 	}
-	return winRect{Left: int32(vx), Top: int32(vy), Right: int32(vx) + int32(vw), Bottom: int32(vy) + int32(vh)}
+	return winRect{
+		Left:   int32(vx),
+		Top:    int32(vy),
+		Right:  int32(vx) + int32(vw),
+		Bottom: int32(vy) + int32(vh),
+	}
 }
 
 func getCursorScreenPos() (winPoint, bool) {
 	var pt winPoint
 	ret, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	runtime.KeepAlive(&pt)
 	return pt, ret != 0
 }
 
-func nowSeconds() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+func nowSeconds() float64 {
+	return float64(time.Now().UnixNano()) / 1e9
+}
 
 func minUint32(a, b uint32) uint32 {
 	if a < b {

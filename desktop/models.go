@@ -80,19 +80,28 @@ func (s PetSettings) Equal(other PetSettings) bool {
 
 func DefaultPetSettings() PetSettings {
 	return PetSettings{
-		PackID: "dahei", VariantID: "dahei",
+		PackID:    "dahei",
+		VariantID: "dahei",
 		ActiveCats: []ActiveCatPlacement{
 			{PackID: "dahei", VariantID: "dahei", Primary: true, AnchorX: 0.90, AnchorY: 1.0},
 		},
-		PetHidden: false, TrayHidden: false,
-		Roam: "free", Temperament: "daily", MainScale: 1.0,
-		ShowSpeechBubble: true, ShowStatusPill: false,
-		SoundOn: false, ClickThroughLocked: false,
-		SettingsVersion: 3, PerchOnWindows: true, PowerSaverFps: 60, HydrationMinutes: 0, BedtimeHour: -1, GeekCompanionEnabled: true,
+		PetHidden:            false,
+		TrayHidden:           false,
+		Roam:                 "free",
+		Temperament:          "daily",
+		MainScale:            1.0,
+		ShowSpeechBubble:     true,
+		ShowStatusPill:       false,
+		SoundOn:              false,
+		ClickThroughLocked:   false,
+		SettingsVersion:      3,
+		PerchOnWindows:       true,
+		PowerSaverFps:        60,
+		HydrationMinutes:     0,
+		BedtimeHour:          -1,
+		GeekCompanionEnabled: true,
 	}
 }
-
-func DefaultSettings() PetSettings { return DefaultPetSettings() }
 
 func sanitizeActiveCatPlacements(list []ActiveCatPlacement, fallbackPackID, fallbackVariantID string) []ActiveCatPlacement {
 	fbPack := trimStr(fallbackPackID)
@@ -346,7 +355,6 @@ func (v PetVariant) StrippedForDisk() PetVariant {
 type PetPack struct {
 	ID             string       `json:"id"`
 	Name           string       `json:"name"`
-	SlotLabel      string       `json:"slotLabel,omitempty"`
 	Type           string       `json:"type"`
 	IsTemplate     bool         `json:"isTemplate,omitempty"`
 	DefaultVariant string       `json:"defaultVariant"`
@@ -390,9 +398,6 @@ type PetEvent struct {
 	Badge            string          `json:"badge"`
 	Text             string          `json:"text"`
 	ThinkingText     string          `json:"thinkingText"`
-	Expression       string          `json:"expression"`
-	Motion           string          `json:"motion"`
-	WorkHint         string          `json:"workHint"`
 	ToolName         string          `json:"toolName"`
 	ToolArgs         json.RawMessage `json:"toolArgs,omitempty"`
 	SessionID        string          `json:"sessionId,omitempty"`
@@ -428,7 +433,6 @@ type AppStateSnapshot struct {
 	Update       *UpdateInfo        `json:"update,omitempty"`
 	Settings     PetSettings        `json:"settings"`
 	Packs        []PetPack          `json:"packs"`
-	ActivePack   *PetPack           `json:"activePack,omitempty"`
 	Status       string             `json:"status"`
 	Badge        string             `json:"badge,omitempty"`
 	ThinkingText string             `json:"thinkingText,omitempty"`
@@ -498,18 +502,6 @@ type ImportSpriteRequest struct {
 	SpritesheetBase64 string `json:"spritesheetBase64"`
 	ThumbBase64       string `json:"thumbBase64"`
 	Activate          bool   `json:"activate"`
-}
-
-type EditFrameRequest struct {
-	PackID            string `json:"packId"`
-	VariantID         string `json:"variantId"`
-	Row               int    `json:"row"`
-	Col               int    `json:"col"`
-	Action            string `json:"action"`
-	PNGBase64         string `json:"pngBase64"`
-	ImageDataURL      string `json:"imageDataUrl"`
-	SpritesheetBase64 string `json:"spritesheetBase64"`
-	ThumbBase64       string `json:"thumbBase64"`
 }
 
 type BatchPoseSpec struct {
@@ -696,18 +688,17 @@ func (e *CommitPoseEntry) UnmarshalJSON(data []byte) error {
 }
 
 type CommitBatchesRequest struct {
-	Name              string            `json:"name"`
-	VariantName       string            `json:"variantName,omitempty"`
-	PackID            string            `json:"packId"`
-	PackName          string            `json:"packName"`
-	VariantID         string            `json:"variantId"`
-	Color             string            `json:"color"`
-	Activate          bool              `json:"activate"`
-	SkipAutoNormalize bool              `json:"skipAutoNormalize,omitempty"`
-	ReplaceAllPoses   bool              `json:"replaceAllPoses,omitempty"`
-	ClearedKeys       []string          `json:"clearedKeys,omitempty"`
-	Frames            map[string]string `json:"frames"`
-	Poses             []CommitPoseEntry `json:"poses,omitempty"`
+	Name            string            `json:"name"`
+	VariantName     string            `json:"variantName,omitempty"`
+	PackID          string            `json:"packId"`
+	PackName        string            `json:"packName"`
+	VariantID       string            `json:"variantId"`
+	Color           string            `json:"color"`
+	Activate        bool              `json:"activate"`
+	ReplaceAllPoses bool              `json:"replaceAllPoses,omitempty"`
+	ClearedKeys     []string          `json:"clearedKeys,omitempty"`
+	Frames          map[string]string `json:"frames"`
+	Poses           []CommitPoseEntry `json:"poses,omitempty"`
 }
 
 type CatPosesResponse struct {

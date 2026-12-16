@@ -32,7 +32,6 @@ const (
 	StateTouchdown
 	StateHeld
 	StateDazed
-	StateCelebrating
 )
 
 type FlightOrigin int
@@ -49,10 +48,8 @@ type MicroGesture int
 const (
 	GestureNone MicroGesture = iota
 	GesturePawWave
-	GestureNod
 	GestureHeadShake
 	GestureTremble
-	GestureTwirl
 )
 
 type PetParticleKind int
@@ -76,7 +73,7 @@ type SpriteAtlas struct {
 	AtlasID                           uint64
 	Variant                           PetVariant
 	Cols, Rows, CellW, CellH          int
-	Asymmetric, HasHoldCell           bool
+	Asymmetric                        bool
 	HasHoldSwayLeft, HasHoldSwayRight bool
 	HasBlink                          bool
 	HasWalk                           bool
@@ -360,33 +357,6 @@ func (a *SpriteAtlas) FootContactMetrics(row, col int, mirrored bool) (footY, fo
 		fl, fr = 1.0-fr, 1.0-fl
 	}
 	return fy, fl, fr
-}
-
-func (a *SpriteAtlas) FootBottomRatio(row, col int) float64 {
-	if a == nil {
-		return 1.0
-	}
-	if row == 4 && (col == 1 || col == 2 || col == 3 || col == 5 || col == 6 || col == 7) {
-		return 1.0
-	}
-	base := a.restBottomYRatio
-	if base <= 0 {
-		base = 0.94
-	}
-	base = clampFloat(base, 0.72, 1.00)
-	if a.Rows <= 0 || a.Cols <= 0 {
-		return base
-	}
-	r := clampInt(row, 0, a.Rows-1)
-	if r == 0 || r == 1 || r == 2 || r == 3 || r == 9 || r == 10 {
-		return base
-	}
-	if rowIdx := r * a.Cols; rowIdx >= 0 && rowIdx < len(a.bottomYRatios) {
-		if rowBase := a.bottomYRatios[rowIdx]; rowBase > base+0.025 {
-			return clampFloat((base+rowBase)*0.5, 0.72, 1.00)
-		}
-	}
-	return base
 }
 
 func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, tiltDeg float64) *image.NRGBA {
@@ -737,7 +707,7 @@ type CatActor struct {
 	settledFrames int
 }
 
-func NewCatActor(actorID string, atlas *SpriteAtlas, workL, workT, workR, workB, scale, startX float64, skyDrop bool) *CatActor {
+func NewCatActor(actorID string, atlas *SpriteAtlas, workL, workT, workR, workB, scale, startX float64, _ bool) *CatActor {
 	if !isFiniteFloat(workL) {
 		workL = 0
 	}
@@ -772,11 +742,7 @@ func NewCatActor(actorID string, atlas *SpriteAtlas, workL, workT, workR, workB,
 	minX := workL + w*0.5 + 14
 	maxX := math.Max(minX, workR-w*0.5-14)
 	b.X = clampFloat(b.X, minX, maxX)
-	if skyDrop {
-		b.Y, b.VY, b.State, b.Flight = math.Max(workT+90, floorY-320), 120, StateAirborne, FlightDrop
-	} else {
-		b.Y, b.State = floorY, StateResting
-	}
+	b.Y, b.State = floorY, StateResting
 	return b
 }
 
@@ -1025,20 +991,19 @@ func (b *CatActor) BoundsRect() (left, top, right, bottom float64) {
 		return b.HoldX - w*0.5, topY, b.HoldX + w*0.5, topY + h
 	}
 	seatRatio := 1.0
-	perchTuck, floorTuck := 0.0, 0.0
+	perchTuck := 0.0
 	if b.Atlas != nil && b.State != StateAirborne {
 		footYCore, _, _ := b.Atlas.FootContactMetrics(0, 0, b.Facing < 0)
 		if b.OnWindowPerch {
 			perchTuck = 2.5
 			seatRatio = clampFloat(footYCore, 0.72, 1.0)
 		} else {
-			floorTuck = 0.0
 			rawBottom := b.Atlas.RawBottomRatio(0, 0)
 			seatRatio = clampFloat(math.Max(footYCore, rawBottom-0.012), 0.72, 1.0)
 		}
 	}
-	drawTop := b.Y - h*seatRatio + perchTuck + floorTuck
-	return b.X - w*0.5, drawTop - 3.0, b.X + w*0.5, math.Max(b.Y+perchTuck+floorTuck+2.0, drawTop+h*seatRatio)
+	drawTop := b.Y - h*seatRatio + perchTuck
+	return b.X - w*0.5, drawTop - 3.0, b.X + w*0.5, math.Max(b.Y+perchTuck+2.0, drawTop+h*seatRatio)
 }
 
 func (b *CatActor) HitTest(px, py float64) bool {
@@ -1084,7 +1049,7 @@ func (b *CatActor) SetExternalStatus(raw string) {
 		}
 		b.MarkDirty()
 	}
-	if norm == "WAITING" || norm == "SLEEP" {
+	if norm == "WAITING" {
 		if b.State != StateHeld && b.State != StateAirborne {
 			if b.canEnterNapping() {
 				b.transition(StateNapping)
@@ -1136,14 +1101,10 @@ func (b *CatActor) TriggerGesture(kind MicroGesture) {
 	switch kind {
 	case GesturePawWave:
 		b.GestureDuration = b.Atlas.TimedRowTotalSec(3, pawWaveFrameMs)
-	case GestureNod:
-		b.GestureDuration = 0.48
 	case GestureHeadShake:
 		b.GestureDuration = 0.62
 	case GestureTremble:
 		b.GestureDuration = 0.88
-	case GestureTwirl:
-		b.GestureDuration = 0.58
 	default:
 		b.GestureDuration = 0
 	}
@@ -1677,12 +1638,6 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 			b.transition(StateResting)
 			b.TriggerGesture(GestureHeadShake)
 		}
-	case StateCelebrating:
-		b.MarkDirty()
-		squashTarget = math.Sin(b.StateElapsed*13.6) * 0.11
-		if b.StateElapsed >= 2.0 {
-			b.transition(StateResting)
-		}
 	case StateStrolling, StateSprinting:
 		if !b.hasWalk() {
 			b.Y = floor
@@ -1756,7 +1711,7 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 	if isSingle {
 		squashTarget, swayTarget = 0, 0
 		b.Squash, b.SquashVel, b.SwayAngle, b.SwayVel, b.BlinkStartAt = 0, 0, 0, 0, -1
-		if b.State == StateDazed || b.State == StateTouchdown || b.State == StateCelebrating ||
+		if b.State == StateDazed || b.State == StateTouchdown ||
 			b.State == StateNapping || b.State == StateStrolling || b.State == StateSprinting {
 			if b.OnWindowPerch {
 				b.transition(StatePerched)
@@ -1780,14 +1735,12 @@ func (b *CatActor) Step(dt, now float64, roam, temperament string) (singleClicke
 		} else {
 			b.MarkDirty()
 		}
-		if b.Gesture == GestureNod {
-			b.Squash += math.Sin((b.GestureElapsed/math.Max(0.01, b.GestureDuration))*math.Pi*2.0) * 0.05
-			b.MarkDirty()
-		}
 
 		inCrouchCompanion := b.isCompanionCrouchActive(now)
-		inDeepCalmFallback := !b.canEnterNapping() && (b.ExternalStatus == "WAITING" || (!b.OnWindowPerch && b.ExternalStatus == "IDLE" && b.RelaxElapsed > 240.0))
-		if b.hasBlink() && (b.State == StateResting || b.State == StatePerched) && b.Gesture == GestureNone && !inCrouchCompanion && !inDeepCalmFallback {
+		inDeepCalmFallback := !b.canEnterNapping() &&
+			(b.ExternalStatus == "WAITING" || (!b.OnWindowPerch && b.ExternalStatus == "IDLE" && b.RelaxElapsed > 240.0))
+		if b.hasBlink() && (b.State == StateResting || b.State == StatePerched) &&
+			b.Gesture == GestureNone && !inCrouchCompanion && !inDeepCalmFallback {
 			if b.BlinkStartAt < 0 && b.ElapsedT >= b.BlinkNextAt {
 				b.BlinkStartAt = b.ElapsedT
 				b.MarkDirty()
@@ -2025,8 +1978,7 @@ func (b *CatActor) hasHighFreqParticles() bool {
 }
 
 func (b *CatActor) IsHighFreqActive(now float64) bool {
-	if b.IsInteractiveMotion() || b.State == StateStrolling ||
-		b.State == StateDazed || b.State == StateCelebrating {
+	if b.IsInteractiveMotion() || b.State == StateStrolling || b.State == StateDazed {
 		return true
 	}
 	if b.Gesture != GestureNone || b.hasHighFreqParticles() || math.Abs(b.Squash) > 0.004 || math.Abs(b.SquashVel) > 0.01 || math.Abs(b.SwayAngle) > 0.2 {
@@ -2071,9 +2023,6 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 		sx, sy = 1.0, 1.0+breath
 	} else {
 		sx, sy = 1.0+b.Squash*0.22-breath*0.45, 1.0-b.Squash*0.20+breath
-		if b.Gesture == GestureTwirl {
-			sx *= math.Abs(math.Cos((b.GestureElapsed/math.Max(0.01, b.GestureDuration))*math.Pi*2.0))*0.85 + 0.15
-		}
 	}
 
 	tilt := 0.0
@@ -2107,7 +2056,7 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 	footYCore, footL, footR := b.Atlas.FootContactMetrics(row, col, mirrored)
 	rawBottom := b.Atlas.RawBottomRatio(row, col)
 	floor := b.ActiveFloorY()
-	perchTuck, floorTuck := 0.0, 0.0
+	perchTuck := 0.0
 
 	var drawLeft, drawTop, centerX float64
 	if b.State == StateHeld {
@@ -2124,12 +2073,11 @@ func (b *CatActor) CurrentPoseMode(now float64, temperament string, softwareFram
 				perchTuck = 2.5
 				seatRatio = clampFloat(footYCore, 0.72, 1.0)
 			} else {
-				floorTuck = 0.0
 				seatRatio = clampFloat(math.Max(footYCore, rawBottom-0.012), 0.72, 1.0)
 			}
 		}
 		drawLeft = centerX - float64(drawW)*0.5
-		drawTop = b.Y - float64(drawH)*seatRatio + perchTuck + floorTuck
+		drawTop = b.Y - float64(drawH)*seatRatio + perchTuck
 	}
 
 	actualPawY := drawTop + float64(drawH)*footYCore
@@ -2316,12 +2264,6 @@ func (b *CatActor) selectCell(now float64, temperament string) (int, int, bool) 
 		}
 		return 1, b.Atlas.PickLoopCol(1, step), false
 	}
-	if b.State == StateCelebrating {
-		if b.hasWave() {
-			return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, b.StateElapsed, false), false
-		}
-		return 0, 0, false
-	}
 	if b.Gesture == GesturePawWave {
 		if b.hasWave() {
 			return 3, b.Atlas.PickTimedCol(3, pawWaveFrameMs, b.GestureElapsed, true), false
@@ -2486,17 +2428,6 @@ func pickClampedTimedFrame(durationsMs []int, tSec float64) int {
 	return len(durationsMs) - 1
 }
 
-func pawWaveTotalSec() float64 {
-	totalMs := 0
-	for _, d := range pawWaveFrameMs {
-		totalMs += d
-	}
-	if totalMs <= 0 {
-		return 1.12
-	}
-	return float64(totalMs) / 1000.0
-}
-
 func normalizeStatus(raw string) string {
 	s := strings.ToUpper(strings.TrimSpace(raw))
 	switch s {
@@ -2590,10 +2521,6 @@ func statusDotRGBForTheme(st, alertLevel string, isDark bool) (uint8, uint8, uin
 	}
 }
 
-func statusDotRGB(st string) (uint8, uint8, uint8) {
-	return statusDotRGBForTheme(st, "", false)
-}
-
 func FrameIntervalMsForMotion(fps int, interactive, active bool) int {
 	if interactive {
 		return 16
@@ -2605,10 +2532,6 @@ func FrameIntervalMsForMotion(fps int, interactive, active bool) int {
 		return 16
 	}
 	return 33
-}
-
-func FrameIntervalMsForFps(fps int, active bool) int {
-	return FrameIntervalMsForMotion(fps, false, active)
 }
 
 func isFiniteFloat(v float64) bool {

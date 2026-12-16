@@ -7,7 +7,6 @@ import (
 )
 
 const (
-	SoftWarnActiveCats    = 8
 	MaxAutoPerchCats      = 2
 	AnchorPersistDebounce = 2 * time.Second
 )
@@ -52,7 +51,11 @@ func normalizeFleetDisplays(displays []DisplayRect) ([]DisplayRect, DisplayRect)
 			continue
 		}
 		if d.ID = trimStr(d.ID); d.ID == "" {
-			d.ID = iff(d.Primary || i == 0, "primary", "display-"+string(rune('a'+(i%26))))
+			if d.Primary || i == 0 {
+				d.ID = "primary"
+			} else {
+				d.ID = "display-" + string(rune('a'+(i%26)))
+			}
 		}
 		if d.Primary && primaryIdx < 0 {
 			primaryIdx = len(out)
@@ -89,7 +92,10 @@ func displaySafeXRange(disp DisplayRect, scale float64, atlas *SpriteAtlas) (hw,
 }
 
 func anchorToScreenX(disp DisplayRect, anchorX, scale float64, atlas *SpriteAtlas) float64 {
-	ax := iff(isFiniteFloat(anchorX) && anchorX > 0, anchorX, 0.90)
+	ax := 0.90
+	if isFiniteFloat(anchorX) && anchorX > 0 {
+		ax = anchorX
+	}
 	_, minX, maxX := displaySafeXRange(disp, scale, atlas)
 	return clampFloat(disp.Left+clampFloat(ax, 0.04, 0.96)*disp.Width(), minX, maxX)
 }
@@ -103,14 +109,21 @@ func fallbackCornerX(disp DisplayRect, scale float64, atlas *SpriteAtlas, slotId
 	return golden
 }
 
-func (f *CatFleet) Reconcile(placements []ActiveCatPlacement, displays []DisplayRect, scale float64, loadAtlas func(packID, variantID string) *SpriteAtlas) {
+func (f *CatFleet) Reconcile(
+	placements []ActiveCatPlacement,
+	displays []DisplayRect,
+	scale float64,
+	loadAtlas func(packID, variantID string) *SpriteAtlas,
+) {
 	if f == nil {
 		return
 	}
 	normDisplays, primaryDisp := normalizeFleetDisplays(displays)
 	f.displays = normDisplays
-	sc, clean := clampFloat(scale, 0.35, 1.40), sanitizeActiveCatPlacements(placements, "dahei", "dahei")
-	nextMembers, nextByKey := make([]*FleetMember, 0, len(clean)), make(map[string]*FleetMember, len(clean))
+	sc := clampFloat(scale, 0.35, 1.40)
+	clean := sanitizeActiveCatPlacements(placements, "dahei", "dahei")
+	nextMembers := make([]*FleetMember, 0, len(clean))
+	nextByKey := make(map[string]*FleetMember, len(clean))
 	for idx, p := range clean {
 		key, targetDisp, softFallback := CatKey(p.PackID, p.VariantID), primaryDisp, false
 		if p.DisplayID != "" {
@@ -132,20 +145,40 @@ func (f *CatFleet) Reconcile(placements []ActiveCatPlacement, displays []Display
 			ex.Actor.SetWorkArea(targetDisp.Left, targetDisp.Top, targetDisp.Right, targetDisp.Bottom)
 			if ex.SoftFallbackToPrimary != softFallback {
 				ex.ManualWindowPerch, ex.Actor.OnWindowPerch = false, false
-				ex.Actor.X = iff(softFallback, fallbackCornerX(primaryDisp, sc, ex.Actor.Atlas, idx), anchorToScreenX(targetDisp, p.AnchorX, sc, ex.Actor.Atlas))
+				if softFallback {
+					ex.Actor.X = fallbackCornerX(primaryDisp, sc, ex.Actor.Atlas, idx)
+				} else {
+					ex.Actor.X = anchorToScreenX(targetDisp, p.AnchorX, sc, ex.Actor.Atlas)
+				}
 				ex.Actor.Y, ex.Actor.VX, ex.Actor.VY = ex.Actor.FloorY, 0, 0
 				ex.Actor.MarkDirty()
-			} else if !softFallback && ex.Actor.State != StateHeld && (ex.EffectiveDisplayID != targetDisp.ID || ex.Placement.DisplayID != p.DisplayID || math.Abs(ex.Placement.AnchorX-p.AnchorX) > 1e-4) {
-				ex.Actor.X = anchorToScreenX(targetDisp, p.AnchorX, sc, ex.Actor.Atlas)
-				ex.Actor.MarkDirty()
+			} else {
+				dispChanged := ex.EffectiveDisplayID != targetDisp.ID || ex.Placement.DisplayID != p.DisplayID
+				anchorChanged := math.Abs(ex.Placement.AnchorX-p.AnchorX) > 1e-4
+				if !softFallback && ex.Actor.State != StateHeld && (dispChanged || anchorChanged) {
+					ex.Actor.X = anchorToScreenX(targetDisp, p.AnchorX, sc, ex.Actor.Atlas)
+					ex.Actor.MarkDirty()
+				}
 			}
 			ex.Placement, ex.EffectiveDisplayID, ex.SoftFallbackToPrimary = p, targetDisp.ID, softFallback
 			nextMembers, nextByKey[key] = append(nextMembers, ex), ex
 			continue
 		}
-		startX := iff(softFallback, fallbackCornerX(primaryDisp, sc, atlas, idx), anchorToScreenX(targetDisp, p.AnchorX, sc, atlas))
+		var startX float64
+		if softFallback {
+			startX = fallbackCornerX(primaryDisp, sc, atlas, idx)
+		} else {
+			startX = anchorToScreenX(targetDisp, p.AnchorX, sc, atlas)
+		}
 		actor := NewCatActor(key, atlas, targetDisp.Left, targetDisp.Top, targetDisp.Right, targetDisp.Bottom, sc, startX, false)
-		m := &FleetMember{Key: key, Placement: p, Actor: actor, EffectiveDisplayID: targetDisp.ID, SoftFallbackToPrimary: softFallback, LastCuddleAt: -999}
+		m := &FleetMember{
+			Key:                   key,
+			Placement:             p,
+			Actor:                 actor,
+			EffectiveDisplayID:    targetDisp.ID,
+			SoftFallbackToPrimary: softFallback,
+			LastCuddleAt:          -999,
+		}
 		nextMembers, nextByKey[key] = append(nextMembers, m), m
 	}
 	f.Members, f.byKey = nextMembers, nextByKey
@@ -162,13 +195,14 @@ func (f *CatFleet) PrimaryMember() *FleetMember {
 	}
 	return f.Members[0]
 }
+
 func (f *CatFleet) Member(key string) *FleetMember {
 	if f != nil && f.byKey != nil {
 		return f.byKey[key]
 	}
 	return nil
 }
-func (f *CatFleet) ShouldSoftWarn() bool { return f != nil && len(f.Members) > SoftWarnActiveCats }
+
 func (f *CatFleet) RecordCuddle(keyA, keyB string, now float64) {
 	for _, k := range []string{keyA, keyB} {
 		if m := f.Member(k); m != nil {
@@ -176,6 +210,7 @@ func (f *CatFleet) RecordCuddle(keyA, keyB string, now float64) {
 		}
 	}
 }
+
 func (f *CatFleet) MarkManualPerch(key string, manual bool) {
 	if m := f.Member(key); m != nil {
 		m.ManualWindowPerch = manual
@@ -209,7 +244,11 @@ func (f *CatFleet) ResetAllToCorners(displays []DisplayRect) {
 	if f == nil || len(f.Members) == 0 {
 		return
 	}
-	normDisplays, primaryDisp := normalizeFleetDisplays(iff(len(displays) > 0, displays, f.displays))
+	dispInput := f.displays
+	if len(displays) > 0 {
+		dispInput = displays
+	}
+	normDisplays, primaryDisp := normalizeFleetDisplays(dispInput)
 	f.displays = normDisplays
 	ordered, primary := make([]*FleetMember, 0, len(f.Members)), f.PrimaryMember()
 	if primary != nil {
@@ -228,7 +267,8 @@ func (f *CatFleet) ResetAllToCorners(displays []DisplayRect) {
 		m.EffectiveDisplayID, m.ManualWindowPerch, m.Actor.OnWindowPerch = primaryDisp.ID, false, false
 		m.Actor.SetWorkArea(primaryDisp.Left, primaryDisp.Top, primaryDisp.Right, primaryDisp.Bottom)
 		w, _ := m.Actor.DisplaySize()
-		minX, maxX := primaryDisp.Left+w*0.5+14.0, math.Max(primaryDisp.Left+w*0.5+14.0, primaryDisp.Right-w*0.5-14.0)
+		minX := primaryDisp.Left + w*0.5 + 14.0
+		maxX := math.Max(minX, primaryDisp.Right-w*0.5-14.0)
 		goldenX := clampFloat(primaryDisp.Right-w*0.5-64.0, minX, maxX)
 		span, x := math.Max(0.0, goldenX-minX), goldenX
 		if i > 0 && n > 1 && span >= 1.0 {
@@ -240,9 +280,17 @@ func (f *CatFleet) ResetAllToCorners(displays []DisplayRect) {
 			} else {
 				cols := maxInt(2, int(math.Floor(span/minRowStep))+1)
 				pass, slot, base := i/cols, i%cols, span/float64(cols-1)
-				x = iff(pass%2 == 0, goldenX-float64(slot)*base, minX+float64(slot)*base)
+				if pass%2 == 0 {
+					x = goldenX - float64(slot)*base
+				} else {
+					x = minX + float64(slot)*base
+				}
 				phase := math.Mod(float64(pass)*0.61803398875, 1.0) * base * 0.42
-				x = iff(x+phase <= maxX, x+phase, x-phase)
+				if x+phase <= maxX {
+					x += phase
+				} else {
+					x -= phase
+				}
 			}
 		}
 		x = resolveNonOverlappingX(x, minX, maxX, i, n, placedX)
@@ -253,7 +301,8 @@ func (f *CatFleet) ResetAllToCorners(displays []DisplayRect) {
 		m.Actor.transition(StateResting)
 		m.Actor.MarkDirty()
 		if !m.SoftFallbackToPrimary {
-			m.Placement.AnchorX, m.Placement.AnchorY = clampFloat((m.Actor.X-primaryDisp.Left)/primaryDisp.Width(), 0.04, 0.96), 1.0
+			m.Placement.AnchorX = clampFloat((m.Actor.X-primaryDisp.Left)/primaryDisp.Width(), 0.04, 0.96)
+			m.Placement.AnchorY = 1.0
 			if m.Placement.DisplayID != "" {
 				m.Placement.DisplayID = primaryDisp.ID
 			}
@@ -292,9 +341,12 @@ func (f *CatFleet) ApplySteadyAntiOverlap(now float64) {
 }
 
 func actorAntiOverlapBounds(a *CatActor, halfSpan float64) (float64, float64) {
-	lo, hi := a.WorkLeft+halfSpan+14.0, math.Max(a.WorkLeft+halfSpan+14.0, a.WorkRight-halfSpan-14.0)
+	lo := a.WorkLeft + halfSpan + 14.0
+	hi := math.Max(lo, a.WorkRight-halfSpan-14.0)
 	if a.OnWindowPerch && a.PerchAllowed && a.ActiveTopBar.Valid {
-		if pLo, pHi := math.Max(lo, a.ActiveTopBar.Left+halfSpan*0.8), math.Min(hi, a.ActiveTopBar.Right-halfSpan*0.8); pHi >= pLo {
+		pLo := math.Max(lo, a.ActiveTopBar.Left+halfSpan*0.8)
+		pHi := math.Min(hi, a.ActiveTopBar.Right-halfSpan*0.8)
+		if pHi >= pLo {
 			return pLo, pHi
 		}
 	}
@@ -304,7 +356,10 @@ func actorAntiOverlapBounds(a *CatActor, halfSpan float64) (float64, float64) {
 func applyClusterAntiOverlap(cluster []*FleetMember) {
 	k, wSum, maxHalfW := len(cluster), 0.0, 0.0
 	sort.SliceStable(cluster, func(i, j int) bool {
-		return iff(math.Abs(cluster[i].Actor.X-cluster[j].Actor.X) > 1e-6, cluster[i].Actor.X < cluster[j].Actor.X, cluster[i].Key < cluster[j].Key)
+		if math.Abs(cluster[i].Actor.X-cluster[j].Actor.X) > 1e-6 {
+			return cluster[i].Actor.X < cluster[j].Actor.X
+		}
+		return cluster[i].Key < cluster[j].Key
 	})
 	for _, m := range cluster {
 		w, _ := m.Actor.DisplaySize()
@@ -312,7 +367,8 @@ func applyClusterAntiOverlap(cluster []*FleetMember) {
 	}
 	wAvg := wSum / float64(k)
 	boundMin, boundMax := actorAntiOverlapBounds(cluster[0].Actor, maxHalfW)
-	targetDist, maxDeficit := math.Min(math.Max(56.0, wAvg*0.68), (math.Max(0.0, boundMax-boundMin)*0.88)/float64(k-1)), 0.0
+	targetDist := math.Min(math.Max(56.0, wAvg*0.68), (math.Max(0.0, boundMax-boundMin)*0.88)/float64(k-1))
+	maxDeficit := 0.0
 	for j := 0; j < k-1 && targetDist > 1.5; j++ {
 		maxDeficit = math.Max(maxDeficit, targetDist-(cluster[j+1].Actor.X-cluster[j].Actor.X))
 	}
@@ -325,7 +381,10 @@ func applyClusterAntiOverlap(cluster []*FleetMember) {
 		if j > 0 {
 			rel[j] = rel[j-1] + math.Max(cluster[j].Actor.X-cluster[j-1].Actor.X, targetDist)
 		}
-		invMob := iff(cluster[j].Actor.State == StateNapping, 1.0/0.15, 1.0)
+		invMob := 1.0
+		if cluster[j].Actor.State == StateNapping {
+			invMob = 1.0 / 0.15
+		}
 		invSum += invMob
 		weightedDiff += invMob * (cluster[j].Actor.X - rel[j])
 	}
@@ -396,8 +455,13 @@ func (f *CatFleet) DistributeWindowPerch(topBars map[string]ActiveWindowTopBar, 
 	for _, m := range f.Members {
 		if m != nil && m.Actor != nil {
 			bar := barFor(m)
-			m.ManualWindowPerch = m.ManualWindowPerch && granted[m] && bar.Valid
-			m.Actor.SetActiveWindowTopBar(iff(granted[m] && bar.Valid, bar, ActiveWindowTopBar{}), granted[m] && bar.Valid)
+			canPerch := granted[m] && bar.Valid
+			m.ManualWindowPerch = m.ManualWindowPerch && canPerch
+			if canPerch {
+				m.Actor.SetActiveWindowTopBar(bar, true)
+			} else {
+				m.Actor.SetActiveWindowTopBar(ActiveWindowTopBar{}, false)
+			}
 		}
 	}
 }

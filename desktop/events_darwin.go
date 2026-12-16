@@ -37,8 +37,11 @@ func (o *OverlayHost) presentHUD(rs RenderSnapshot, prim *FleetMember, mp PetPos
 			mon = found
 		}
 	}
-	cTitle, cBody, cHint := C.CString(vm.Title), C.CString(vm.Body), C.CString(vm.UnlockHint)
-	cPill, cBub := C.CString(vm.PillText), C.CString(vm.BubbleText)
+	cTitle := C.CString(vm.Title)
+	cBody := C.CString(vm.Body)
+	cHint := C.CString(vm.UnlockHint)
+	cPill := C.CString(vm.PillText)
+	cBub := C.CString(vm.BubbleText)
 	defer func() {
 		C.free(unsafe.Pointer(cTitle))
 		C.free(unsafe.Pointer(cBody))
@@ -48,22 +51,26 @@ func (o *OverlayHost) presentHUD(rs RenderSnapshot, prim *FleetMember, mp PetPos
 	}()
 
 	var hud C.MeowHUDState
-	hud.locked = C.int(iff(o.isLocked, 1, 0))
+	hud.locked = boolToCInt(o.isLocked)
 	hud.mode = C.int(vm.Mode)
-	hud.isAttention = C.int(iff(vm.ShowAttention, 1, 0))
-	hud.collapsedToPill = C.int(iff(vm.CollapsedToPill, 1, 0))
-	hud.showCloseBtn = C.int(iff(vm.ShowCloseButton, 1, 0))
-	hud.showBubbleDot = C.int(iff(vm.ShowBubbleDot, 1, 0))
-	hud.triggerEntrance = C.int(iff(triggerEntrance, 1, 0))
+	hud.collapsedToPill = boolToCInt(vm.CollapsedToPill)
+	hud.showCloseBtn = boolToCInt(vm.ShowCloseButton)
+	hud.showBubbleDot = boolToCInt(vm.ShowBubbleDot)
+	hud.triggerEntrance = boolToCInt(triggerEntrance)
 	hud.revision = C.uint64_t(vm.Revision)
-	hud.headX, hud.headTopY = C.double(mp.HeadX), C.double(mp.HeadTopY)
+	hud.headX = C.double(mp.HeadX)
+	hud.headTopY = C.double(mp.HeadTopY)
 	hud.catL, hud.catT, hud.catR, hud.catB = C.double(bl), C.double(bt), C.double(br), C.double(bb)
 	hud.workL, hud.workT, hud.workR, hud.workB = C.double(mon.Left), C.double(mon.Top), C.double(mon.Right), C.double(mon.Bottom)
 	hud.bgR, hud.bgG, hud.bgB = C.int(vm.Palette.Bg.R), C.int(vm.Palette.Bg.G), C.int(vm.Palette.Bg.B)
 	hud.borderR, hud.borderG, hud.borderB = C.int(vm.Palette.Border.R), C.int(vm.Palette.Border.G), C.int(vm.Palette.Border.B)
 	hud.dotR, hud.dotG, hud.dotB = C.int(vm.PillDot.R), C.int(vm.PillDot.G), C.int(vm.PillDot.B)
 	hud.textR, hud.textG, hud.textB = C.int(vm.Palette.Text.R), C.int(vm.Palette.Text.G), C.int(vm.Palette.Text.B)
-	hud.title, hud.body, hud.unlockHint, hud.pillText, hud.bubbleText = cTitle, cBody, cHint, cPill, cBub
+	hud.title = cTitle
+	hud.body = cBody
+	hud.unlockHint = cHint
+	hud.pillText = cPill
+	hud.bubbleText = cBub
 	C.meowDarwinPresentHUD(&hud)
 }
 
@@ -73,6 +80,7 @@ func (o *OverlayHost) resetAllToCorners() {
 	}
 	o.refreshScreens()
 	o.draggingWinID = 0
+	C.meowDarwinCancelDragLock()
 	o.fleet.ResetAllToCorners(o.displays)
 	o.fleet.MarkAnchorDirty(time.Now())
 	o.ensureTimer(16)
@@ -81,7 +89,8 @@ func (o *OverlayHost) resetAllToCorners() {
 
 func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, nowT time.Time) {
 	if kind == int(C.MEOW_PTR_TRAY) {
-		o.menuFromTray, o.menuTargetWinID, o.menuTargetKey = true, 0, ""
+		o.menuTargetWinID = 0
+		o.menuTargetKey = ""
 		o.popupMenu(true)
 		return
 	}
@@ -95,12 +104,17 @@ func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, now
 		if m == nil || m.Actor == nil {
 			return
 		}
-		o.draggingWinID, o.menuTargetWinID, o.menuTargetKey = wid, wid, m.Key
+		o.draggingWinID = wid
+		o.menuTargetWinID = wid
+		o.menuTargetKey = m.Key
 		m.Actor.PointerDown(x, y, nowSec)
 		o.ensureTimer(16)
 		o.renderFleet(false)
 	case int(C.MEOW_PTR_DRAG):
-		targetID := iff(o.draggingWinID != 0, o.draggingWinID, wid)
+		targetID := wid
+		if o.draggingWinID != 0 {
+			targetID = o.draggingWinID
+		}
 		m := o.memberByWinID(targetID)
 		if m == nil || m.Actor == nil {
 			return
@@ -115,7 +129,10 @@ func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, now
 		o.ensureTimer(16)
 		o.renderFleet(false)
 	case int(C.MEOW_PTR_UP):
-		targetID := iff(o.draggingWinID != 0, o.draggingWinID, wid)
+		targetID := wid
+		if o.draggingWinID != 0 {
+			targetID = o.draggingWinID
+		}
 		o.draggingWinID = 0
 		m := o.memberByWinID(targetID)
 		if m == nil || m.Actor == nil {
@@ -149,14 +166,15 @@ func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, now
 		o.ensureTimer(16)
 		o.renderFleet(false)
 	case int(C.MEOW_PTR_RIGHT_UP):
-		o.menuFromTray = false
 		if m := o.memberByWinID(wid); m != nil {
-			o.menuTargetWinID, o.menuTargetKey = wid, m.Key
+			o.menuTargetWinID = wid
+			o.menuTargetKey = m.Key
 			if m.Actor != nil {
 				m.Actor.LastInteractAt = nowSec
 			}
 		} else {
-			o.menuTargetWinID, o.menuTargetKey = 0, ""
+			o.menuTargetWinID = 0
+			o.menuTargetKey = ""
 		}
 		o.popupMenu(false)
 	}
@@ -173,9 +191,15 @@ func (o *OverlayHost) activateHostOrFallback(rev uint64) {
 	ok := C.meowDarwinActivateHostWindow(C.int(targets.TargetPID), cCSV)
 	C.free(unsafe.Pointer(cCSV))
 	if ok == 0 {
-		o.hudTracker.NotifyActivateFailed(iff(rs.Attention.Revision != 0, rs.Attention.Revision, rev), time.Now())
+		targetRev := rev
+		if rs.Attention.Revision != 0 {
+			targetRev = rs.Attention.Revision
+		}
+		o.hudTracker.NotifyActivateFailed(targetRev, time.Now())
 		o.RequestSync()
-		time.AfterFunc(HUDFallbackTipDuration+40*time.Millisecond, func() { o.RequestSync() })
+		time.AfterFunc(HUDFallbackTipDuration+40*time.Millisecond, func() {
+			o.RequestSync()
+		})
 	}
 }
 
@@ -190,11 +214,16 @@ func (o *OverlayHost) resetSingleCatToCorner(targetKey string) {
 	if o.draggingWinID != 0 && o.winToKey[o.draggingWinID] == targetKey {
 		m.Actor.Pressing = false
 		o.draggingWinID = 0
+		C.meowDarwinCancelDragLock()
 	}
 	o.refreshScreens()
-	if disp, ok := findDisplayByID(o.displays, m.EffectiveDisplayID); ok {
-		m.Actor.SetWorkArea(disp.Left, disp.Top, disp.Right, disp.Bottom)
+	disp, ok := findDisplayByID(o.displays, m.EffectiveDisplayID)
+	if !ok {
+		_, disp = normalizeFleetDisplays(o.displays)
 	}
+	m.EffectiveDisplayID = disp.ID
+	m.SoftFallbackToPrimary = false
+	m.Actor.SetWorkArea(disp.Left, disp.Top, disp.Right, disp.Bottom)
 	m.ManualWindowPerch = false
 	m.Actor.ResetToBottomRight()
 	o.fleet.MarkAnchorDirty(time.Now())
@@ -211,7 +240,7 @@ func (o *OverlayHost) executeMenuAction(act string) {
 		return
 	}
 	switch act {
-	case "reset_pos", "reset_all_pos":
+	case "reset_pos":
 		o.ctrl.ResetCornerPosition()
 	case "open_workshop":
 		u := C.CString(fmt.Sprintf("http://127.0.0.1:%d/workshop", o.ctrl.ListenPort()))
@@ -238,6 +267,6 @@ func (o *OverlayHost) popupMenu(fromStatusItem bool) {
 	}
 	jb, _ := json.Marshal(items)
 	cs := C.CString(string(jb))
-	C.meowDarwinShowContextMenu(cs, C.int(iff(fromStatusItem, 1, 0)))
+	C.meowDarwinShowContextMenu(cs, boolToCInt(fromStatusItem))
 	C.free(unsafe.Pointer(cs))
 }

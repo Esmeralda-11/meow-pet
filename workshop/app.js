@@ -1,111 +1,38 @@
-// MeowPet 猫咪工坊主入口：状态容器、多猫画廊/工作台/试播舞台/代理联动/设置面板装配与导出契约
+// MeowPet 猫咪工坊主入口：状态容器、多猫画廊/工作台/试播舞台/代理联动/设置面板装配
 
 import {
-  DEFAULT_PROPORTION_ID,
-  PROPORTION_PRESETS,
-  getProportionPreset,
-  STYLE_PRESETS,
-  getStylePreset,
-  BATCH_META,
-  POSE_SLOTS,
-  POSE_INDEX_BY_KEY,
-  PREVIEW_MODES,
-  selectLockedFramesForBatch,
-  buildBatchPrompt,
-  buildSingleCellPrompt,
-  buildSinglePosePrompt,
-  composeReferencePngDataUrl,
-  h,
-  toDataUrl,
-  extractPoseUrl,
-  isSupportedImageFile,
-  loadImage,
-  readFileAsDataURL,
-  detectAlphaBounds,
-  copyTextSafe,
-  sampleDominantCatColor,
-  translateFriendlyError,
+  DEFAULT_PROPORTION_ID, PROPORTION_PRESETS, getProportionPreset, STYLE_PRESETS, getStylePreset,
+  BATCH_META, POSE_SLOTS, POSE_INDEX_BY_KEY, PREVIEW_MODES, selectLockedFramesForBatch,
+  buildBatchPrompt, buildSingleCellPrompt, buildSinglePosePrompt, composeReferencePngDataUrl,
+  h, toDataUrl, extractPoseUrl, isSupportedImageFile, loadImage, readFileAsDataURL,
+  detectAlphaBounds, copyTextSafe, sampleDominantCatColor, translateFriendlyError,
 } from './prompt-kit.js';
-import {
-  normalizeActiveCats,
-  closeFloatingMenu,
-  renderGalleryPanel,
-} from './gallery-panel.js';
+import { normalizeActiveCats, closeFloatingMenu, renderGalleryPanel } from './gallery-panel.js';
 import { refreshAgentsStatusPanel } from './agents-panel.js';
+import { getCachedFootContact, detectWalkGaitCollapse } from './stage-probe.js';
 import {
-  probeFootContact,
-  getCachedFootContact,
-  computeSpriteBox,
-  drawContactShadow,
-  drawStageCat,
-  detectWalkGaitCollapse,
-} from './stage-probe.js';
-import {
-  YARN_STAGE_DURATIONS,
-  styleRefCacheKey,
-  getCellByKeyFromState,
-  hasStageUserCatFromState,
-  isPreviewModeUploadedPanel,
-  ensureStyleRefCatLoadedPanel,
-  ensureProportionDemoLoadedPanel,
-  ensureStyleSwatchLoadedPanel,
-  ensureStyleDemoLoadedPanel,
-  ensureDemoThumbLoadedPanel,
-  getActiveStyleDemoImg,
-  triggerStageBouncePanel,
-  pickStageSpritePanel,
-  renderStageFramePanel,
-  redrawStageImmediatePanel,
-  startLiveStageLoopPanel,
+  styleRefCacheKey, getCellByKeyFromState, hasStageUserCatFromState, isPreviewModeUploadedPanel,
+  ensureStyleRefCatLoadedPanel, ensureProportionDemoLoadedPanel, ensureStyleSwatchLoadedPanel,
+  ensureStyleDemoLoadedPanel, ensureDemoThumbLoadedPanel, getActiveStyleDemoImg,
+  triggerStageBouncePanel, pickStageSpritePanel, renderStageFramePanel,
+  redrawStageImmediatePanel, startLiveStageLoopPanel,
 } from './stage-panel.js';
 import {
-  initAppearancePanel,
-  renderSettingsPanel,
-  renderUpdateStatePanel,
-  checkAppUpdatePanel,
-  openAppUpdateDownloadPanel,
-  dismissAppUpdatePanel,
-  bindSettingsEventsPanel,
+  initAppearancePanel, renderSettingsPanel, renderUpdateStatePanel, bindSettingsEventsPanel,
 } from './settings-panel.js';
 import {
-  renderRefPhotoSlotPanel,
-  setRefPhotoTagPanel,
-  removeRefPhotoAtPanel,
-  clearAllRefPhotosPanel,
-  handleRefPhotoFilesPanel,
-  bindRefPhotoSlotPanel,
+  renderRefPhotoSlotPanel, setRefPhotoTagPanel, clearAllRefPhotosPanel,
+  handleRefPhotoFilesPanel, bindRefPhotoSlotPanel,
 } from './ref-photo-panel.js';
 import {
-  getCellSourceUrl,
-  getBatchSlots,
-  countBatchFilled,
-  countCoreFilled,
-  countExtFilled,
-  countTotalFilled,
-  hasLockedCatRef,
-  computeFilledFramesSignature,
-  updatePoseCellDomPanel,
-  setCellDataUrlPanel,
-  buildCorePoseGridDomPanel,
-  buildExtPoseGridDomPanel,
-  selectPoseCellPanel,
-  updateCommitBarAndStageHintPanel,
-  renderStudioStatePanel,
-  autoNormalizeFilledPosesPanel,
-  handleBatchFilePanel,
-  replaceSingleCellWithFilePanel,
+  getCellSourceUrl, getBatchSlots, countBatchFilled, countCoreFilled, countExtFilled, countTotalFilled,
+  hasLockedCatRef, computeFilledFramesSignature, updatePoseCellDomPanel, setCellDataUrlPanel,
+  buildCorePoseGridDomPanel, buildExtPoseGridDomPanel, selectPoseCellPanel,
+  updateCommitBarAndStageHintPanel, renderStudioStatePanel, autoNormalizeFilledPosesPanel,
+  handleBatchFilePanel, replaceSingleCellWithFilePanel,
 } from './studio-panel.js';
 
-export {
-  normalizeActiveCats,
-  probeFootContact,
-  getCachedFootContact,
-  YARN_STAGE_DURATIONS,
-  computeSpriteBox,
-  drawContactShadow,
-  drawStageCat,
-  detectWalkGaitCollapse,
-};
+export { getCachedFootContact, detectWalkGaitCollapse };
 
 const $ = (id) => document.getElementById(id);
 const IS_WIN = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '');
@@ -143,40 +70,27 @@ function svgH(tag, attrs = {}, ...children) {
   return el;
 }
 
+const PROPORTION_ICON_PATHS = {
+  chibi: 'M3.4 5.5L2.9 1.7L6.2 3.4A4.9 4.0 0 0 1 9.8 3.4L13.1 1.7L12.6 5.5A4.8 4.0 0 0 1 10.8 9.2C11.4 10.0 11.6 11.3 11.4 12.6C11.1 13.8 9.8 14.5 8 14.5C6.2 14.5 4.9 13.8 4.6 12.6C4.4 11.3 4.6 10.0 5.2 9.2A4.8 4.0 0 0 1 3.4 5.5Z',
+  natural: 'M5.3 4.3L4.9 1.6L7.0 3.0A3.1 2.7 0 0 1 9.0 3.0L11.1 1.6L10.7 4.3A3.0 2.7 0 0 1 9.8 6.9C10.9 7.8 11.4 9.8 11.2 12.2C11.1 13.7 9.8 14.5 8 14.5C6.2 14.5 4.9 13.7 4.8 12.2C4.6 9.8 5.1 7.8 6.2 6.9A3.0 2.7 0 0 1 5.3 4.3Z',
+  balanced: 'M4.5 5.0L4.0 1.8L6.7 3.3A3.9 3.3 0 0 1 9.3 3.3L12.0 1.8L11.5 5.0A3.8 3.3 0 0 1 10.5 8.1C11.6 8.9 12.1 10.4 12.1 12.1C12.1 13.7 10.5 14.5 8 14.5C5.5 14.5 3.9 13.7 3.9 12.1C3.9 10.4 4.4 8.9 5.5 8.1A3.8 3.3 0 0 1 4.5 5.0Z',
+};
+
 function buildProportionIcon(proportionId) {
-  if (proportionId === 'chibi') {
-    return svgH('svg', { class: 'proportion-icon', width: '14', height: '14', viewBox: '0 0 16 16', 'aria-hidden': 'true' },
-      svgH('path', {
-        fill: 'currentColor',
-        d: 'M3.4 5.5L2.9 1.7L6.2 3.4A4.9 4.0 0 0 1 9.8 3.4L13.1 1.7L12.6 5.5A4.8 4.0 0 0 1 10.8 9.2C11.4 10.0 11.6 11.3 11.4 12.6C11.1 13.8 9.8 14.5 8 14.5C6.2 14.5 4.9 13.8 4.6 12.6C4.4 11.3 4.6 10.0 5.2 9.2A4.8 4.0 0 0 1 3.4 5.5Z',
-      })
-    );
-  }
-  if (proportionId === 'natural') {
-    return svgH('svg', { class: 'proportion-icon', width: '14', height: '14', viewBox: '0 0 16 16', 'aria-hidden': 'true' },
-      svgH('path', {
-        fill: 'currentColor',
-        d: 'M5.3 4.3L4.9 1.6L7.0 3.0A3.1 2.7 0 0 1 9.0 3.0L11.1 1.6L10.7 4.3A3.0 2.7 0 0 1 9.8 6.9C10.9 7.8 11.4 9.8 11.2 12.2C11.1 13.7 9.8 14.5 8 14.5C6.2 14.5 4.9 13.7 4.8 12.2C4.6 9.8 5.1 7.8 6.2 6.9A3.0 2.7 0 0 1 5.3 4.3Z',
-      })
-    );
-  }
+  const d = PROPORTION_ICON_PATHS[proportionId] || PROPORTION_ICON_PATHS.balanced;
   return svgH('svg', { class: 'proportion-icon', width: '14', height: '14', viewBox: '0 0 16 16', 'aria-hidden': 'true' },
-    svgH('path', {
-      fill: 'currentColor',
-      d: 'M4.5 5.0L4.0 1.8L6.7 3.3A3.9 3.3 0 0 1 9.3 3.3L12.0 1.8L11.5 5.0A3.8 3.3 0 0 1 10.5 8.1C11.6 8.9 12.1 10.4 12.1 12.1C12.1 13.7 10.5 14.5 8 14.5C5.5 14.5 3.9 13.7 3.9 12.1C3.9 10.4 4.4 8.9 5.5 8.1A3.8 3.3 0 0 1 4.5 5.0Z',
-    })
+    svgH('path', { fill: 'currentColor', d })
   );
 }
 
 export const state = {
   packs: [], settings: {}, version: '2.0.0', update: null, checkingUpdate: false, syncSeq: 0, menuEl: null,
-  agentsLoaded: false, agentsLoading: false, agentUniversalSnippet: '', agentHonestBoundary: '', testingAttention: false,
+  agentsLoaded: false, agentsLoading: false, agentUniversalSnippet: '', testingAttention: false,
   createMode: 'batches', editingCat: null,
   proportionId: DEFAULT_PROPORTION_ID, proportionDemoImgs: {},
   styleId: 'cartoon', colorTouched: false,
   styleRefCat: null, styleRefCatImgs: {}, styleDemoImgs: {}, styleSwatchImgs: {},
   refPhotos: [], activeRefPhotoIndex: 0, refTagBarOpen: false, refPhotoSeq: 0,
-  refPhotoUrl: '', refPhotoImg: null, demoThumbImg: null,
   activeBatch: 0, activeExtBatch: 3,
   batchPromptEdited: Array(BATCH_META.length).fill(false),
   batchPromptDrafts: Array(BATCH_META.length).fill(''),
@@ -244,12 +158,23 @@ function openDialog({ title, message = '', defaultValue = null, okText = '确认
     if (isPrompt) inp.value = defaultValue;
     okBtn.textContent = okText;
     okBtn.className = `btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}`;
-    const finish = (val) => { dlg.close(); resolve(val); };
+    const finish = (val) => {
+      dlg.close();
+      resolve(val);
+    };
     $('btn-dialog-cancel').onclick = () => finish(null);
-    $('form-dialog').onsubmit = (e) => { e.preventDefault(); finish(isPrompt ? inp.value.trim() : true); };
+    $('form-dialog').onsubmit = (e) => {
+      e.preventDefault();
+      finish(isPrompt ? inp.value.trim() : true);
+    };
     dlg.oncancel = () => resolve(null);
     dlg.showModal();
-    if (isPrompt) { inp.focus(); inp.select(); } else okBtn.focus();
+    if (isPrompt) {
+      inp.focus();
+      inp.select();
+    } else {
+      okBtn.focus();
+    }
   });
 }
 
@@ -261,7 +186,7 @@ export function extractKeyedPoseMap(res = {}) {
       if (u) map[k] = u;
     }
   }
-  for (const arr of [res.poses, res.cells, res.items, res.slots, Array.isArray(res.frames) ? res.frames : null]) {
+  for (const arr of [res.poses, res.cells, Array.isArray(res.frames) ? res.frames : null]) {
     if (!Array.isArray(arr) || arr.length === 0) continue;
     if (arr.some((it) => it && typeof it === 'object' && it.key)) {
       for (const it of arr) {
@@ -272,7 +197,8 @@ export function extractKeyedPoseMap(res = {}) {
       }
     } else if (Object.keys(map).length === 0) {
       arr.forEach((raw, i) => {
-        const k = POSE_SLOTS[i]?.key, u = extractPoseUrl(raw);
+        const k = POSE_SLOTS[i]?.key;
+        const u = extractPoseUrl(raw);
         if (k && u) map[k] = u;
       });
     }
@@ -284,7 +210,7 @@ export function extractKeyedPoseMap(res = {}) {
   return map;
 }
 
-export function isSingleImageVariant(variant) {
+function isSingleImageVariant(variant) {
   if (!variant || typeof variant !== 'object') return false;
   return Boolean(variant.singleImage) || variant.layout === 'single-image' || (Number(variant.cols) === 1 && Number(variant.rows) === 1);
 }
@@ -328,8 +254,7 @@ export function renderMotionPills() {
   PREVIEW_MODES.forEach((m) => {
     const unfilled = checkUnfilled && !isPreviewModeUploaded(m.id);
     const pill = h('button', {
-      type: 'button',
-      'data-mode': m.id,
+      type: 'button', 'data-mode': m.id,
       className: `motion-pill${state.previewMode === m.id ? ' is-active' : ''}${unfilled ? ' is-unfilled' : ''}`,
       onclick: () => {
         state.previewMode = m.id;
@@ -345,8 +270,12 @@ export function renderMotionPills() {
 }
 
 const patchSettings = async (patch) => {
-  try { await postJson('/api/settings', patch); await syncState(); }
-  catch (err) { showToast(err.message); }
+  try {
+    await postJson('/api/settings', patch);
+    await syncState();
+  } catch (err) {
+    showToast(err.message);
+  }
 };
 
 function switchTab(tab) {
@@ -363,19 +292,17 @@ function switchTab(tab) {
 }
 
 function syncAllPrompts(force = false) {
-  const [catName, traits, customStyle, hasPhoto, locked, isEditingLocked] = [
-    $('inp-cat-name').value,
-    $('inp-cat-traits').value,
-    $('inp-custom-style').value,
-    state.refPhotos.length > 0 || Boolean(state.refPhotoUrl),
-    hasLockedCatRef(state),
-    Boolean(state.editingCat),
-  ];
+  const traits = $('inp-cat-traits').value;
+  const customStyle = $('inp-custom-style').value;
+  const hasPhoto = state.refPhotos.length > 0;
+  const locked = hasLockedCatRef(state);
+  const isEditingLocked = Boolean(state.editingCat);
   const hasRightWalkMirror = countBatchFilled(state, 2) >= 4;
+
   for (let b = 0; b < BATCH_META.length; b++) {
     if (force || !state.batchPromptEdited[b]) {
       state.batchPromptDrafts[b] = buildBatchPrompt({
-        batchIndex: b, catName, proportionId: state.proportionId, styleId: state.styleId,
+        batchIndex: b, proportionId: state.proportionId, styleId: state.styleId,
         customStyle, styleRefCat: state.styleRefCat, traits, hasPhoto,
         hasLockedRef: locked, hasMirrorGuide: b === 6 && hasRightWalkMirror,
         isEditingLocked, refPhotos: state.refPhotos,
@@ -389,35 +316,23 @@ function syncAllPrompts(force = false) {
   $('btn-reset-batch-prompt').hidden = !state.batchPromptEdited[state.activeBatch];
   if (force || !state.singlePromptEdited) {
     const singleText = buildSinglePosePrompt({
-      catName, proportionId: state.proportionId, styleId: state.styleId,
+      proportionId: state.proportionId, styleId: state.styleId,
       customStyle, styleRefCat: state.styleRefCat, traits, hasPhoto, refPhotos: state.refPhotos,
     });
     $('txt-single-prompt').value = singleText;
     $('single-prompt-count').textContent = `当前指令 ${singleText.length} 字`;
-    if (force) { state.singlePromptEdited = false; $('btn-reset-single-prompt').hidden = true; }
+    if (force) {
+      state.singlePromptEdited = false;
+      $('btn-reset-single-prompt').hidden = true;
+    }
   }
 }
 
 const ctx = {
-  $,
-  state,
-  isWin: IS_WIN,
-  kbdPaste: KBD_PASTE,
-  unsupportedFileToast: UNSUPPORTED_FILE_TOAST,
+  $, state, isWin: IS_WIN, kbdPaste: KBD_PASTE, unsupportedFileToast: UNSUPPORTED_FILE_TOAST,
   agentActionLabels: { connect: '一键接入', repair: '更新位置', disconnect: '断开' },
-  api,
-  postJson,
-  patchSettings,
-  syncState: () => syncState(),
-  switchTab,
-  showToast,
-  setStatus,
-  flashButtonLabel,
-  openDialog,
-  syncAllPrompts,
-  syncStageChrome,
-  renderMotionPills,
-  extractKeyedPoseMap,
+  api, postJson, patchSettings, syncState: () => syncState(), switchTab, showToast, setStatus,
+  flashButtonLabel, openDialog, syncAllPrompts, syncStageChrome, renderMotionPills,
   openCatInRefiner: (pack, v) => openCatInRefiner(pack, v),
   resetStudioToNewCat: () => resetStudioToNewCat(),
   refreshAgentsStatus: () => refreshAgentsStatusPanel(ctx),
@@ -460,7 +375,7 @@ export async function syncState() {
   }
 }
 
-export function listStyleRefCandidates() {
+function listStyleRefCandidates() {
   const ordered = [...state.packs].sort((a, b) => {
     const aTpl = Boolean(a.isTemplate || a.id === 'dahei');
     const bTpl = Boolean(b.isTemplate || b.id === 'dahei');
@@ -474,17 +389,10 @@ export function listStyleRefCandidates() {
       const thumbUrl = v.thumbUrl || v.assetUrl || '';
       if (!thumbUrl) continue;
       out.push({
-        key: `${pack.id}/${v.id}`,
-        packId: pack.id,
-        variantId: v.id,
-        name: v.name || v.id || '猫咪',
-        thumbUrl,
-        assetUrl: v.assetUrl || '',
-        isTemplate: Boolean(pack.isTemplate || pack.id === 'dahei'),
-        cols: Number(v.cols || 1),
-        rows: Number(v.rows || 1),
-        frameWidth: Number(v.frameWidth || 0),
-        frameHeight: Number(v.frameHeight || 0),
+        key: `${pack.id}/${v.id}`, packId: pack.id, variantId: v.id, name: v.name || v.id || '猫咪',
+        thumbUrl, assetUrl: v.assetUrl || '', isTemplate: Boolean(pack.isTemplate || pack.id === 'dahei'),
+        cols: Number(v.cols || 1), rows: Number(v.rows || 1),
+        frameWidth: Number(v.frameWidth || 0), frameHeight: Number(v.frameHeight || 0),
         hasSeparateThumb: Boolean(v.thumbUrl && v.thumbUrl !== v.assetUrl),
       });
     }
@@ -521,13 +429,12 @@ function reconcileStyleRefCatWithPacks() {
   }
 }
 
-export const ensureStyleRefCatLoaded = (refCat = state.styleRefCat) => ensureStyleRefCatLoadedPanel(state, refCat);
-export const ensureProportionDemoLoaded = (proportionId = state.proportionId) => ensureProportionDemoLoadedPanel(state, proportionId);
-export const ensureStyleSwatchLoaded = (styleId = state.styleId) => ensureStyleSwatchLoadedPanel(state, styleId);
-export const ensureStyleDemoLoaded = (styleId = state.styleId) => ensureStyleDemoLoadedPanel(state, styleId);
-export const ensureDemoThumbLoaded = (styleId = state.styleId) => ensureDemoThumbLoadedPanel(state, styleId);
+const ensureStyleRefCatLoaded = (refCat = state.styleRefCat) => ensureStyleRefCatLoadedPanel(state, refCat);
+const ensureProportionDemoLoaded = (proportionId = state.proportionId) => ensureProportionDemoLoadedPanel(state, proportionId);
+const ensureStyleDemoLoaded = (styleId = state.styleId) => ensureStyleDemoLoadedPanel(state, styleId);
+const ensureDemoThumbLoaded = (styleId = state.styleId) => ensureDemoThumbLoadedPanel(state, styleId);
 
-export function setProportion(proportionId) {
+function setProportion(proportionId) {
   if (state.styleRefCat) return;
   const next = getProportionPreset(proportionId).id;
   state.proportionId = next;
@@ -536,7 +443,7 @@ export function setProportion(proportionId) {
   ensureProportionDemoLoaded(next);
 }
 
-export function renderProportionSeg() {
+function renderProportionSeg() {
   const wrap = $('seg-proportion');
   const noteEl = $('proportion-lock-note');
   if (!wrap) return;
@@ -550,17 +457,11 @@ export function renderProportionSeg() {
   for (const preset of PROPORTION_PRESETS) {
     const active = !lockedByRefCat && preset.id === activeId;
     wrap.appendChild(h('button', {
-      type: 'button',
-      id: `btn-proportion-${preset.id}`,
-      'data-proportion': preset.id,
+      type: 'button', id: `btn-proportion-${preset.id}`, 'data-proportion': preset.id,
       className: `proportion-btn${active ? ' is-active' : ''}`,
-      role: 'radio', 'aria-checked': String(active),
-      disabled: lockedByRefCat,
+      role: 'radio', 'aria-checked': String(active), disabled: lockedByRefCat,
       onclick: () => setProportion(preset.id),
-    },
-      buildProportionIcon(preset.id),
-      h('span', {}, preset.label)
-    ));
+    }, buildProportionIcon(preset.id), h('span', {}, preset.label)));
   }
   if (noteEl) {
     noteEl.textContent = lockedByRefCat ? `随「${state.styleRefCat.name}」比例` : '';
@@ -568,7 +469,7 @@ export function renderProportionSeg() {
   }
 }
 
-export function setStyleRefCat(candidate = null) {
+function setStyleRefCat(candidate = null) {
   state.styleRefCat = candidate ? { ...candidate } : null;
   renderProportionSeg();
   renderStyleChips();
@@ -592,10 +493,8 @@ function openStyleRefPopover(btnEl) {
     for (const c of candidates) {
       const checked = Boolean(state.styleRefCat && state.styleRefCat.key === c.key);
       pop.appendChild(h('button', {
-        type: 'button',
-        className: `style-ref-opt${checked ? ' is-checked' : ''}`,
-        role: 'option', 'aria-selected': String(checked),
-        'data-ref-cat-key': c.key,
+        type: 'button', className: `style-ref-opt${checked ? ' is-checked' : ''}`,
+        role: 'option', 'aria-selected': String(checked), 'data-ref-cat-key': c.key,
         onclick: (e) => {
           e.stopPropagation();
           closeFloatingMenu(ctx);
@@ -627,11 +526,9 @@ function renderStyleChips() {
   for (const preset of STYLE_PRESETS) {
     const active = !state.styleRefCat && preset.id === activeId;
     wrap.appendChild(h('button', {
-      type: 'button',
-      'data-style-id': preset.id,
+      type: 'button', 'data-style-id': preset.id,
       className: `style-chip${active ? ' is-active' : ''}`,
-      role: 'radio', 'aria-checked': String(active),
-      title: `${preset.label} · ${preset.tag}`,
+      role: 'radio', 'aria-checked': String(active), title: `${preset.label} · ${preset.tag}`,
       onclick: () => {
         closeFloatingMenu(ctx);
         const hadRefCat = Boolean(state.styleRefCat);
@@ -647,28 +544,31 @@ function renderStyleChips() {
   }
   const refCat = state.styleRefCat;
   const refBtn = h('button', {
-    type: 'button',
-    id: 'btn-style-ref-cat',
+    type: 'button', id: 'btn-style-ref-cat',
     className: `style-chip style-ref-btn${refCat ? ' is-active' : ''}`,
     'aria-haspopup': 'listbox', 'aria-expanded': 'false',
     title: refCat ? `沿用「${refCat.name}」画风与比例` : '沿用当前猫咪画风',
-    onclick: (e) => { e.stopPropagation(); openStyleRefPopover(refBtn); },
+    onclick: (e) => {
+      e.stopPropagation();
+      openStyleRefPopover(refBtn);
+    },
   },
     h('span', { id: 'lbl-style-ref-cat' }, refCat ? refCat.name : '沿用当前'),
     !refCat && h('span', { className: 'style-ref-caret', 'aria-hidden': 'true' }, '▾')
   );
   const clearBtn = h('button', {
-    type: 'button',
-    id: 'btn-clear-style-ref',
-    className: 'style-ref-clear',
-    title: '取消沿用', 'aria-label': '取消沿用',
-    hidden: !refCat,
-    onclick: (e) => { e.stopPropagation(); closeFloatingMenu(ctx); setStyleRefCat(null); },
+    type: 'button', id: 'btn-clear-style-ref', className: 'style-ref-clear',
+    title: '取消沿用', 'aria-label': '取消沿用', hidden: !refCat,
+    onclick: (e) => {
+      e.stopPropagation();
+      closeFloatingMenu(ctx);
+      setStyleRefCat(null);
+    },
   }, '×');
   wrap.appendChild(h('div', { id: 'style-ref-slot', className: `style-ref-slot${refCat ? ' is-active' : ''}` }, refBtn, clearBtn));
 }
 
-export function syncStylePreview() {
+function syncStylePreview() {
   const refCat = state.styleRefCat;
   const preset = getStylePreset(state.styleId);
   state.styleId = preset.id;
@@ -707,18 +607,13 @@ export function syncStylePreview() {
   });
 }
 
-export const renderRefPhotoSlot = () => renderRefPhotoSlotPanel(ctx);
+const renderRefPhotoSlot = () => renderRefPhotoSlotPanel(ctx);
 export const setRefPhotoTag = (index, tag, opts) => setRefPhotoTagPanel(ctx, index, tag, opts);
-export const removeRefPhotoAt = (index) => removeRefPhotoAtPanel(ctx, index);
 export const clearAllRefPhotos = () => clearAllRefPhotosPanel(ctx);
 export const handleRefPhotoFiles = (rawFiles) => handleRefPhotoFilesPanel(ctx, rawFiles);
-export const autoNormalizeFilledPoses = () => autoNormalizeFilledPosesPanel(ctx);
+const autoNormalizeFilledPoses = () => autoNormalizeFilledPosesPanel(ctx);
 export const pickStageSprite = (now, t, W = 260) => pickStageSpritePanel(state, now, t, W);
 export const renderStageFrame = (canvasCtx, W, H, now, darkMq = null) => renderStageFramePanel(ctx, canvasCtx, W, H, now, darkMq);
-export const renderUpdateState = () => renderUpdateStatePanel(ctx);
-export const checkAppUpdate = () => checkAppUpdatePanel(ctx);
-export const openAppUpdateDownload = () => openAppUpdateDownloadPanel(ctx);
-export const dismissAppUpdate = () => dismissAppUpdatePanel(ctx);
 
 export function pickLockedReferenceFrames(batchIndex = state.activeBatch) {
   return selectLockedFramesForBatch(batchIndex, (key) => getCellByKeyFromState(state, key)?.img || null);
@@ -735,16 +630,16 @@ export const buildCurrentReferenceDataUrl = async (forBatchIndex = state.activeB
   const [demoImg, proportionImg, swatchImg] = await Promise.all([
     ensureDemoThumbLoaded(state.styleId),
     needSplitRef ? ensureProportionDemoLoaded(effProp) : Promise.resolve(null),
-    needSplitRef ? ensureStyleSwatchLoaded(state.styleId) : Promise.resolve(null),
+    needSplitRef ? ensureStyleSwatchLoadedPanel(state, state.styleId) : Promise.resolve(null),
   ]);
   const mirrorGuideFrames = effBatch === 6
     ? ['walk_right_0', 'walk_right_1', 'walk_right_2', 'walk_right_3', 'walk_right_4', 'walk_right_5', 'walk_right_6', 'walk_right_7']
       .map((k) => state.cells[POSE_INDEX_BY_KEY[k]]?.img || null)
     : [];
   return composeReferencePngDataUrl({
-    batchIndex: effBatch, cellKey, catName: $('inp-cat-name').value,
-    proportionId: effProp, proportionImg, styleRefCat: state.styleRefCat, demoImg, swatchImg,
-    userPhotos: state.refPhotos, userPhotoImg: state.refPhotos[0]?.img || state.refPhotoImg,
+    batchIndex: effBatch, cellKey, proportionId: effProp, proportionImg,
+    styleRefCat: state.styleRefCat, demoImg, swatchImg,
+    userPhotos: state.refPhotos, userPhotoImg: state.refPhotos[0]?.img || null,
     lockedFrames, mirrorGuideFrames, isEditingLocked,
   });
 };
@@ -758,11 +653,13 @@ async function downloadBatchReferencePng(forBatchIndex = state.activeBatch, { si
   const isLocked = !isSingle && (effBatch > 0 || Boolean(state.editingCat)) && hasLockedCatRef(state);
   const suffix = isLocked ? `角色锁定图-${meta.shortTitle}` : `${meta.shortTitle}参考图`;
   const a = h('a', { href: dataUrl, download: `${name}-${suffix}.png` });
-  document.body.appendChild(a); a.click(); a.remove();
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
   showToast('参考图已开始下载，发给生图工具时请一并附上');
 }
 
-export async function openCatInRefiner(pack, variant) {
+async function openCatInRefiner(pack, variant) {
   const isSingle = isSingleImageVariant(variant);
   state.editingCat = {
     packId: pack.id, packName: pack.name || '我的猫咪', variantId: variant.id,
@@ -771,19 +668,24 @@ export async function openCatInRefiner(pack, variant) {
   switchTab('create');
   if (state.styleRefCat && state.styleRefCat.packId === pack.id && state.styleRefCat.variantId === variant.id) {
     state.styleRefCat = null;
-    renderProportionSeg(); renderStyleChips(); syncStylePreview();
+    renderProportionSeg();
+    renderStyleChips();
+    syncStylePreview();
   }
   $('inp-cat-name').value = variant.name || '';
   if (variant.color && /^#[0-9a-fA-F]{6}$/.test(variant.color)) {
-    $('inp-cat-color').value = variant.color; state.colorTouched = true;
+    $('inp-cat-color').value = variant.color;
+    state.colorTouched = true;
   }
   $('editing-banner').hidden = false;
   $('editing-label').textContent = `正在编辑：${variant.name}`;
 
   if (isSingle) {
     await Promise.all(POSE_SLOTS.map((slot) => setCellDataUrlPanel(ctx, slot.index, '')));
-    state.lastNormalizedSig = ''; state.selectedCell = -1;
-    $('cell-refiner').hidden = true; state.singleCat = makeEmptyCell();
+    state.lastNormalizedSig = '';
+    state.selectedCell = -1;
+    $('cell-refiner').hidden = true;
+    state.singleCat = makeEmptyCell();
     setCreateMode('single');
     setStatus('single-status-msg', '正在载入该猫咪单图…');
     try {
@@ -792,13 +694,19 @@ export async function openCatInRefiner(pack, variant) {
       if (res.color && /^#[0-9a-fA-F]{6}$/.test(res.color)) $('inp-cat-color').value = res.color;
       const singleUrl = toDataUrl(keyMap.idle_open || res.imageBase64 || res.dataUrl || variant.assetUrl || variant.thumbUrl || '');
       if (singleUrl) {
-        const img = await loadImage(singleUrl, true), bounds = detectAlphaBounds(img);
+        const img = await loadImage(singleUrl, true);
+        const bounds = detectAlphaBounds(img);
         state.singleCat = bounds.empty ? makeEmptyCell() : { rawDataUrl: singleUrl, dataUrl: singleUrl, img, bounds };
       }
       state.previewMode = 'idle';
-      syncAllPrompts(true); renderStudioStatePanel(ctx); redrawStageImmediatePanel(ctx); triggerStageBouncePanel(state);
+      syncAllPrompts(true);
+      renderStudioStatePanel(ctx);
+      redrawStageImmediatePanel(ctx);
+      triggerStageBouncePanel(state);
       setStatus('single-status-msg', `已载入「${variant.name}」`, 'ok');
-    } catch (err) { setStatus('single-status-msg', err.message, 'err'); }
+    } catch (err) {
+      setStatus('single-status-msg', err.message, 'err');
+    }
     return;
   }
 
@@ -817,31 +725,52 @@ export async function openCatInRefiner(pack, variant) {
     const firstFilled = state.cells.findIndex((c) => Boolean(c.img));
     selectPoseCellPanel(ctx, firstFilled >= 0 ? firstFilled : 0, false);
     state.previewMode = 'idle';
-    syncAllPrompts(true); renderStudioStatePanel(ctx); triggerStageBouncePanel(state);
+    syncAllPrompts(true);
+    renderStudioStatePanel(ctx);
+    triggerStageBouncePanel(state);
     const [coreN, coreTotal, extN] = [countCoreFilled(state), POSE_SLOTS.filter((s) => s.isCore).length, countExtFilled(state)];
     setStatus('batch-status-msg', `已载入「${variant.name}」（核心 ${coreN}/${coreTotal}${extN ? ` · 扩展 ${extN} 格` : ''}），可随时补画核心批次或扩展动作`, 'ok');
-  } catch (err) { setStatus('batch-status-msg', err.message, 'err'); }
+  } catch (err) {
+    setStatus('batch-status-msg', err.message, 'err');
+  }
 }
 
 function resetStudioToNewCat() {
-  state.editingCat = null; $('editing-banner').hidden = true;
-  state.styleRefCat = null; state.proportionId = DEFAULT_PROPORTION_ID;
-  $('inp-cat-name').value = ''; $('inp-cat-traits').value = ''; $('inp-cat-color').value = '#5A6B5C';
+  state.editingCat = null;
+  $('editing-banner').hidden = true;
+  state.styleRefCat = null;
+  state.proportionId = DEFAULT_PROPORTION_ID;
+  $('inp-cat-name').value = '';
+  $('inp-cat-traits').value = '';
+  $('inp-cat-color').value = '#5A6B5C';
   state.colorTouched = false;
-  state.refPhotos = []; state.activeRefPhotoIndex = 0; state.refTagBarOpen = false;
+  state.refPhotos = [];
+  state.activeRefPhotoIndex = 0;
+  state.refTagBarOpen = false;
   renderRefPhotoSlot();
   state.cells = Array.from({ length: POSE_SLOTS.length }, makeEmptyCell);
   state.singleCat = makeEmptyCell();
-  state.lastNormalizedSig = ''; state.selectedCell = -1; state.activeBatch = 0; state.activeExtBatch = 3;
+  state.lastNormalizedSig = '';
+  state.selectedCell = -1;
+  state.activeBatch = 0;
+  state.activeExtBatch = 3;
   state.batchPromptEdited = Array(BATCH_META.length).fill(false);
   state.singlePromptEdited = false;
-  $('cell-refiner').hidden = true; $('batch-status-msg').hidden = true; $('batch-messy-card').hidden = true;
-  $('single-status-msg').hidden = true; $('single-messy-card').hidden = true;
-  buildCorePoseGridDomPanel(ctx); buildExtPoseGridDomPanel(ctx);
-  renderProportionSeg(); renderStyleChips(); syncStylePreview(); syncAllPrompts(true); renderStudioStatePanel(ctx);
+  $('cell-refiner').hidden = true;
+  $('batch-status-msg').hidden = true;
+  $('batch-messy-card').hidden = true;
+  $('single-status-msg').hidden = true;
+  $('single-messy-card').hidden = true;
+  buildCorePoseGridDomPanel(ctx);
+  buildExtPoseGridDomPanel(ctx);
+  renderProportionSeg();
+  renderStyleChips();
+  syncStylePreview();
+  syncAllPrompts(true);
+  renderStudioStatePanel(ctx);
 }
 
-export function setCreateMode(mode) {
+function setCreateMode(mode) {
   state.createMode = mode === 'single' ? 'single' : 'batches';
   const isBatch = state.createMode === 'batches';
   if (isBatch && state.editingCat?.isSingleImage && !state.cells[0]?.img) {
@@ -856,46 +785,70 @@ export function setCreateMode(mode) {
       selectPoseCellPanel(ctx, 0, false);
       syncAllPrompts(true);
     } else if (srcUrl) {
-      setCellDataUrlPanel(ctx, 0, srcUrl).then(() => { renderStudioStatePanel(ctx); redrawStageImmediatePanel(ctx); });
+      setCellDataUrlPanel(ctx, 0, srcUrl).then(() => {
+        renderStudioStatePanel(ctx);
+        redrawStageImmediatePanel(ctx);
+      });
     }
   }
-  $('btn-mode-batches').classList.toggle('is-active', isBatch); $('btn-mode-batches').setAttribute('aria-selected', String(isBatch));
-  $('btn-mode-single').classList.toggle('is-active', !isBatch); $('btn-mode-single').setAttribute('aria-selected', String(!isBatch));
-  $('pane-batches-left').hidden = !isBatch; $('pane-single-left').hidden = isBatch; $('poses-panel').hidden = !isBatch;
+  $('btn-mode-batches').classList.toggle('is-active', isBatch);
+  $('btn-mode-batches').setAttribute('aria-selected', String(isBatch));
+  $('btn-mode-single').classList.toggle('is-active', !isBatch);
+  $('btn-mode-single').setAttribute('aria-selected', String(!isBatch));
+  $('pane-batches-left').hidden = !isBatch;
+  $('pane-single-left').hidden = isBatch;
+  $('poses-panel').hidden = !isBatch;
   renderStudioStatePanel(ctx);
   redrawStageImmediatePanel(ctx);
 }
 
-export async function previewSingleCatDataUrl(rawDataUrl) {
+async function previewSingleCatDataUrl(rawDataUrl) {
   if (!rawDataUrl) return;
-  $('single-messy-card').hidden = true; $('single-status-msg').hidden = true; $('single-loading').hidden = false;
+  $('single-messy-card').hidden = true;
+  $('single-status-msg').hidden = true;
+  $('single-loading').hidden = false;
   try {
     const res = await postJson('/api/workshop/preview-cat', { imageBase64: rawDataUrl });
-    const finalUrl = toDataUrl(res.previewUrl || res.dataUrl || res.previewBase64 || res.imageBase64 || res.pngBase64 || rawDataUrl);
-    const autoColor = res.dominantColor || res.suggestedColor;
-    if (!state.colorTouched && autoColor && /^#[0-9a-fA-F]{6}$/.test(autoColor)) $('inp-cat-color').value = autoColor;
+    if (!res?.previewUrl) throw new Error('未能生成猫咪透明预览，请换一张纯色底全身图再试');
+    const finalUrl = toDataUrl(res.previewUrl);
+    const autoColor = res.dominantColor;
+    if (!state.colorTouched && autoColor && /^#[0-9a-fA-F]{6}$/.test(autoColor)) {
+      $('inp-cat-color').value = autoColor;
+    }
     const img = await loadImage(finalUrl);
     state.singleCat = { rawDataUrl: finalUrl, dataUrl: finalUrl, img, bounds: detectAlphaBounds(img) };
     if (!state.colorTouched) $('inp-cat-color').value = sampleDominantCatColor(img, $('inp-cat-color').value);
-    updateCommitBarAndStageHintPanel(ctx); triggerStageBouncePanel(state);
+    updateCommitBarAndStageHintPanel(ctx);
+    triggerStageBouncePanel(state);
   } catch (err) {
     if (err.code === 'messy_photo' || err.status === 422) $('single-messy-card').hidden = false;
     else setStatus('single-status-msg', err.message, 'err');
-  } finally { $('single-loading').hidden = true; }
+  } finally {
+    $('single-loading').hidden = true;
+  }
 }
 
 const handleSingleFile = async (file) => {
   if (!file) return;
-  if (!isSupportedImageFile(file)) { showToast(UNSUPPORTED_FILE_TOAST); return; }
-  try { await previewSingleCatDataUrl(await readFileAsDataURL(file, 2048)); }
-  catch (err) { const msg = err?.message || '读取图片失败，请换一张 JPG 或 PNG 图片再试'; setStatus('single-status-msg', msg, 'err'); showToast(msg); }
+  if (!isSupportedImageFile(file)) {
+    showToast(UNSUPPORTED_FILE_TOAST);
+    return;
+  }
+  try {
+    await previewSingleCatDataUrl(await readFileAsDataURL(file, 2048));
+  } catch (err) {
+    const msg = err?.message || '读取图片失败，请换一张 JPG 或 PNG 图片再试';
+    setStatus('single-status-msg', msg, 'err');
+    showToast(msg);
+  }
 };
 
-export async function commitMainAction() {
+async function commitMainAction() {
   const name = $('inp-cat-name').value.trim() || (state.editingCat?.name || '新猫咪');
   const color = $('inp-cat-color').value || '#5A6B5C';
   const btn = $('btn-commit-main');
-  btn.disabled = true; btn.textContent = '正在同步到桌面…';
+  btn.disabled = true;
+  btn.textContent = '正在同步到桌面…';
   try {
     const edit = state.editingCat && !state.editingCat.isTemplate ? state.editingCat : null;
     if (state.createMode === 'single') {
@@ -921,7 +874,7 @@ export async function commitMainAction() {
     const framesObj = Object.fromEntries(filledSlots.map((s) => [s.key, getCellSourceUrl(state.cells[s.index])]));
     await postJson('/api/workshop/commit-batches', {
       packId: edit ? edit.packId : 'my-cats', packName: edit ? edit.packName : '我的猫咪',
-      variantId: edit ? edit.variantId : '', name, variantName: name, color, activate: true,
+      variantId: edit ? edit.variantId : '', name, color, activate: true,
       replaceAllPoses: true, frames: framesObj,
     });
     await syncState();
@@ -929,22 +882,38 @@ export async function commitMainAction() {
     switchTab('gallery');
   } catch (err) {
     setStatus(state.createMode === 'single' ? 'single-status-msg' : 'batch-status-msg', err.message, 'err');
-  } finally { btn.disabled = false; updateCommitBarAndStageHintPanel(ctx); }
+  } finally {
+    btn.disabled = false;
+    updateCommitBarAndStageHintPanel(ctx);
+  }
 }
 
 function bindDropzone(el, inputEl, onFile) {
   el.onclick = () => inputEl.click();
-  el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputEl.click(); } };
-  el.ondragover = (e) => { e.preventDefault(); el.classList.add('is-dragover'); };
+  el.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      inputEl.click();
+    }
+  };
+  el.ondragover = (e) => {
+    e.preventDefault();
+    el.classList.add('is-dragover');
+  };
   el.ondragleave = () => el.classList.remove('is-dragover');
   el.ondrop = (e) => {
-    e.preventDefault(); el.classList.remove('is-dragover');
+    e.preventDefault();
+    el.classList.remove('is-dragover');
     const allFiles = Array.from(e.dataTransfer?.files || []).filter(Boolean);
     const f = allFiles.find((x) => isSupportedImageFile(x));
     if (f) onFile(f);
     else if (allFiles.length > 0) showToast(UNSUPPORTED_FILE_TOAST);
   };
-  inputEl.onchange = (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onFile(f); };
+  inputEl.onchange = (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) onFile(f);
+  };
 }
 
 function bindPromptRelay({ copyBtn, copyLbl, copyDefault, getToast, messyBtn, toggleBtn, drawerId, txtId, countId, resetBtn, onEdit, onReset }) {
@@ -954,9 +923,20 @@ function bindPromptRelay({ copyBtn, copyLbl, copyDefault, getToast, messyBtn, to
     showToast(ok ? getToast() : '复制未成功，请点开指令框手动复制');
   };
   $(messyBtn).onclick = () => $(copyBtn).click();
-  $(toggleBtn).onclick = () => { const d = $(drawerId); d.hidden = !d.hidden; $(toggleBtn).textContent = d.hidden ? '查看/微调指令' : '收起指令'; };
-  $(txtId).oninput = () => { onEdit($(txtId).value); $(countId).textContent = `当前指令 ${$(txtId).value.length} 字`; $(resetBtn).hidden = false; };
-  $(resetBtn).onclick = () => { onReset(); syncAllPrompts(false); };
+  $(toggleBtn).onclick = () => {
+    const d = $(drawerId);
+    d.hidden = !d.hidden;
+    $(toggleBtn).textContent = d.hidden ? '查看/微调指令' : '收起指令';
+  };
+  $(txtId).oninput = () => {
+    onEdit($(txtId).value);
+    $(countId).textContent = `当前指令 ${$(txtId).value.length} 字`;
+    $(resetBtn).hidden = false;
+  };
+  $(resetBtn).onclick = () => {
+    onReset();
+    syncAllPrompts(false);
+  };
 }
 
 export function initWorkshop() {
@@ -966,20 +946,33 @@ export function initWorkshop() {
   if ($('btn-update-download') && !$('btn-update-download').textContent) $('btn-update-download').textContent = '前往下载新版';
   if ($('btn-update-dismiss') && !$('btn-update-dismiss').textContent) $('btn-update-dismiss').textContent = '暂不提醒';
 
-  renderRefPhotoSlot(); renderProportionSeg(); renderStyleChips(); syncStylePreview();
-  buildCorePoseGridDomPanel(ctx); buildExtPoseGridDomPanel(ctx);
-  syncAllPrompts(true); renderStudioStatePanel(ctx); renderUpdateState();
+  renderRefPhotoSlot();
+  renderProportionSeg();
+  renderStyleChips();
+  syncStylePreview();
+  buildCorePoseGridDomPanel(ctx);
+  buildExtPoseGridDomPanel(ctx);
+  syncAllPrompts(true);
+  renderStudioStatePanel(ctx);
+  renderUpdateStatePanel(ctx);
   startLiveStageLoopPanel(ctx);
 
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
   $('btn-toggle-pet').onclick = () => patchSettings({ petHidden: !state.settings.petHidden });
-  $('btn-goto-create').onclick = () => { resetStudioToNewCat(); switchTab('create'); };
-  $('btn-restore-dahei').onclick = async () => { await postJson('/api/workshop/pack/restore-dahei'); await syncState(); showToast('已恢复默认「大黑」'); };
+  $('btn-goto-create').onclick = () => {
+    resetStudioToNewCat();
+    switchTab('create');
+  };
+  $('btn-restore-dahei').onclick = async () => {
+    await postJson('/api/workshop/pack/restore-dahei');
+    await syncState();
+    showToast('已恢复默认「大黑」');
+  };
   $('btn-mode-batches').onclick = () => setCreateMode('batches');
   $('btn-mode-single').onclick = () => setCreateMode('single');
   $('btn-exit-edit').onclick = resetStudioToNewCat;
 
-  ['inp-cat-name', 'inp-cat-traits', 'inp-custom-style'].forEach((id) => { $(id).oninput = () => syncAllPrompts(false); });
+  ['inp-cat-traits', 'inp-custom-style'].forEach((id) => { $(id).oninput = () => syncAllPrompts(false); });
   $('inp-cat-color').oninput = () => { state.colorTouched = true; };
 
   bindRefPhotoSlotPanel(ctx);
@@ -993,14 +986,16 @@ export function initWorkshop() {
     getToast: () => `「${BATCH_META[state.activeBatch]?.shortTitle || '本批'}」指令已复制`,
     messyBtn: 'btn-batch-messy-copy', toggleBtn: 'btn-toggle-batch-prompt',
     drawerId: 'batch-prompt-drawer', txtId: 'txt-batch-prompt', countId: 'batch-prompt-count', resetBtn: 'btn-reset-batch-prompt',
-    onEdit: (v) => { state.batchPromptEdited[state.activeBatch] = true; state.batchPromptDrafts[state.activeBatch] = v; },
+    onEdit: (v) => {
+      state.batchPromptEdited[state.activeBatch] = true;
+      state.batchPromptDrafts[state.activeBatch] = v;
+    },
     onReset: () => { state.batchPromptEdited[state.activeBatch] = false; },
   });
   bindPromptRelay({
     copyBtn: 'btn-copy-single-prompt', copyLbl: 'lbl-copy-single-prompt', copyDefault: '复制指令',
-    getToast: () => '单图指令已复制', messyBtn: 'btn-single-messy-copy',
-    toggleBtn: 'btn-toggle-single-prompt', drawerId: 'single-prompt-drawer', txtId: 'txt-single-prompt',
-    countId: 'single-prompt-count', resetBtn: 'btn-reset-single-prompt',
+    getToast: () => '单图指令已复制', messyBtn: 'btn-single-messy-copy', toggleBtn: 'btn-toggle-single-prompt',
+    drawerId: 'single-prompt-drawer', txtId: 'txt-single-prompt', countId: 'single-prompt-count', resetBtn: 'btn-reset-single-prompt',
     onEdit: () => { state.singlePromptEdited = true; },
     onReset: () => { state.singlePromptEdited = false; },
   });
@@ -1021,7 +1016,8 @@ export function initWorkshop() {
   $('btn-close-refiner').onclick = () => selectPoseCellPanel(ctx, -1, false);
   $('btn-cell-replace').onclick = () => $('inp-cell-replace').click();
   $('inp-cell-replace').onchange = (e) => {
-    const f = e.target.files?.[0]; e.target.value = '';
+    const f = e.target.files?.[0];
+    e.target.value = '';
     if (f && state.selectedCell >= 0) replaceSingleCellWithFilePanel(ctx, state.selectedCell, f);
   };
   $('btn-cell-paste').onclick = async () => {
@@ -1030,7 +1026,9 @@ export function initWorkshop() {
       if (navigator.clipboard?.read) {
         for (const it of await navigator.clipboard.read()) {
           const mime = it.types.find((t) => t.startsWith('image/'));
-          if (mime) return await replaceSingleCellWithFilePanel(ctx, state.selectedCell, new File([await it.getType(mime)], 'paste.png', { type: mime }));
+          if (mime) {
+            return await replaceSingleCellWithFilePanel(ctx, state.selectedCell, new File([await it.getType(mime)], 'paste.png', { type: mime }));
+          }
         }
       }
     } catch { /* fallback to shortcut */ }
@@ -1042,11 +1040,9 @@ export function initWorkshop() {
     const slotBatch = POSE_SLOTS[state.selectedCell]?.batch ?? 0;
     const isEditingLocked = Boolean(state.editingCat);
     const ok = await copyTextSafe(buildSingleCellPrompt({
-      cellIndex: state.selectedCell, catName: $('inp-cat-name').value,
-      proportionId: state.proportionId, styleId: state.styleId, customStyle: $('inp-custom-style').value,
-      styleRefCat: state.styleRefCat, traits: $('inp-cat-traits').value,
-      hasPhoto: state.refPhotos.length > 0 || Boolean(state.refPhotoUrl),
-      hasLockedRef: hasLockedCatRef(state) && (slotBatch > 0 || isEditingLocked),
+      cellIndex: state.selectedCell, proportionId: state.proportionId, styleId: state.styleId,
+      customStyle: $('inp-custom-style').value, styleRefCat: state.styleRefCat, traits: $('inp-cat-traits').value,
+      hasPhoto: state.refPhotos.length > 0, hasLockedRef: hasLockedCatRef(state) && (slotBatch > 0 || isEditingLocked),
       isEditingLocked, refPhotos: state.refPhotos,
     }));
     if (ok) flashButtonLabel($('btn-cell-copy-prompt'), '已复制 ✓', '复制单格指令');
@@ -1080,9 +1076,12 @@ export function initWorkshop() {
   });
 
   bindSettingsEventsPanel(ctx);
-
-  document.addEventListener('click', (e) => { if (state.menuEl && !state.menuEl.contains(e.target)) closeFloatingMenu(ctx); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeFloatingMenu(ctx); });
+  document.addEventListener('click', (e) => {
+    if (state.menuEl && !state.menuEl.contains(e.target)) closeFloatingMenu(ctx);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeFloatingMenu(ctx);
+  });
   const initHash = location.hash.replace(/^#/, '');
   if (['gallery', 'create', 'settings'].includes(initHash)) switchTab(initHash);
   syncState();
