@@ -53,6 +53,7 @@ func (o *OverlayHost) presentHUD(rs RenderSnapshot, prim *FleetMember, mp PetPos
 	hud.isAttention = C.int(iff(vm.ShowAttention, 1, 0))
 	hud.collapsedToPill = C.int(iff(vm.CollapsedToPill, 1, 0))
 	hud.showCloseBtn = C.int(iff(vm.ShowCloseButton, 1, 0))
+	hud.showBubbleDot = C.int(iff(vm.ShowBubbleDot, 1, 0))
 	hud.triggerEntrance = C.int(iff(triggerEntrance, 1, 0))
 	hud.revision = C.uint64_t(vm.Revision)
 	hud.headX, hud.headTopY = C.double(mp.HeadX), C.double(mp.HeadTopY)

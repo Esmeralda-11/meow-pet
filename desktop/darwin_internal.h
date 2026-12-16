@@ -89,6 +89,7 @@ typedef struct {
     int isAttention;
     int collapsedToPill;
     int showCloseBtn;
+    int showBubbleDot;
     int triggerEntrance;
     uint64_t revision;
     double headX, headTopY;

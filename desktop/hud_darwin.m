@@ -111,12 +111,14 @@ static void meowStyleCardLayer(CALayer *ly, CGFloat rad, NSSize sz, NSColor *bg,
 
 @interface MeowSpeechBubbleView : NSView {
     CAShapeLayer *_shape;
+    CALayer *_dot;
     NSTextField *_label;
     NSString *_lastSpeech;
+    BOOL _lastDot;
     CGFloat _cw, _ch;
 }
-- (NSSize)measure:(NSString *)speech showTail:(BOOL)showTail;
-- (void)applySize:(NSSize)sz tailX:(CGFloat)tailX showTail:(BOOL)showTail dark:(BOOL)dark;
+- (NSSize)measure:(NSString *)speech showTail:(BOOL)showTail showDot:(BOOL)showDot;
+- (void)applySize:(NSSize)sz tailX:(CGFloat)tailX showTail:(BOOL)showTail showDot:(BOOL)showDot dotR:(int)dr dotG:(int)dg dotB:(int)db dark:(BOOL)dark;
 @end
 
 @implementation MeowSpeechBubbleView
@@ -125,32 +127,41 @@ static void meowStyleCardLayer(CALayer *ly, CGFloat rad, NSSize sz, NSColor *bg,
         self.wantsLayer = YES;
         self.layer.masksToBounds = NO;
         self.layer.actions = meowHUDNoAnim();
-        _shape = [CAShapeLayer layer];
-        _shape.lineWidth = 1.0;
-        _shape.lineJoin = kCALineJoinRound;
-        _shape.actions = meowHUDNoAnim();
+        _shape = [CAShapeLayer layer]; _shape.lineWidth = 1.0; _shape.lineJoin = kCALineJoinRound; _shape.actions = meowHUDNoAnim();
         [self.layer addSublayer:_shape];
+        _dot = [CALayer layer]; _dot.cornerRadius = 3.25; _dot.actions = meowHUDNoAnim(); _dot.hidden = YES;
+        [self.layer addSublayer:_dot];
         _label = meowMakeLabel(12.0, NSFontWeightMedium, YES, NSTextAlignmentCenter);
         [self addSubview:_label];
     }
     return self;
 }
 - (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
-- (NSSize)measure:(NSString *)speech showTail:(BOOL)showTail {
-    const CGFloat maxW = 210.0, padX = 11.0, padY = 6.0;
-    if (![_lastSpeech isEqualToString:speech]) {
-        _lastSpeech = [speech copy];
+- (NSSize)measure:(NSString *)speech showTail:(BOOL)showTail showDot:(BOOL)showDot {
+    const CGFloat maxW = 210.0, padX = 11.0, padY = 6.0, dotLead = showDot ? 11.5 : 0.0;
+    if (![_lastSpeech isEqualToString:speech] || _lastDot != showDot) {
+        _lastSpeech = [speech copy]; _lastDot = showDot;
+        _label.alignment = showDot ? NSTextAlignmentLeft : NSTextAlignmentCenter;
         _label.stringValue = _lastSpeech;
-        NSSize fit = [_label.cell cellSizeForBounds:NSMakeRect(0, 0, maxW - padX * 2.0, 68.0)];
-        _cw = fmin(maxW - padX * 2.0, ceil(fit.width) + 2.0);
+        CGFloat availW = maxW - padX * 2.0 - dotLead;
+        NSSize fit = [_label.cell cellSizeForBounds:NSMakeRect(0, 0, availW, 68.0)];
+        _cw = fmin(availW, ceil(fit.width) + 6.0);
         _ch = ceil(fit.height);
     }
-    return NSMakeSize(fmin(maxW, fmax(54.0, _cw + padX * 2.0)), fmax(26.0, _ch + padY * 2.0) + (showTail ? 5.0 : 0.0));
+    return NSMakeSize(fmin(maxW, fmax(54.0, _cw + padX * 2.0 + dotLead)), fmax(26.0, _ch + padY * 2.0) + (showTail ? 5.0 : 0.0));
 }
-- (void)applySize:(NSSize)sz tailX:(CGFloat)tailX showTail:(BOOL)showTail dark:(BOOL)dark {
-    CGFloat tailH = showTail ? 5.0 : 0.0, bw = sz.width, bh = sz.height - tailH;
+- (void)applySize:(NSSize)sz tailX:(CGFloat)tailX showTail:(BOOL)showTail showDot:(BOOL)showDot dotR:(int)dr dotG:(int)dg dotB:(int)db dark:(BOOL)dark {
+    CGFloat tailH = showTail ? 5.0 : 0.0, bw = sz.width, bh = sz.height - tailH, padX = 11.0, dotLead = showDot ? 11.5 : 0.0;
+    CGFloat labelY = tailH + round((bh - _ch) * 0.5);
     _label.textColor = dark ? meowCol(245, 246, 243, 1.0) : meowCol(28, 28, 30, 1.0);
-    _label.frame = NSMakeRect(round((bw - _cw) * 0.5), tailH + round((bh - _ch) * 0.5), _cw, _ch);
+    _label.alignment = showDot ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+    _label.frame = NSMakeRect(showDot ? (padX + dotLead) : round((bw - _cw) * 0.5), labelY, _cw, _ch);
+    _dot.hidden = !showDot;
+    if (showDot) {
+        CGFloat dotY = (_ch > 20.0) ? (labelY + _ch - 11.0) : (tailH + round((bh - 6.5) * 0.5));
+        _dot.backgroundColor = [meowCol(dr, dg, db, 1.0) CGColor];
+        _dot.frame = CGRectMake(padX, dotY, 6.5, 6.5);
+    }
     CGFloat x0 = 0.5, y0 = tailH, x1 = bw - 0.5, y1 = tailH + bh - 0.5, r = fmin(11.0, fmin((x1 - x0) * 0.5, (y1 - y0) * 0.5));
     CGMutablePathRef path = CGPathCreateMutable();
     CGPathMoveToPoint(path, NULL, x0 + r, y1);
@@ -373,11 +384,11 @@ void meowDarwinPresentHUD(const MeowHUDState *hud) {
     panel.cardView.hidden = YES;
     NSString *pillStr = hud->pillText ? [NSString stringWithUTF8String:hud->pillText] : @"";
     NSString *bubStr = hud->bubbleText ? [NSString stringWithUTF8String:hud->bubbleText] : @"";
-    BOOL hasPill = (pillStr.length > 0), hasBub = (bubStr.length > 0);
+    BOOL hasPill = (pillStr.length > 0), hasBub = (bubStr.length > 0), showBubDot = (hud->showBubbleDot != 0);
     if (!hasPill && !hasBub) { if (panel.isVisible) [panel orderOut:nil]; return; }
 
     NSSize pillSz = hasPill ? [panel.pillView configure:pillStr dotR:hud->dotR dotG:hud->dotG dotB:hud->dotB dark:dark] : NSZeroSize;
-    NSSize bubProbe = hasBub ? [panel.bubbleView measure:bubStr showTail:YES] : NSZeroSize;
+    NSSize bubProbe = hasBub ? [panel.bubbleView measure:bubStr showTail:YES showDot:showBubDot] : NSZeroSize;
     CGFloat gap = (hasPill && hasBub) ? 6.0 : 0.0;
     goDarwinPlaceHUD(hud->headX, hud->headTopY, hud->catL, hud->catT, hud->catR, hud->catB,
                      hud->workL, hud->workT, hud->workR, hud->workB,
@@ -385,7 +396,7 @@ void meowDarwinPresentHUD(const MeowHUDState *hud) {
                      &outX, &outY, &outTailX, &outShowTail);
 
     BOOL showTail = (outShowTail != 0);
-    NSSize bubSz = hasBub ? [panel.bubbleView measure:bubStr showTail:showTail] : NSZeroSize;
+    NSSize bubSz = hasBub ? [panel.bubbleView measure:bubStr showTail:showTail showDot:showBubDot] : NSZeroSize;
     CGFloat totalW = fmax(pillSz.width, bubSz.width), totalH = bubSz.height + gap + pillSz.height;
     meowPlaceHUDWindow(panel, outX, outY, totalW, totalH, pad);
 
@@ -393,7 +404,7 @@ void meowDarwinPresentHUD(const MeowHUDState *hud) {
     if (hasBub) {
         CGFloat bx = pad + round((totalW - bubSz.width) * 0.5);
         panel.bubbleView.frame = NSMakeRect(bx, curY, bubSz.width, bubSz.height);
-        [panel.bubbleView applySize:bubSz tailX:((CGFloat)outTailX - (bx - pad)) showTail:showTail dark:dark];
+        [panel.bubbleView applySize:bubSz tailX:((CGFloat)outTailX - (bx - pad)) showTail:showTail showDot:showBubDot dotR:hud->dotR dotG:hud->dotG dotB:hud->dotB dark:dark];
         panel.bubbleView.hidden = NO; curY += bubSz.height + gap;
     } else { panel.bubbleView.hidden = YES; }
     if (hasPill) {

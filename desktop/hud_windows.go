@@ -297,17 +297,15 @@ func (h *winHUDWindow) present(vm HUDViewModel, pose PetPose, bounds logicalBoun
 			innerW := clampInt(maxInt(sc(132), maxInt(sc(11)+titleW+reserveR, maxInt(bodyW, hintW))), sc(132), maxBody)
 			contentW, contentH = innerW+sc(11)*2, sc(7)+sc(22)+sc(3)+bodyH+iff(hintW > 0, sc(22), 0)+sc(8)
 		}
-	} else {
-		if vm.ShowPill {
-			pillH = maxInt(22, sc(24))
-			pillW = clampInt(sc(20)+sc(12)+minInt(sc(136), o.measureText(o.fontSm, vm.PillText)), sc(54), sc(220))
-		}
-		if vm.ShowBubble {
-			tw, th := o.measureMultilineText(o.fontMain, vm.BubbleText, sc(210)-sc(22))
-			bubW, bubH = clampInt(tw+sc(22), sc(54), sc(210)), maxInt(sc(26), th+sc(12))
-		}
-		contentW = maxInt(pillW, bubW)
-		contentH = bubH + iff(vm.ShowBubble, sc(5), 0) + iff(vm.ShowPill && vm.ShowBubble, sc(6), 0) + pillH
+	} else if vm.ShowBubble {
+		dotLead := iff(vm.ShowBubbleDot, sc(11), 0)
+		tw, th := o.measureMultilineText(o.fontMain, vm.BubbleText, sc(210)-sc(22)-dotLead)
+		bubW, bubH = clampInt(tw+sc(22)+dotLead, sc(54), sc(210)), maxInt(sc(26), th+sc(12))
+		contentW, contentH = bubW, bubH+sc(5)
+	} else if vm.ShowPill {
+		pillH = maxInt(22, sc(24))
+		pillW = clampInt(sc(20)+sc(12)+minInt(sc(136), o.measureText(o.fontSm, vm.PillText)), sc(54), sc(220))
+		contentW, contentH = pillW, pillH
 	}
 
 	pl := ComputeHUDPlacement(HUDPlacementInput{
@@ -320,9 +318,9 @@ func (h *winHUDWindow) present(vm HUDViewModel, pose PetPose, bounds logicalBoun
 		contentH -= sc(5)
 	}
 	wx, wy, ww, wh := logicalToPhysInt(pl.X, dpi)-pad, logicalToPhysInt(pl.Y, dpi)-pad, contentW+pad*2, contentH+pad*2+sc(8)
-	hash := fmt.Sprintf("%d:%d:%d:%d|%d:%v:%v:%v:%d|%s|%s|%s|%s|%s|%v|%d|%.2f",
-		wx, wy, ww, wh, vm.Mode, vm.CollapsedToPill, vm.ShowCloseButton, vm.ClickThrough, bouncePx,
-		vm.AlertLevel, vm.Title, vm.Body, vm.UnlockHint, vm.PillText+vm.BubbleText, glass.isDark, vm.Revision, dpi)
+	hash := fmt.Sprintf("%d:%d:%d:%d|%d:%v:%v:%v:%v:%d|%s|%s|%s|%s|%s|%v|%d|%d:%d:%d|%.2f",
+		wx, wy, ww, wh, vm.Mode, vm.CollapsedToPill, vm.ShowCloseButton, vm.ClickThrough, vm.ShowBubbleDot, bouncePx,
+		vm.AlertLevel, vm.Title, vm.Body, vm.UnlockHint, vm.PillText+vm.BubbleText, glass.isDark, vm.Revision, vm.PillDot.R, vm.PillDot.G, vm.PillDot.B, dpi)
 	h.locked, h.isAttention, h.showClose, h.revision = vm.ClickThrough && vm.Mode == HUDModeAttention, vm.Mode == HUDModeAttention, vm.ShowCloseButton, vm.Revision
 	h.setClickThrough(vm.ClickThrough)
 	if h.visible && hash == h.lastHash {
@@ -368,22 +366,20 @@ func (h *winHUDWindow) present(vm HUDViewModel, pose PetPose, bounds logicalBoun
 				o.renderTextToSurface(h.canvas, o.fontSm, vm.UnlockHint, ox+padX, curY+sc(2), innerW, sc(20), p.Text.R, p.Text.G, p.Text.B, 196, false, false)
 			}
 		}
-	} else {
+	} else if vm.ShowBubble {
 		h.cardRect, h.closeRect = winRect{}, winRect{}
-		curY := oy
-		if vm.ShowBubble {
-			bx := ox + (contentW-bubW)/2
-			tcx := clampInt(ox+logicalToPhysInt(pl.TailX, dpi), bx+sc(16), bx+bubW-sc(16))
-			drawHUDCapsule(h.canvas, bx, curY, bubW, bubH, sc(11), glass, tailH, tcx, sc(5))
-			o.renderTextToSurface(h.canvas, o.fontMain, vm.BubbleText, bx+sc(11), curY+sc(6), bubW-sc(22), bubH-sc(10), glass.textR, glass.textG, glass.textB, 255, true, true)
-			curY += bubH + tailH + iff(vm.ShowPill, sc(6), 0)
+		dotLead := iff(vm.ShowBubbleDot, sc(11), 0)
+		tcx := clampInt(ox+logicalToPhysInt(pl.TailX, dpi), ox+sc(16), ox+bubW-sc(16))
+		drawHUDCapsule(h.canvas, ox, oy, bubW, bubH, sc(11), glass, tailH, tcx, sc(5))
+		if vm.ShowBubbleDot {
+			drawSurfaceCircle(h.canvas, ox+sc(11)+dotD/2, iff(bubH > sc(34), oy+sc(13), oy+bubH/2), float64(dotD)*0.5, vm.PillDot.R, vm.PillDot.G, vm.PillDot.B, 255)
 		}
-		if vm.ShowPill {
-			px := ox + (contentW-pillW)/2
-			drawHUDCapsule(h.canvas, px, curY, pillW, pillH, sc(12), glass, 0, 0, sc(5))
-			drawSurfaceCircle(h.canvas, px+sc(10)+dotD/2, curY+pillH/2, float64(dotD)*0.5, vm.PillDot.R, vm.PillDot.G, vm.PillDot.B, 255)
-			o.renderTextToSurface(h.canvas, o.fontSm, vm.PillText, px+sc(22), curY, pillW-sc(30), pillH, glass.textR, glass.textG, glass.textB, 255, false, false)
-		}
+		o.renderTextToSurface(h.canvas, o.fontMain, vm.BubbleText, ox+sc(11)+dotLead, oy+sc(6), bubW-sc(22)-dotLead, bubH-sc(10), glass.textR, glass.textG, glass.textB, 255, !vm.ShowBubbleDot, true)
+	} else if vm.ShowPill {
+		h.cardRect, h.closeRect = winRect{}, winRect{}
+		drawHUDCapsule(h.canvas, ox, oy, pillW, pillH, sc(12), glass, 0, 0, sc(5))
+		drawSurfaceCircle(h.canvas, ox+sc(10)+dotD/2, oy+pillH/2, float64(dotD)*0.5, vm.PillDot.R, vm.PillDot.G, vm.PillDot.B, 255)
+		o.renderTextToSurface(h.canvas, o.fontSm, vm.PillText, ox+sc(22), oy, pillW-sc(30), pillH, glass.textR, glass.textG, glass.textB, 255, false, false)
 	}
 	screenDC, _, _ := procGetDC.Call(0)
 	ptDst, sz, ptSrc := winPoint{int32(wx), int32(wy)}, winSize{int32(ww), int32(wh)}, winPoint{0, 0}

@@ -61,14 +61,14 @@ type HUDBuildOptions struct {
 }
 
 type HUDViewModel struct {
-	Mode                                                          HUDMode
-	Visible, ShowAttention, ShowPill, ShowBubble, ShowCloseButton bool
-	CollapsedToPill, ClickThrough, Animating                      bool
-	EntranceProgress                                              float64
-	Revision                                                      uint64
-	AlertLevel, Title, Body, UnlockHint, PillText, BubbleText     string
-	Palette                                                       HUDAttentionPalette
-	PillDot                                                       HUDColorRGB
+	Mode                                                                         HUDMode
+	Visible, ShowAttention, ShowPill, ShowBubble, ShowBubbleDot, ShowCloseButton bool
+	CollapsedToPill, ClickThrough, Animating                                     bool
+	EntranceProgress                                                             float64
+	Revision                                                                     uint64
+	AlertLevel, Title, Body, UnlockHint, PillText, BubbleText                    string
+	Palette                                                                      HUDAttentionPalette
+	PillDot                                                                      HUDColorRGB
 }
 
 func unlockHintForPlatform(platform string) string {
@@ -132,8 +132,7 @@ func BuildHUDViewModel(rs RenderSnapshot, opts HUDBuildOptions) HUDViewModel {
 		}
 	}
 
-	showPill := st.ShowStatusPill || isActiveWork(normSt) || normSt == "DONE" || normSt == "ERROR"
-	pillText := iff(showPill, clipCompanionRunes(firstNonEmpty(strings.TrimSpace(rs.Badge), defaultBadgeForStatus(normSt)), 18), "")
+	hasWorkStatus := isActiveWork(normSt) || normSt == "DONE" || normSt == "ERROR"
 	bubbleText := ""
 	if st.ShowSpeechBubble {
 		raw := collapseSpaces(rs.SpeechText)
@@ -142,12 +141,20 @@ func BuildHUDViewModel(rs RenderSnapshot, opts HUDBuildOptions) HUDViewModel {
 		}
 		bubbleText = clipCompanionRunes(raw, 64)
 	}
-	if pillText == "" && bubbleText == "" {
+	if bubbleText != "" {
+		return HUDViewModel{
+			Mode: HUDModeNormal, Visible: true, ShowBubble: true, ShowBubbleDot: hasWorkStatus,
+			ClickThrough: true, BubbleText: bubbleText, PillDot: pillDot,
+		}
+	}
+	showPill := st.ShowStatusPill || hasWorkStatus
+	pillText := iff(showPill, clipCompanionRunes(firstNonEmpty(strings.TrimSpace(rs.Badge), defaultBadgeForStatus(normSt)), 18), "")
+	if pillText == "" {
 		return HUDViewModel{Mode: HUDModeNone, ClickThrough: true, PillDot: pillDot}
 	}
 	return HUDViewModel{
-		Mode: HUDModeNormal, Visible: true, ShowPill: pillText != "", ShowBubble: bubbleText != "",
-		ClickThrough: true, PillText: pillText, BubbleText: bubbleText, PillDot: pillDot,
+		Mode: HUDModeNormal, Visible: true, ShowPill: true,
+		ClickThrough: true, PillText: pillText, PillDot: pillDot,
 	}
 }
 
@@ -295,7 +302,7 @@ func ComputeHUDPlacement(in HUDPlacementInput) HUDPlacement {
 }
 
 type HostActivationTargets struct {
-	TargetPID                   int
+	TargetPID                    int
 	DarwinBundleIDs, WindowsExes []string
 }
 

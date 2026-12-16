@@ -53,8 +53,8 @@ func TestAttentionChimeWAVAsset(t *testing.T) {
 
 func TestMorandiAttentionPalettesAndZeroPurple(t *testing.T) {
 	cases := []struct {
-		level  string
-		isDark bool
+		level            string
+		isDark           bool
 		bg, bd, dot, txt string
 	}{
 		{"amber", false, "#FDF7EF", "#B8732E", "#D98A36", "#2E2419"},
@@ -86,12 +86,32 @@ func TestBuildHUDViewModelSwitchMatrix(t *testing.T) {
 	}
 
 	workVM := BuildHUDViewModel(RenderSnapshot{Settings: st, Status: "CODING", Badge: "编码中", SpeechText: "在改代码…"}, HUDBuildOptions{})
-	if !workVM.Visible || workVM.Mode != HUDModeNormal || !workVM.ShowPill || !workVM.ShowBubble {
-		t.Fatalf("CODING with GeekCompanionEnabled=true must show pill+bubble, got %+v", workVM)
+	if !workVM.Visible || workVM.Mode != HUDModeNormal || workVM.ShowPill || !workVM.ShowBubble || !workVM.ShowBubbleDot || workVM.PillText != "" {
+		t.Fatalf("CODING with speech must show single bubble with status dot and hide lower pill, got %+v", workVM)
+	}
+
+	thinkPillOnly := BuildHUDViewModel(RenderSnapshot{Settings: st, Status: "THINKING", Badge: "思考中"}, HUDBuildOptions{})
+	if !thinkPillOnly.Visible || thinkPillOnly.Mode != HUDModeNormal || !thinkPillOnly.ShowPill || thinkPillOnly.ShowBubble || thinkPillOnly.ShowBubbleDot || thinkPillOnly.PillText != "思考中" {
+		t.Fatalf("THINKING without speech must fall back to single status pill, got %+v", thinkPillOnly)
 	}
 
 	stOffBub := st
 	stOffBub.ShowSpeechBubble = false
+	workPillFallback := BuildHUDViewModel(RenderSnapshot{Settings: stOffBub, Status: "THINKING", Badge: "思考中", SpeechText: "正在整理思路..."}, HUDBuildOptions{})
+	if !workPillFallback.Visible || !workPillFallback.ShowPill || workPillFallback.ShowBubble || workPillFallback.ShowBubbleDot {
+		t.Fatalf("THINKING with ShowSpeechBubble=false must show only status pill, got %+v", workPillFallback)
+	}
+
+	stIdlePill := st
+	stIdlePill.ShowStatusPill = true
+	idleCareVM := BuildHUDViewModel(RenderSnapshot{Settings: stIdlePill, Status: "IDLE", Badge: "待命", SpeechText: "喝口水休息一下"}, HUDBuildOptions{})
+	if !idleCareVM.Visible || idleCareVM.ShowPill || !idleCareVM.ShowBubble || idleCareVM.ShowBubbleDot {
+		t.Fatalf("IDLE care speech must hide idle pill and omit work status dot, got %+v", idleCareVM)
+	}
+	idleOnlyPill := BuildHUDViewModel(RenderSnapshot{Settings: stIdlePill, Status: "IDLE", Badge: "待命"}, HUDBuildOptions{})
+	if !idleOnlyPill.Visible || !idleOnlyPill.ShowPill || idleOnlyPill.ShowBubble || idleOnlyPill.PillText != "待命" {
+		t.Fatalf("IDLE without speech when ShowStatusPill=true must show single idle pill, got %+v", idleOnlyPill)
+	}
 	attnSnap := RenderSnapshot{
 		Settings: stOffBub,
 		Status:   "ATTENTION",
