@@ -88,12 +88,9 @@ type CompanionHub struct {
 
 func NewCompanionHub() *CompanionHub {
 	return &CompanionHub{
-		nowFn:            time.Now,
-		riskyDelay:       defaultRiskyDelay,
-		slots:            map[string]*AgentSessionSlot{},
-		pendingRisky:     map[string]pendingRiskyGate{},
-		lastClientSource: "standalone",
-		lastSnap:         CompanionSnapshot{Status: "IDLE", Badge: "待命", ClientSource: "standalone"},
+		nowFn: time.Now, riskyDelay: defaultRiskyDelay,
+		slots: map[string]*AgentSessionSlot{}, pendingRisky: map[string]pendingRiskyGate{},
+		lastClientSource: "standalone", lastSnap: CompanionSnapshot{Status: "IDLE", Badge: "待命", ClientSource: "standalone"},
 	}
 }
 
@@ -187,8 +184,7 @@ func (h *CompanionHub) IngestEvent(ev PetEvent, companionEnabled, soundEnabled b
 	if ev.HostPID > 0 {
 		slot.HostPID = ev.HostPID
 	}
-	slot.HostBundleID = firstNonEmpty(trimStr(ev.HostBundleID), slot.HostBundleID)
-	slot.TermProgram = firstNonEmpty(trimStr(ev.TermProgram), slot.TermProgram)
+	slot.HostBundleID, slot.TermProgram = firstNonEmpty(ev.HostBundleID, slot.HostBundleID), firstNonEmpty(ev.TermProgram, slot.TermProgram)
 	if isAttn {
 		delete(h.pendingRisky, sourceKey)
 		h.applyAttentionLocked(slot, ev, alertLvl, "", now)
@@ -207,7 +203,7 @@ func (h *CompanionHub) IngestEvent(ev PetEvent, companionEnabled, soundEnabled b
 	h.seq++
 	slot.Dismissed, slot.UpdatedAt, slot.EventSeq = false, now, h.seq
 	slot.AlertLevel, slot.SpeechTitle = "normal", ""
-	effText, explicitBadge, th := firstNonEmpty(trimStr(ev.Text), autoText), trimStr(ev.Badge), trimStr(ev.ThinkingText)
+	effText, explicitBadge, th := firstNonEmpty(ev.Text, autoText), trimStr(ev.Badge), trimStr(ev.ThinkingText)
 	if normSt == "IDLE" || normSt == "WAITING" {
 		if !hasExplicitSt && !isDoneHook && evLow != "sessionstart" && (effText != "" || explicitBadge != "") {
 			if slot.Priority <= PrioIdle {
@@ -343,13 +339,12 @@ func (h *CompanionHub) applyAttentionLocked(slot *AgentSessionSlot, ev PetEvent,
 		slot.AlertLevel = "amber"
 	}
 	slot.UpdatedAt, slot.Dismissed, slot.Status, slot.Priority = now, false, "ATTENTION", PrioAttention
-	slot.Badge = firstNonEmpty(trimStr(ev.Badge), "待确认")
-	slot.SpeechTitle = companionClientTitle(slot.ClientID) + " · 待确认"
+	slot.Badge, slot.SpeechTitle = firstNonEmpty(ev.Badge, "待确认"), companionClientTitle(slot.ClientID)+" · 待确认"
 	toolHint := ""
 	if tn := trimStr(ev.ToolName); tn != "" {
 		toolHint = "等待授权工具：" + clipCompanionRunes(tn, 24)
 	}
-	sum := firstNonEmpty(overrideSum, trimStr(ev.Text), formatCommandPrompt(extractCommandFromEvent(ev)), toolHint, "等待你在终端或编辑器中确认操作")
+	sum := firstNonEmpty(overrideSum, ev.Text, formatCommandPrompt(extractCommandFromEvent(ev)), toolHint, "等待你在终端或编辑器中确认操作")
 	slot.SpeechText, slot.ThinkingText, slot.ExpiresAt = clipCompanionRunes(sum, 120), trimStr(ev.ThinkingText), now.Add(ttlAttention)
 }
 

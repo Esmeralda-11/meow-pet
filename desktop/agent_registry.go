@@ -30,111 +30,69 @@ type HostActivationTargets struct {
 
 var registeredAgents = []AgentSpec{
 	{
-		ID:              "antigravity",
-		DisplayName:     "Antigravity",
-		Mode:            "plugin",
-		WorkshopVisible: true,
+		ID: "antigravity", DisplayName: "Antigravity", Mode: "plugin", WorkshopVisible: true,
 		DarwinApps:      []string{"Antigravity.app"},
 		WindowsRelPaths: []string{"Programs/Antigravity/Antigravity.exe", "Antigravity/Antigravity.exe"},
 		ConfigDirs:      []string{".gemini/config/plugins", ".gemini/antigravity"},
 		ConfigRelPath:   ".gemini/config/plugins/meow-pet",
 		DarwinBundleIDs: []string{"com.google.antigravity", "com.antigravity.app"},
-		WindowsExes:     []string{"Antigravity.exe"},
-		HostMatchTokens: []string{"antigravity"},
+		WindowsExes:     []string{"Antigravity.exe"}, HostMatchTokens: []string{"antigravity"},
 	},
 	{
-		ID:              "claude-code",
-		DisplayName:     "Claude Code",
-		Mode:            "hook",
-		WorkshopVisible: true,
-		IsCLIAgent:      true,
+		ID: "claude-code", DisplayName: "Claude Code", Mode: "hook", WorkshopVisible: true, IsCLIAgent: true,
 		DarwinApps:      []string{"Claude.app"},
 		WindowsRelPaths: []string{"Programs/Claude/Claude.exe", "AnthropicClaude/claude.exe"},
-		ConfigDirs:      []string{".claude"},
-		ConfigRelPath:   ".claude/settings.json",
+		ConfigDirs:      []string{".claude"}, ConfigRelPath: ".claude/settings.json",
 		DarwinBundleIDs: []string{"com.anthropic.claudefordesktop"},
-		WindowsExes:     []string{"Claude.exe"},
-		HostMatchTokens: []string{"claudefordesktop"},
+		WindowsExes:     []string{"Claude.exe"}, HostMatchTokens: []string{"claudefordesktop"},
 	},
 	{
-		ID:              "cursor",
-		DisplayName:     "Cursor",
-		Mode:            "mcp",
-		WorkshopVisible: true,
+		ID: "cursor", DisplayName: "Cursor", Mode: "mcp", WorkshopVisible: true,
 		DarwinApps:      []string{"Cursor.app"},
 		WindowsRelPaths: []string{"Programs/cursor/Cursor.exe", "cursor/Cursor.exe"},
-		ConfigDirs:      []string{".cursor"},
-		ConfigRelPath:   ".cursor/mcp.json",
+		ConfigDirs:      []string{".cursor"}, ConfigRelPath: ".cursor/mcp.json",
 		DarwinBundleIDs: []string{"com.todesktop.230313mzl4w4u92", "com.cursor.Cursor"},
-		WindowsExes:     []string{"Cursor.exe"},
-		HostMatchTokens: []string{"cursor", "230313mzl4w4u92"},
+		WindowsExes:     []string{"Cursor.exe"}, HostMatchTokens: []string{"cursor", "230313mzl4w4u92"},
 	},
 	{
-		ID:              "opencode",
-		DisplayName:     "OpenCode",
-		Mode:            "mcp",
-		WorkshopVisible: true,
-		IsCLIAgent:      true,
+		ID: "opencode", DisplayName: "OpenCode", Mode: "mcp", WorkshopVisible: true, IsCLIAgent: true,
 		DarwinApps:      []string{"OpenCode.app"},
 		WindowsRelPaths: []string{"Programs/OpenCode/OpenCode.exe", "OpenCode/OpenCode.exe"},
-		ConfigDirs:      []string{".config/opencode", ".opencode"},
-		ConfigRelPath:   ".config/opencode/opencode.json",
+		ConfigDirs:      []string{".config/opencode", ".opencode"}, ConfigRelPath: ".config/opencode/opencode.json",
 		DarwinBundleIDs: []string{"ai.opencode.app"},
-		WindowsExes:     []string{"OpenCode.exe"},
-		HostMatchTokens: []string{"opencode"},
+		WindowsExes:     []string{"OpenCode.exe"}, HostMatchTokens: []string{"opencode"},
 	},
 	{
-		ID:              "codex",
-		DisplayName:     "Codex",
-		Mode:            "mcp",
-		WorkshopVisible: true,
-		IsCLIAgent:      true,
+		ID: "codex", DisplayName: "Codex", Mode: "mcp", WorkshopVisible: true, IsCLIAgent: true,
 		DarwinApps:      []string{"Codex.app"},
 		WindowsRelPaths: []string{"Programs/Codex/Codex.exe", "Codex/Codex.exe"},
-		ConfigDirs:      []string{".codex"},
-		ConfigRelPath:   ".codex/config.toml",
+		ConfigDirs:      []string{".codex"}, ConfigRelPath: ".codex/config.toml",
 		DarwinBundleIDs: []string{"com.openai.codex"},
-		WindowsExes:     []string{"Codex.exe"},
-		HostMatchTokens: []string{"openai.codex"},
+		WindowsExes:     []string{"Codex.exe"}, HostMatchTokens: []string{"openai.codex"},
 	},
 	{
-		ID:              "qoder",
-		DisplayName:     "Qoder",
-		Mode:            "mcp",
-		WorkshopVisible: true,
+		ID: "qoder", DisplayName: "Qoder", Mode: "mcp", WorkshopVisible: true,
 		DarwinApps:      []string{"Qoder.app"},
 		WindowsRelPaths: []string{"Programs/Qoder/Qoder.exe", "Qoder/Qoder.exe"},
-		ConfigDirs:      []string{".qoder"},
-		ConfigRelPath:   ".qoder/mcp.json",
+		ConfigDirs:      []string{".qoder"}, ConfigRelPath: ".qoder/mcp.json",
 		DarwinBundleIDs: []string{"com.qoder.app", "com.qoder.ide", "com.alibaba.qoder"},
-		WindowsExes:     []string{"Qoder.exe"},
-		HostMatchTokens: []string{"qoder"},
+		WindowsExes:     []string{"Qoder.exe"}, HostMatchTokens: []string{"qoder"},
 	},
 	{
-		ID:              "workbuddy",
-		DisplayName:     "WorkBuddy",
-		Mode:            "mcp",
-		WorkshopVisible: true,
+		ID: "workbuddy", DisplayName: "WorkBuddy", Mode: "mcp", WorkshopVisible: true,
 		DarwinApps:      []string{"WorkBuddy.app", "WorkBuddy AI.app"},
 		WindowsRelPaths: []string{"Programs/WorkBuddy/WorkBuddy.exe", "WorkBuddy/WorkBuddy.exe"},
-		ConfigDirs:      []string{".workbuddy"},
-		ConfigRelPath:   ".workbuddy/mcp.json",
+		ConfigDirs:      []string{".workbuddy"}, ConfigRelPath: ".workbuddy/mcp.json",
 		DarwinBundleIDs: []string{"com.tencent.workbuddy", "com.workbuddy.app"},
-		WindowsExes:     []string{"WorkBuddy.exe"},
-		HostMatchTokens: []string{"workbuddy"},
+		WindowsExes:     []string{"WorkBuddy.exe"}, HostMatchTokens: []string{"workbuddy"},
 	},
 	{
-		ID:              "doubao",
-		DisplayName:     "豆包",
-		Mode:            "guide",
-		WorkshopVisible: true,
+		ID: "doubao", DisplayName: "豆包", Mode: "guide", WorkshopVisible: true,
 		DarwinApps:      []string{"Doubao.app", "豆包.app"},
 		WindowsRelPaths: []string{"Doubao/Doubao.exe", "Doubao/Application/Doubao.exe"},
 		ConfigDirs:      []string{".doubao"},
-		ConfigRelPath:   "",
 		DarwinBundleIDs: []string{"com.bot.pc.doubao", "com.bytedance.doubao"},
-		WindowsExes:     []string{"Doubao.exe"},
-		HostMatchTokens: []string{"doubao"},
+		WindowsExes:     []string{"Doubao.exe"}, HostMatchTokens: []string{"doubao"},
 	},
 }
 
@@ -172,23 +130,17 @@ func cloneStringSlice(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	cp := make([]string, len(in))
-	copy(cp, in)
-	return cp
+	return append([]string(nil), in...)
 }
 
 func (s AgentSpec) clone() AgentSpec {
 	out := s
-	out.DarwinApps = cloneStringSlice(s.DarwinApps)
-	out.WindowsRelPaths = cloneStringSlice(s.WindowsRelPaths)
-	out.ConfigDirs = cloneStringSlice(s.ConfigDirs)
-	out.DarwinBundleIDs = cloneStringSlice(s.DarwinBundleIDs)
-	out.WindowsExes = cloneStringSlice(s.WindowsExes)
-	out.HostMatchTokens = cloneStringSlice(s.HostMatchTokens)
+	out.DarwinApps, out.WindowsRelPaths = cloneStringSlice(s.DarwinApps), cloneStringSlice(s.WindowsRelPaths)
+	out.ConfigDirs, out.DarwinBundleIDs = cloneStringSlice(s.ConfigDirs), cloneStringSlice(s.DarwinBundleIDs)
+	out.WindowsExes, out.HostMatchTokens = cloneStringSlice(s.WindowsExes), cloneStringSlice(s.HostMatchTokens)
 	return out
 }
 
-// AllAgentSpecs 返回全仓注册的全部客户端元数据副本。
 func AllAgentSpecs() []AgentSpec {
 	out := make([]AgentSpec, len(registeredAgents))
 	for i, s := range registeredAgents {
@@ -197,47 +149,32 @@ func AllAgentSpecs() []AgentSpec {
 	return out
 }
 
-// LookupAgentSpec 按大小写与前后空白规范化后的标识查找客户端规格。
 func LookupAgentSpec(id string) (AgentSpec, bool) {
-	norm := strings.ToLower(strings.TrimSpace(id))
-	if norm == "" {
-		return AgentSpec{}, false
-	}
+	norm := strings.ToLower(trimStr(id))
 	for _, s := range registeredAgents {
-		if s.ID == norm {
+		if norm != "" && s.ID == norm {
 			return s.clone(), true
 		}
 	}
 	return AgentSpec{}, false
 }
 
-// IsRegisteredClientID 判断给定客户端标识是否已在唯一注册表中声明。
-func IsRegisteredClientID(id string) bool {
-	_, ok := LookupAgentSpec(id)
-	return ok
-}
+func IsRegisteredClientID(id string) bool { _, ok := LookupAgentSpec(id); return ok }
 
-// HasInstalledClientConfigDir 检查指定用户目录下是否存在该客户端的标准配置目录。
 func HasInstalledClientConfigDir(clientID, homeDir string) bool {
 	spec, ok := LookupAgentSpec(clientID)
-	if !ok || strings.TrimSpace(homeDir) == "" {
-		return false
-	}
-	return firstExistingClientPath([]string{strings.TrimSpace(homeDir)}, spec.ConfigDirs, true) != ""
+	home := trimStr(homeDir)
+	return ok && home != "" && firstExistingClientPath([]string{home}, spec.ConfigDirs, true) != ""
 }
 
 func firstExistingClientPath(roots, relPaths []string, wantDir bool) string {
 	for _, root := range roots {
-		if strings.TrimSpace(root) == "" {
+		if trimStr(root) == "" {
 			continue
 		}
 		for _, rel := range relPaths {
-			normRel := filepath.FromSlash(strings.ReplaceAll(rel, `\`, "/"))
-			cand := filepath.Join(root, normRel)
-			if wantDir && dirExists(cand) {
-				return cand
-			}
-			if !wantDir && fileExistsRegular(cand) {
+			cand := filepath.Join(root, filepath.FromSlash(strings.ReplaceAll(rel, `\`, "/")))
+			if (wantDir && dirExists(cand)) || (!wantDir && fileExistsRegular(cand)) {
 				return cand
 			}
 		}
@@ -245,27 +182,22 @@ func firstExistingClientPath(roots, relPaths []string, wantDir bool) string {
 	return ""
 }
 
-// FindInstalledClientAppPathForOS 在给定用户目录与目标平台下执行无全局副作用的客户端程序探测。
 func FindInstalledClientAppPathForOS(clientID, homeDir, goos string) string {
 	spec, ok := LookupAgentSpec(clientID)
-	home := strings.TrimSpace(homeDir)
+	home := trimStr(homeDir)
 	if !ok || home == "" {
 		return ""
 	}
-	osName := firstNonEmpty(strings.ToLower(strings.TrimSpace(goos)), runtime.GOOS)
-	if osName == "darwin" {
+	if firstNonEmpty(strings.ToLower(trimStr(goos)), runtime.GOOS) == "darwin" {
 		return firstExistingClientPath([]string{filepath.Join(home, "Applications")}, spec.DarwinApps, true)
 	}
-	winRoots := []string{
-		filepath.Join(home, "AppData", "Local"),
-		filepath.Join(home, "Program Files"),
-		filepath.Join(home, "Program Files (x86)"),
-		filepath.Join(home, "AppData", "Roaming"),
+	roots := []string{
+		filepath.Join(home, "AppData", "Local"), filepath.Join(home, "Program Files"),
+		filepath.Join(home, "Program Files (x86)"), filepath.Join(home, "AppData", "Roaming"),
 	}
-	return firstExistingClientPath(winRoots, spec.WindowsRelPaths, false)
+	return firstExistingClientPath(roots, spec.WindowsRelPaths, false)
 }
 
-// FindInstalledClientAppPath 探测当前宿主机已安装的客户端应用或可执行文件路径。
 func FindInstalledClientAppPath(clientID string) string {
 	spec, ok := LookupAgentSpec(clientID)
 	if !ok {
@@ -278,92 +210,71 @@ func FindInstalledClientAppPath(clientID string) string {
 		}
 		return FindInstalledClientAppPathForOS(spec.ID, home, "darwin")
 	}
-	localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	localAppData := trimStr(os.Getenv("LOCALAPPDATA"))
 	if localAppData == "" && home != "" {
 		localAppData = filepath.Join(home, "AppData", "Local")
 	}
-	winEnvRoots := []string{
-		localAppData,
-		os.Getenv("ProgramFiles"),
-		os.Getenv("ProgramFiles(x86)"),
-		os.Getenv("APPDATA"),
-	}
-	if hit := firstExistingClientPath(winEnvRoots, spec.WindowsRelPaths, false); hit != "" {
+	roots := []string{localAppData, os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("APPDATA")}
+	if hit := firstExistingClientPath(roots, spec.WindowsRelPaths, false); hit != "" {
 		return hit
 	}
 	return FindInstalledClientAppPathForOS(spec.ID, home, runtime.GOOS)
 }
 
-// QuoteCommandPath 为命令行参数中的可执行文件生成跨平台干净双引号封装（Windows 下保留单反斜杠，绝不产生 \\ 转义）。
 func QuoteCommandPath(exePath, goos string) string {
-	trimmed := strings.Trim(strings.TrimSpace(exePath), `"`)
+	trimmed := strings.Trim(trimStr(exePath), `"`)
 	if trimmed == "" {
 		return ""
 	}
-	if strings.EqualFold(strings.TrimSpace(goos), "windows") {
-		cleaned := cleanPathForOS(trimmed, "windows")
-		return `"` + strings.ReplaceAll(cleaned, `"`, `\"`) + `"`
+	if isWinOS(trimStr(goos)) {
+		return `"` + strings.ReplaceAll(cleanPathForOS(trimmed, "windows"), `"`, `\"`) + `"`
 	}
-	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(trimmed)
-	return `"` + escaped + `"`
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(trimmed) + `"`
 }
 
-func matchesAnyHostToken(lowInput string, tokens []string) bool {
-	for _, tok := range tokens {
-		if t := strings.ToLower(strings.TrimSpace(tok)); t != "" && strings.Contains(lowInput, t) {
-			return true
-		}
-	}
-	return false
-}
-
-// ResolveHostActivationTargets 基于唯一客户端注册表与终端宿主规则解析待激活窗口目标列表。
 func ResolveHostActivationTargets(att AttentionCardState) HostActivationTargets {
 	out := HostActivationTargets{TargetPID: att.TargetPID}
 	seenMac, seenWin := map[string]bool{}, map[string]bool{}
 	add := func(dst *[]string, seen map[string]bool, items ...string) {
 		for _, raw := range items {
-			if t := strings.TrimSpace(raw); t != "" && !seen[strings.ToLower(t)] {
+			if t := trimStr(raw); t != "" && !seen[strings.ToLower(t)] {
 				seen[strings.ToLower(t)] = true
 				*dst = append(*dst, t)
 			}
 		}
 	}
-	if bid := strings.TrimSpace(att.TargetBundleID); bid != "" {
-		add(&out.DarwinBundleIDs, seenMac, bid)
-		lowBid := strings.ToLower(bid)
+	matchToken := func(low string, includeMac bool) {
 		for _, r := range terminalHostRules {
-			if strings.Contains(lowBid, r.match) {
+			if strings.Contains(low, r.match) {
+				if includeMac {
+					add(&out.DarwinBundleIDs, seenMac, r.macIDs...)
+				}
 				add(&out.WindowsExes, seenWin, r.winExes...)
 			}
 		}
 		for _, s := range registeredAgents {
-			if matchesAnyHostToken(lowBid, s.HostMatchTokens) {
+			if containsAnySub(low, s.HostMatchTokens...) {
+				if includeMac {
+					add(&out.DarwinBundleIDs, seenMac, s.DarwinBundleIDs...)
+				}
 				add(&out.WindowsExes, seenWin, s.WindowsExes...)
 			}
 		}
 	}
-	if tp := strings.ToLower(strings.TrimSpace(att.TermProgram)); tp != "" {
+	if bid := trimStr(att.TargetBundleID); bid != "" {
+		add(&out.DarwinBundleIDs, seenMac, bid)
+		matchToken(strings.ToLower(bid), false)
+	}
+	if tp := strings.ToLower(trimStr(att.TermProgram)); tp != "" {
 		if tp == "wt" || tp == "wt.exe" {
 			add(&out.WindowsExes, seenWin, "WindowsTerminal.exe", "wt.exe", "pwsh.exe", "cmd.exe")
 		} else if tp == "code" {
 			add(&out.DarwinBundleIDs, seenMac, "com.microsoft.VSCode")
 			add(&out.WindowsExes, seenWin, "Code.exe")
 		}
-		for _, r := range terminalHostRules {
-			if strings.Contains(tp, r.match) {
-				add(&out.DarwinBundleIDs, seenMac, r.macIDs...)
-				add(&out.WindowsExes, seenWin, r.winExes...)
-			}
-		}
-		for _, s := range registeredAgents {
-			if matchesAnyHostToken(tp, s.HostMatchTokens) {
-				add(&out.DarwinBundleIDs, seenMac, s.DarwinBundleIDs...)
-				add(&out.WindowsExes, seenWin, s.WindowsExes...)
-			}
-		}
+		matchToken(tp, true)
 	}
-	if cid := strings.ToLower(strings.TrimSpace(att.ClientID)); cid != "" {
+	if cid := strings.ToLower(trimStr(att.ClientID)); cid != "" {
 		if spec, ok := LookupAgentSpec(normalizeCompanionClientID(cid)); ok {
 			add(&out.DarwinBundleIDs, seenMac, spec.DarwinBundleIDs...)
 			add(&out.WindowsExes, seenWin, spec.WindowsExes...)

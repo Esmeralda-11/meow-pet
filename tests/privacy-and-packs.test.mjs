@@ -157,6 +157,12 @@ test('内置模板 dahei 校验：pack.json 结构与 WebP/PNG 真实头字节�
   assert.equal(v.rows, 11);
   assert.equal(v.frameWidth, 192);
   assert.equal(v.frameHeight, 208);
+  assert.equal(typeof v.poseSchema === 'number' && v.poseSchema >= 2, true, 'dahei 模板必须声明 poseSchema >= 2');
+  assert.equal(Array.isArray(v.providedPoses) && v.providedPoses.length === 40, true, 'dahei 模板 providedPoses 必须为长度 40 的数组');
+  assert.equal(new Set(v.providedPoses).size, 40, 'dahei 模板 providedPoses 不得包含重复动作键');
+  for (const requiredPose of ['idle_open', 'idle_blink', 'walk_right_7', 'walk_left_7', 'jump_land', 'gaze_ul', 'yarn_3']) {
+    assert.equal(v.providedPoses.includes(requiredPose), true, `dahei 模板 providedPoses 缺少关键动作键: ${requiredPose}`);
+  }
 
   const spriteHdr = parseImageHeader(path.join(DAHEI_DIR, v.asset));
   assert.equal(spriteHdr.format, 'webp');

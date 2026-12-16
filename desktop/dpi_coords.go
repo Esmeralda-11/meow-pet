@@ -12,13 +12,6 @@ func sanitizeDPIScale(dpi float64) float64 {
 	return clampFloat(dpi, 1.0, 3.0)
 }
 
-func parseWMDpiChangedScale(wParam uintptr) (float64, bool) {
-	if raw := uint32(wParam & 0xFFFF); raw >= 72 && raw <= 480 {
-		return sanitizeDPIScale(float64(raw) / 96.0), true
-	}
-	return 1.0, false
-}
-
 func physToLogical(px, dpi float64) float64 { return px / sanitizeDPIScale(dpi) }
 func logicalToPhys(pt, dpi float64) float64 { return pt * sanitizeDPIScale(dpi) }
 func logicalToPhysInt(pt, dpi float64) int  { return int(math.Round(pt * sanitizeDPIScale(dpi))) }
@@ -36,45 +29,38 @@ func rescaleActorForDPIChange(body *CatActor, oldDPI, newDPI float64) {
 	if body == nil || math.Abs(n-o) <= 1e-4 {
 		return
 	}
-	ratio := o / n
+	r := o / n
 	for _, p := range []*float64{
-		&body.WorkLeft, &body.WorkTop, &body.WorkRight, &body.WorkBottom,
-		&body.X, &body.Y, &body.HoldX, &body.HoldY, &body.HoldTargetX, &body.HoldTargetY,
-		&body.PressX, &body.PressY, &body.GrabDX, &body.GrabDY, &body.DestinationX,
+		&body.WorkLeft, &body.WorkTop, &body.WorkRight, &body.WorkBottom, &body.X, &body.Y,
+		&body.HoldX, &body.HoldY, &body.HoldTargetX, &body.HoldTargetY, &body.PressX, &body.PressY,
+		&body.DestinationX, &body.LastHoverX, &body.LastHoverY,
+		&body.ActiveTopBar.Left, &body.ActiveTopBar.Right, &body.ActiveTopBar.TopY,
 	} {
-		*p *= ratio
+		*p *= r
 	}
 	body.FloorY = body.WorkBottom - 2.0
 	if body.HasInitHeadY {
-		body.SmoothedHeadY *= ratio
+		body.SmoothedHeadY *= r
 	}
 	if isFiniteFloat(body.CursorX) && isFiniteFloat(body.CursorY) {
-		body.CursorX, body.CursorY = body.CursorX*ratio, body.CursorY*ratio
-		body.GazeTargetX, body.GazeTargetY = body.GazeTargetX*ratio, body.GazeTargetY*ratio
-	}
-	if body.HasLastHover {
-		body.LastHoverX, body.LastHoverY = body.LastHoverX*ratio, body.LastHoverY*ratio
-	}
-	if body.ActiveTopBar.Valid {
-		body.ActiveTopBar.Left, body.ActiveTopBar.Right, body.ActiveTopBar.TopY = body.ActiveTopBar.Left*ratio, body.ActiveTopBar.Right*ratio, body.ActiveTopBar.TopY*ratio
+		body.CursorX, body.CursorY = body.CursorX*r, body.CursorY*r
 	}
 	for i := range body.Particles {
-		body.Particles[i].X, body.Particles[i].Y = body.Particles[i].X*ratio, body.Particles[i].Y*ratio
+		body.Particles[i].X, body.Particles[i].Y = body.Particles[i].X*r, body.Particles[i].Y*r
 	}
 	body.MarkDirty()
 }
 
-func scalePoseToPhysical(logicalPose PetPose, dpi float64, atlas *SpriteAtlas) PetPose {
+func scalePoseToPhysical(p PetPose, dpi float64, atlas *SpriteAtlas) PetPose {
 	sc := sanitizeDPIScale(dpi)
-	physW, physH := max(16, int(math.Round(float64(logicalPose.DrawW)*sc))), max(16, int(math.Round(float64(logicalPose.DrawH)*sc)))
-	out := logicalPose
-	out.DrawLeft, out.DrawTop, out.DrawW, out.DrawH = logicalPose.DrawLeft*sc, logicalPose.DrawTop*sc, physW, physH
-	out.HeadX, out.HeadTopY = logicalPose.HeadX*sc, logicalPose.HeadTopY*sc
-	out.ShadowX, out.ShadowY, out.ShadowRX, out.ShadowRY = logicalPose.ShadowX*sc, logicalPose.ShadowY*sc, logicalPose.ShadowRX*sc, logicalPose.ShadowRY*sc
+	pw, ph := max(16, int(math.Round(float64(p.DrawW)*sc))), max(16, int(math.Round(float64(p.DrawH)*sc)))
+	p.DrawLeft, p.DrawTop, p.DrawW, p.DrawH = p.DrawLeft*sc, p.DrawTop*sc, pw, ph
+	p.HeadX, p.HeadTopY = p.HeadX*sc, p.HeadTopY*sc
+	p.ShadowX, p.ShadowY, p.ShadowRX, p.ShadowRY = p.ShadowX*sc, p.ShadowY*sc, p.ShadowRX*sc, p.ShadowRY*sc
 	if atlas != nil {
-		out.Frame = atlas.ScaledFrame(logicalPose.Row, logicalPose.Col, logicalPose.Mirrored, physW, physH, logicalPose.TiltDeg)
+		p.Frame = atlas.ScaledPhysicalFrame(p.GPURow, p.GPUCol, p.Mirrored, pw, ph, p.TiltDeg)
 	}
-	return out
+	return p
 }
 
 func particleZBoxMetrics(dpi float64) (half, box int) {
@@ -82,11 +68,11 @@ func particleZBoxMetrics(dpi float64) (half, box int) {
 	return half, half * 2
 }
 
-func clampTraySingleClickDelayMs(sysDoubleClickMs uint32) uint32 {
-	if sysDoubleClickMs == 0 {
+func clampTraySingleClickDelayMs(ms uint32) uint32 {
+	if ms == 0 {
 		return 250
 	}
-	return uint32(clampInt(int(sysDoubleClickMs), 180, 320))
+	return uint32(clampInt(int(ms), 180, 320))
 }
 
 var excludedPerchWindowClasses = map[string]bool{
@@ -99,21 +85,20 @@ var excludedPerchWindowClasses = map[string]bool{
 	"meowpetlayeredoverlayclass": true, "meowpethudoverlayclass": true,
 }
 
-func isExcludedPerchWindowClass(className string) bool {
-	return excludedPerchWindowClasses[strings.ToLower(strings.TrimSpace(className))]
+func isExcludedPerchWindowClass(cls string) bool {
+	return excludedPerchWindowClasses[strings.ToLower(trimStr(cls))]
 }
 
-func computeLogicalWindowTopBar(winL, winT, winR, winB, monWorkL, monWorkT, monWorkR, monWorkB int32, dpi float64) ActiveWindowTopBar {
+func computeLogicalWindowTopBar(winL, winT, winR, winB, monL, monT, monR, monB int32, dpi float64) ActiveWindowTopBar {
 	sc := sanitizeDPIScale(dpi)
-	if winR-winL < int32(math.Round(240.0*sc)) || winB-winT < int32(math.Round(120.0*sc)) || monWorkR <= monWorkL || monWorkB <= monWorkT ||
-		winT < monWorkT+int32(math.Round(56.0*sc)) || winT > monWorkB-int32(math.Round(100.0*sc)) {
+	if winR-winL < int32(math.Round(240.0*sc)) || winB-winT < int32(math.Round(120.0*sc)) || monR <= monL || monB <= monT ||
+		winT < monT+int32(math.Round(56.0*sc)) || winT > monB-int32(math.Round(100.0*sc)) {
 		return ActiveWindowTopBar{}
 	}
-	clampedL, clampedR := max(int(monWorkL), int(winL)), min(int(monWorkR), int(winR))
-	if clampedR <= clampedL {
-		return ActiveWindowTopBar{}
+	if l, r := max(int(monL), int(winL)), min(int(monR), int(winR)); r > l {
+		return ActiveWindowTopBar{Valid: true, Left: float64(l) / sc, Right: float64(r) / sc, TopY: float64(winT) / sc}
 	}
-	return ActiveWindowTopBar{Valid: true, Left: float64(clampedL) / sc, Right: float64(clampedR) / sc, TopY: float64(winT) / sc}
+	return ActiveWindowTopBar{}
 }
 
 func hitTestPoseOpaqueWithFallback(atlas *SpriteAtlas, pose PetPose, hasBounds bool, bl, bt, br, bb, lx, ly float64) bool {

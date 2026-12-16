@@ -113,17 +113,10 @@ func readBodyLimited(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 }
 
 var mimeByExt = map[string]string{
-	".html": "text/html; charset=utf-8",
-	".css":  "text/css; charset=utf-8",
-	".js":   "application/javascript; charset=utf-8",
-	".mjs":  "application/javascript; charset=utf-8",
-	".json": "application/json; charset=utf-8",
-	".png":  "image/png",
-	".webp": "image/webp",
-	".jpg":  "image/jpeg",
-	".jpeg": "image/jpeg",
-	".gif":  "image/gif",
-	".svg":  "image/svg+xml",
+	".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+	".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8",
+	".json": "application/json; charset=utf-8", ".png": "image/png", ".webp": "image/webp",
+	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".svg": "image/svg+xml",
 }
 
 func contentTypeForPath(p string) string {
@@ -330,18 +323,19 @@ func startAndReap(name string, args ...string) bool {
 	return true
 }
 
-func openURLInBrowser(targetURL string) bool {
-	u := trimStr(targetURL)
-	if u == "" {
-		return false
-	}
+func openOSCommand(winCmd, arg string, winPrefix ...string) bool {
 	if runtime.GOOS == "windows" {
-		return startAndReap("rundll32", "url.dll,FileProtocolHandler", u)
+		return startAndReap(winCmd, append(winPrefix, arg)...)
 	}
 	if runtime.GOOS == "darwin" {
-		return startAndReap("open", u)
+		return startAndReap("open", arg)
 	}
-	return startAndReap("xdg-open", u)
+	return startAndReap("xdg-open", arg)
+}
+
+func openURLInBrowser(targetURL string) bool {
+	u := trimStr(targetURL)
+	return u != "" && openOSCommand("rundll32", u, "url.dll,FileProtocolHandler")
 }
 
 func openSystemTarget(target string) bool {
@@ -357,12 +351,9 @@ func openSystemTarget(target string) bool {
 		return false
 	}
 	if runtime.GOOS == "windows" {
-		return startAndReap("explorer.exe", strings.ReplaceAll(filepath.Clean(absDir), "/", `\`))
+		absDir = strings.ReplaceAll(filepath.Clean(absDir), "/", `\`)
 	}
-	if runtime.GOOS == "darwin" {
-		return startAndReap("open", absDir)
-	}
-	return startAndReap("xdg-open", absDir)
+	return openOSCommand("explorer.exe", absDir)
 }
 
 func wakeExistingInstanceWithClient(baseURL string, client *http.Client) bool {

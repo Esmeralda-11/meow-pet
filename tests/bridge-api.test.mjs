@@ -454,7 +454,21 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
       activate: false
     });
     assert.equal(impSingle.status, 200);
-    assert.equal(impSingle.json?.layout, 'codex-v2-8x11');
+    assert.equal(impSingle.json?.layout, 'sparse-v3');
+    const singleVariant = impSingle.json?.variant;
+    assert.ok(singleVariant, 'import-cat 响应必须包含 variant');
+    assert.equal(singleVariant.poseSchema, 3);
+    assert.equal(singleVariant.cols, 1);
+    assert.equal(singleVariant.rows, 1);
+    assert.equal(singleVariant.singleImage, true);
+    assert.equal(singleVariant.frameIndex?.idle_open, 0);
+    assert.equal(typeof singleVariant.frameAnchors?.idle_open?.footY, 'number');
+
+    const singleSheetRes = await rawRequest(port, 'GET', impSingle.json.variant.assetUrl);
+    assert.equal(singleSheetRes.status, 200);
+    assert.equal(singleSheetRes.buf.toString('ascii', 1, 4), 'PNG');
+    assert.equal(singleSheetRes.buf.readUInt32BE(16), 192);
+    assert.equal(singleSheetRes.buf.readUInt32BE(20), 208);
 
     const frames16 = {
       idle_open: singleCatB64,
@@ -482,16 +496,23 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
       activate: false
     });
     assert.equal(commit16.status, 200);
-    assert.equal(commit16.json?.variant?.jumpFrames, 4);
-    assert.equal(commit16.json?.variant?.cols, 8);
-    assert.equal(commit16.json?.variant?.rows, 11);
-    assert.equal(commit16.json?.variant?.frameWidth, 192);
-    assert.equal(commit16.json?.variant?.frameHeight, 208);
+    assert.equal(commit16.json?.layout, 'sparse-v3');
+    const commit16Variant = commit16.json?.variant;
+    assert.ok(commit16Variant, 'commit-batches 响应必须包含 variant');
+    assert.equal(commit16Variant.poseSchema, 3);
+    assert.equal(commit16Variant.jumpFrames, 4);
+    assert.equal(commit16Variant.cols, 8);
+    assert.equal(commit16Variant.rows, 2);
+    assert.equal(commit16Variant.frameWidth, 192);
+    assert.equal(commit16Variant.frameHeight, 208);
+    assert.equal(Object.keys(commit16Variant.frameIndex || {}).length, 16);
+    assert.equal(Object.keys(commit16Variant.frameAnchors || {}).length, 16);
 
     const sheetRes = await rawRequest(port, 'GET', commit16.json.variant.assetUrl);
     assert.equal(sheetRes.status, 200);
+    assert.equal(sheetRes.buf.toString('ascii', 1, 4), 'PNG');
     assert.equal(sheetRes.buf.readUInt32BE(16), 1536);
-    assert.equal(sheetRes.buf.readUInt32BE(20), 2288);
+    assert.equal(sheetRes.buf.readUInt32BE(20), 416);
 
     const posesRes = await rawRequest(port, 'GET', '/api/workshop/cat-poses?packId=stage2-it-pack&variantId=full-jump');
     assert.equal(posesRes.status, 200);

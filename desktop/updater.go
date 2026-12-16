@@ -305,11 +305,7 @@ type UpdateManager struct {
 
 func isLoopbackHTTPURL(raw string) bool {
 	u, ok := parseSafeURL(raw)
-	if !ok || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) {
-		return false
-	}
-	h := strings.ToLower(u.Hostname())
-	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+	return ok && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && isLoopbackHostname(u.Hostname())
 }
 
 func defaultUpdateHTTPClient() *http.Client {
@@ -338,11 +334,8 @@ func defaultUpdateHTTPClient() *http.Client {
 
 func NewUpdateManager(homeDir string) *UpdateManager {
 	m := &UpdateManager{
-		statePath:        filepath.Join(homeDir, UpdateStateFilename),
-		httpClient:       defaultUpdateHTTPClient(),
-		goos:             runtime.GOOS,
-		nowFn:            time.Now,
-		currentVersionFn: func() string { return AppVersion },
+		statePath: filepath.Join(homeDir, UpdateStateFilename), httpClient: defaultUpdateHTTPClient(),
+		goos: runtime.GOOS, nowFn: time.Now, currentVersionFn: func() string { return AppVersion },
 	}
 	if b, err := os.ReadFile(m.statePath); err == nil {
 		var st persistedUpdateState
@@ -372,7 +365,7 @@ func (m *UpdateManager) now() time.Time {
 func (m *UpdateManager) currentVersion() string {
 	raw := AppVersion
 	if m.currentVersionFn != nil {
-		raw = firstNonEmpty(trimStr(m.currentVersionFn()), raw)
+		raw = firstNonEmpty(m.currentVersionFn(), raw)
 	}
 	return firstNonEmpty(NormalizeVersionString(raw), "2.0.0")
 }
@@ -397,8 +390,7 @@ func (m *UpdateManager) availableInfoLocked(curVer, checkedAt, errMsg string) Up
 	info := m.persisted.UpdateInfo
 	info.CurrentVersion, info.HasUpdate, info.Status = curVer, true, "available"
 	info.Dismissed = sameSemver(m.persisted.DismissedVersion, info.LatestVersion)
-	info.ReleaseURL = SanitizeUpdateURL(info.ReleaseURL)
-	info.DownloadURL = SanitizeUpdateURL(firstNonEmpty(info.DownloadURL, info.ReleaseURL))
+	info.ReleaseURL, info.DownloadURL = SanitizeUpdateURL(info.ReleaseURL), SanitizeUpdateURL(firstNonEmpty(info.DownloadURL, info.ReleaseURL))
 	info.CheckedAt, info.Error = checkedAt, errMsg
 	return info
 }
@@ -535,12 +527,9 @@ func (m *UpdateManager) Check(ctx context.Context, manual bool) (UpdateInfo, str
 	relURL := SanitizeUpdateURL(rel.HTMLURL)
 	m.lastManualResult, m.persisted.LastCheckedUnix = nil, now.Unix()
 	m.persisted.UpdateInfo = UpdateInfo{
-		LatestVersion: latestVer,
-		ReleaseName:   firstNonEmpty(trimStr(rel.Name), "MeowPet v"+latestVer),
-		ReleaseNotes:  SummarizeReleaseNotes(rel.Body),
-		ReleaseURL:    relURL,
-		DownloadURL:   SanitizeUpdateURL(SelectPlatformDownloadURL(goos, rel.Assets, relURL)),
-		PublishedAt:   trimStr(rel.PublishedAt),
+		LatestVersion: latestVer, ReleaseName: firstNonEmpty(rel.Name, "MeowPet v"+latestVer),
+		ReleaseNotes: SummarizeReleaseNotes(rel.Body), ReleaseURL: relURL,
+		DownloadURL: SanitizeUpdateURL(SelectPlatformDownloadURL(goos, rel.Assets, relURL)), PublishedAt: trimStr(rel.PublishedAt),
 	}
 	var notifyVer string
 	if CompareSemver(latestVer, curVer) > 0 {

@@ -186,7 +186,7 @@ if [[ -n "$CRAM_OUT" ]]; then
 fi
 (( GATE1_BAD == 0 )) && pass "1/8 格式规范与反压行门禁通过（gofmt 洁净、零 iff、零 .m 同行多语句、零 >180 列压行）"
 
-# 2/8 生产总代码量预算红线（基于去压行规范排版后的真实行/字节预算，按波次递减）
+# 2/8 生产总代码量预算红线、测试三域拆分与 W4 架构收口不变量门禁
 GATE2_BAD=0
 shopt -s nullglob
 DESK_PROD_LINES=0
@@ -203,7 +203,6 @@ for f in workshop/*.js workshop/*.html workshop/*.css; do
   WS_PROD_LINES=$((WS_PROD_LINES + $(line_count "$f")))
 done
 shopt -u nullglob
-DT_LINES="$(line_count "desktop/desktop_test.go")"
 
 case "$WAVE" in
   W1) DESK_LINE_MAX=23650; DESK_BYTE_MAX=705000; WS_LINE_MAX=5800 ;;
@@ -224,14 +223,103 @@ if (( WS_PROD_LINES > WS_LINE_MAX )); then
   fail "2/8 工坊前端生产代码超出预算红线 ($WAVE): ${WS_PROD_LINES} > ${WS_LINE_MAX} 行"
   GATE2_BAD=1
 fi
-if (( DT_LINES > 5806 )); then
-  fail "2/8 desktop/desktop_test.go 超出冻结上限: ${DT_LINES} > 5806 行"
-  GATE2_BAD=1
-fi
-if (( GATE2_BAD == 0 )); then
-  pass "2/8 生产总代码量预算通过 ($WAVE: desktop=${DESK_PROD_LINES}/${DESK_LINE_MAX}行·${DESK_PROD_BYTES}/${DESK_BYTE_MAX}B，workshop=${WS_PROD_LINES}/${WS_LINE_MAX}行，desktop_test=${DT_LINES}/5806行)"
+
+SPLIT_TEST_MAX=2800
+SPLIT_TEST_FILES=(
+  "desktop/pack_compiler_test.go"
+  "desktop/stage_physics_test.go"
+  "desktop/companion_bus_test.go"
+)
+DT_SUMMARY=""
+
+check_split_test_domains() {
+  local parts=()
+  local tf tf_base tf_lines
+  for tf in "${SPLIT_TEST_FILES[@]}"; do
+    tf_base="$(basename "$tf")"
+    if [[ ! -f "$tf" ]]; then
+      fail "2/8 缺少三域拆分测试文件 ($WAVE): ${tf}"
+      GATE2_BAD=1
+      parts+=("${tf_base}=缺失")
+    else
+      tf_lines="$(line_count "$tf")"
+      parts+=("${tf_base}=${tf_lines}/${SPLIT_TEST_MAX}行")
+      if (( tf_lines > SPLIT_TEST_MAX )); then
+        fail "2/8 三域测试文件 ${tf} 超出单文件上限: ${tf_lines} > ${SPLIT_TEST_MAX} 行"
+        GATE2_BAD=1
+      fi
+    fi
+  done
+  local IFS=','
+  DT_SUMMARY="三域单测(${parts[*]})"
+}
+
+if [[ "$WAVE" == "W4" ]]; then
+  if [[ -e "desktop/desktop_test.go" ]]; then
+    fail "2/8 W4 必须完成 desktop/desktop_test.go 三域拆分并删除原巨石文件"
+    GATE2_BAD=1
+  fi
+  check_split_test_domains
+
+  DAHEI_PACK_ERR="$(node - << 'EOF'
+const fs = require('node:fs');
+const p = 'assets/templates/dahei/pack.json';
+if (!fs.existsSync(p)) {
+  console.log('缺少 assets/templates/dahei/pack.json');
+  process.exit(0);
+}
+let pack;
+try {
+  pack = JSON.parse(fs.readFileSync(p, 'utf8'));
+} catch (err) {
+  console.log(`assets/templates/dahei/pack.json JSON 解析失败: ${err.message}`);
+  process.exit(0);
+}
+const variants = Array.isArray(pack.variants) ? pack.variants : [];
+const v = variants.find((item) => item && item.id === 'dahei') || variants[0];
+if (!v) {
+  console.log('assets/templates/dahei/pack.json 缺少 dahei 角色变体定义');
+  process.exit(0);
+}
+const errs = [];
+if (typeof v.poseSchema !== 'number' || v.poseSchema < 2) {
+  errs.push(`poseSchema 必须 >= 2（当前为 ${JSON.stringify(v.poseSchema)}）`);
+}
+if (!Array.isArray(v.providedPoses) || v.providedPoses.length < 40) {
+  const len = Array.isArray(v.providedPoses) ? v.providedPoses.length : '非数组';
+  errs.push(`providedPoses 必须为长度 >= 40 的数组（当前长度: ${len}）`);
+}
+if (errs.length > 0) console.log(errs.join('；'));
+EOF
+)"
+  if [[ -n "$DAHEI_PACK_ERR" ]]; then
+    fail "2/8 W4 内置模板契约不满足 (assets/templates/dahei/pack.json): ${DAHEI_PACK_ERR}"
+    GATE2_BAD=1
+  fi
+
+  while IFS= read -r hit; do
+    [[ -z "$hit" ]] && continue
+    fail "2/8 W4 desktop/ 生产源码严禁残留已淘汰符号 (composeCodex8x11Sheet/cellsHaveVisualDiff): $hit"
+    GATE2_BAD=1
+  done < <(grep -rnIE '\b(composeCodex8x11Sheet|cellsHaveVisualDiff)\b' desktop \
+    --exclude-dir=embedded --exclude-dir=winres --exclude='*_test.go' || true)
 else
-  echo "ℹ️ [Gate] 2/8 当前代码量明细：desktop=${DESK_PROD_LINES}/${DESK_LINE_MAX}行(${DESK_PROD_BYTES}/${DESK_BYTE_MAX}B)，workshop=${WS_PROD_LINES}/${WS_LINE_MAX}行，desktop_test=${DT_LINES}/5806行" >&2
+  if [[ -f "desktop/desktop_test.go" ]]; then
+    DT_LINES="$(line_count "desktop/desktop_test.go")"
+    DT_SUMMARY="desktop_test=${DT_LINES}/5806行"
+    if (( DT_LINES > 5806 )); then
+      fail "2/8 desktop/desktop_test.go 超出冻结上限: ${DT_LINES} > 5806 行"
+      GATE2_BAD=1
+    fi
+  else
+    check_split_test_domains
+  fi
+fi
+
+if (( GATE2_BAD == 0 )); then
+  pass "2/8 生产总代码量预算通过 ($WAVE: desktop=${DESK_PROD_LINES}/${DESK_LINE_MAX}行·${DESK_PROD_BYTES}/${DESK_BYTE_MAX}B，workshop=${WS_PROD_LINES}/${WS_LINE_MAX}行，${DT_SUMMARY})"
+else
+  echo "ℹ️ [Gate] 2/8 当前代码量明细：desktop=${DESK_PROD_LINES}/${DESK_LINE_MAX}行(${DESK_PROD_BYTES}/${DESK_BYTE_MAX}B)，workshop=${WS_PROD_LINES}/${WS_LINE_MAX}行，${DT_SUMMARY}" >&2
 fi
 
 # 3/8 孤儿 HTTP 路由门禁

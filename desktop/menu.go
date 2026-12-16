@@ -22,12 +22,6 @@ func normalizeCatKey(raw string) string {
 	return ""
 }
 
-func activeCatSlicesEqual(a, b []ActiveCatPlacement) bool { return slices.Equal(a, b) }
-
-func effectiveActiveCatPlacements(st PetSettings) []ActiveCatPlacement {
-	return dedupeActiveCatPlacements(st.ActiveCats)
-}
-
 func effectiveActiveCatPlacementsForSnapshot(snap AppStateSnapshot) []ActiveCatPlacement {
 	if clean := dedupeActiveCatPlacements(snap.Settings.ActiveCats); len(clean) > 0 {
 		return clean
@@ -74,7 +68,7 @@ func removeCatFromPlacements(base []ActiveCatPlacement, targetKey string) ([]Act
 
 func ToggleActiveCatPlacement(st PetSettings, packID, variantID string) ([]ActiveCatPlacement, bool, bool) {
 	pid, vid := trimStr(packID), trimStr(variantID)
-	base := effectiveActiveCatPlacements(st)
+	base := dedupeActiveCatPlacements(st.ActiveCats)
 	if pid == "" || vid == "" {
 		return base, false, false
 	}
@@ -93,12 +87,12 @@ func ToggleActiveCatPlacement(st PetSettings, packID, variantID string) ([]Activ
 
 func SetPrimaryCatPlacement(st PetSettings, catKey string) ([]ActiveCatPlacement, bool) {
 	pid, vid, ok := splitCatKey(catKey)
-	base := effectiveActiveCatPlacements(st)
+	base := dedupeActiveCatPlacements(st.ActiveCats)
 	if !ok {
 		return base, false
 	}
 	next := upsertPrimaryCatPlacement(base, pid, vid)
-	if activeCatSlicesEqual(base, next) && activeCatSlicesEqual(st.ActiveCats, next) {
+	if slices.Equal(base, next) && slices.Equal(st.ActiveCats, next) {
 		return next, false
 	}
 	return next, true
@@ -106,7 +100,7 @@ func SetPrimaryCatPlacement(st PetSettings, catKey string) ([]ActiveCatPlacement
 
 func RemoveActiveCatPlacement(st PetSettings, catKey string) ([]ActiveCatPlacement, bool) {
 	pid, vid, ok := splitCatKey(catKey)
-	base := effectiveActiveCatPlacements(st)
+	base := dedupeActiveCatPlacements(st.ActiveCats)
 	if !ok {
 		return base, false
 	}
@@ -130,6 +124,14 @@ func appendDynamicMenuTail(items []TrayMenuItem, snap AppStateSnapshot) []TrayMe
 	return append(items, TrayMenuItem{Sep: true}, TrayMenuItem{Title: "退出 MeowPet", Action: "quit"})
 }
 
+func commonToggleMenuItems(st PetSettings) []TrayMenuItem {
+	return []TrayMenuItem{
+		{Title: "自由走动", Action: "toggle_roam", Checked: st.Roam == "free"},
+		{Title: "跳上窗口顶边", Action: "toggle_perch", Checked: st.PerchOnWindows},
+		{Title: hideMenuTitle(st.PetHidden), Action: "toggle_hide"},
+	}
+}
+
 func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 	st := snap.Settings
 	activeList := effectiveActiveCatPlacementsForSnapshot(snap)
@@ -138,7 +140,6 @@ func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 	for _, ac := range activeList {
 		onDeskMap[CatKey(ac.PackID, ac.VariantID)] = true
 	}
-
 	var catSub []TrayMenuItem
 	for pi, p := range snap.Packs {
 		if pi > 0 {
@@ -147,26 +148,19 @@ func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 		catSub = append(catSub, TrayMenuItem{Title: firstNonEmpty(p.Name, p.ID), Disabled: true})
 		for _, v := range p.Variants {
 			k := CatKey(p.ID, v.ID)
-			onDesk := onDeskMap[k]
-			title := v.Name
+			onDesk, title := onDeskMap[k], v.Name
 			if activeCount >= 2 && onDesk && k == primaryKey {
 				title += " · 主猫"
 			}
-			catSub = append(catSub, TrayMenuItem{
-				Title: title, Action: "toggle_cat:" + k, Checked: onDesk, Disabled: activeCount <= 1 && onDesk,
-			})
+			catSub = append(catSub, TrayMenuItem{Title: title, Action: "toggle_cat:" + k, Checked: onDesk, Disabled: activeCount <= 1 && onDesk})
 		}
 	}
-
-	items := []TrayMenuItem{
+	items := append([]TrayMenuItem{
 		{Title: fmt.Sprintf("在场猫咪（%d 只）", activeCount), Submenu: catSub},
 		{Title: "打开猫咪工坊…", Action: "open_workshop"},
 		{Sep: true},
-		{Title: "自由走动", Action: "toggle_roam", Checked: st.Roam == "free"},
-		{Title: "跳上窗口顶边", Action: "toggle_perch", Checked: st.PerchOnWindows},
-		{Title: hideMenuTitle(st.PetHidden), Action: "toggle_hide"},
-		{Title: "全部回到桌角", Action: "reset_pos"},
-	}
+	}, commonToggleMenuItems(st)...)
+	items = append(items, TrayMenuItem{Title: "全部回到桌角", Action: "reset_pos"})
 	return appendDynamicMenuTail(items, snap)
 }
 
@@ -175,26 +169,20 @@ func BuildCatContextMenuItems(snap AppStateSnapshot, targetKey string) []TrayMen
 	activeList := effectiveActiveCatPlacementsForSnapshot(snap)
 	activeCount, primaryKey := len(activeList), primaryKeyOf(activeList)
 	tk := firstNonEmpty(normalizeCatKey(targetKey), primaryKey)
-
 	items := []TrayMenuItem{{Title: ResolveCatNameByKey(snap, tk), Disabled: true}}
 	if activeCount > 1 && tk != "" && tk != primaryKey {
 		items = append(items, TrayMenuItem{Title: "设为伴读主猫", Action: "set_primary:" + tk})
 	}
-	resetAction := "reset_cat"
+	resetAct := "reset_cat"
 	if tk != "" {
-		resetAction += ":" + tk
+		resetAct += ":" + tk
 	}
-	items = append(items, TrayMenuItem{Title: "回到桌角", Action: resetAction})
+	items = append(items, TrayMenuItem{Title: "回到桌角", Action: resetAct})
 	if activeCount > 1 && tk != "" {
 		items = append(items, TrayMenuItem{Title: "下桌休息", Action: "remove_cat:" + tk})
 	}
-	items = append(items,
-		TrayMenuItem{Sep: true},
-		TrayMenuItem{Title: "打开猫咪工坊…", Action: "open_workshop"},
-		TrayMenuItem{Title: "自由走动", Action: "toggle_roam", Checked: st.Roam == "free"},
-		TrayMenuItem{Title: "跳上窗口顶边", Action: "toggle_perch", Checked: st.PerchOnWindows},
-		TrayMenuItem{Title: hideMenuTitle(st.PetHidden), Action: "toggle_hide"},
-	)
+	items = append(items, TrayMenuItem{Sep: true}, TrayMenuItem{Title: "打开猫咪工坊…", Action: "open_workshop"})
+	items = append(items, commonToggleMenuItems(st)...)
 	if activeCount > 1 {
 		items = append(items, TrayMenuItem{Title: "全部回到桌角", Action: "reset_pos"})
 	}

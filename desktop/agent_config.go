@@ -60,29 +60,24 @@ func (e *AgentConflictError) Error() string { return e.Msg }
 func DefaultAgentEnv(meowHome string, port int) AgentEnv {
 	home, _ := os.UserHomeDir()
 	exe, _ := os.Executable()
-	fallbackMeowHome := ""
+	fbHome := ""
 	if home != "" {
-		fallbackMeowHome = filepath.Join(home, ".meow-pet")
+		fbHome = filepath.Join(home, ".meow-pet")
 	}
-	effPort := DefaultPort
-	if port > 0 {
-		effPort = port
+	if port <= 0 {
+		port = DefaultPort
 	}
-	return AgentEnv{
-		HomeDir:        home,
-		MeowHomeDir:    firstNonEmpty(strings.TrimSpace(meowHome), fallbackMeowHome),
-		ExecutablePath: exe,
-		Port:           effPort,
-		GOOS:           runtime.GOOS,
-	}
+	return AgentEnv{HomeDir: home, MeowHomeDir: firstNonEmpty(meowHome, fbHome), ExecutablePath: exe, Port: port, GOOS: runtime.GOOS}
 }
 
+func isWinOS(goos string) bool { return strings.EqualFold(goos, "windows") }
+
 func cleanPathForOS(rawPath, goos string) string {
-	s := strings.TrimSpace(rawPath)
+	s := trimStr(rawPath)
 	if s == "" {
 		return ""
 	}
-	if !strings.EqualFold(goos, "windows") {
+	if !isWinOS(goos) {
 		return filepath.Clean(s)
 	}
 	isUNC := strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//")
@@ -101,27 +96,24 @@ func pathsEqualForOS(a, b, goos string) bool {
 	if ca == "" || cb == "" {
 		return false
 	}
-	if strings.EqualFold(goos, "windows") {
+	if isWinOS(goos) {
 		return strings.EqualFold(ca, cb)
 	}
 	return ca == cb
 }
 
 func isAbsPathForOS(p, goos string) bool {
-	s := strings.TrimSpace(p)
-	if !strings.EqualFold(goos, "windows") {
+	s := trimStr(p)
+	if !isWinOS(goos) {
 		return filepath.IsAbs(s)
 	}
-	hasDrive := len(s) >= 3 &&
-		((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) &&
-		s[1] == ':' && (s[2] == '\\' || s[2] == '/')
+	hasDrive := len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/')
 	return hasDrive || strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//")
 }
 
 func joinPathForOS(dir, rel, goos string) string {
-	if strings.EqualFold(goos, "windows") {
-		joined := strings.TrimRight(dir, `\/`) + "\\" + strings.TrimLeft(rel, `\/`)
-		return cleanPathForOS(joined, "windows")
+	if isWinOS(goos) {
+		return cleanPathForOS(strings.TrimRight(dir, `\/`)+"\\"+strings.TrimLeft(rel, `\/`), "windows")
 	}
 	return filepath.Join(dir, rel)
 }
@@ -131,11 +123,9 @@ func (e AgentEnv) normalized() AgentEnv {
 		e.Port = DefaultPort
 	}
 	e.GOOS = firstNonEmpty(e.GOOS, runtime.GOOS)
-	fallbackMeowHome := ""
-	if e.HomeDir != "" {
-		fallbackMeowHome = filepath.Join(e.HomeDir, ".meow-pet")
+	if e.MeowHomeDir == "" && e.HomeDir != "" {
+		e.MeowHomeDir = filepath.Join(e.HomeDir, ".meow-pet")
 	}
-	e.MeowHomeDir = firstNonEmpty(e.MeowHomeDir, fallbackMeowHome)
 	if e.ExecutablePath != "" {
 		e.ExecutablePath = cleanPathForOS(e.ExecutablePath, e.GOOS)
 	}
@@ -143,23 +133,17 @@ func (e AgentEnv) normalized() AgentEnv {
 }
 
 func (e AgentEnv) isInApplications() bool {
-	if strings.EqualFold(e.GOOS, "windows") {
-		p := strings.TrimSpace(e.ExecutablePath)
+	if isWinOS(e.GOOS) {
+		p := trimStr(e.ExecutablePath)
 		low := strings.ToLower(strings.ReplaceAll(p, "/", `\`))
 		return p != "" && !strings.HasPrefix(p, `\\`) && !strings.HasPrefix(p, "//") &&
-			!strings.Contains(low, `\appdata\local\temp\`) &&
-			!strings.Contains(low, `\windows\temp\`) &&
-			!strings.Contains(low, `\downloads\`)
+			!strings.Contains(low, `\appdata\local\temp\`) && !strings.Contains(low, `\windows\temp\`) && !strings.Contains(low, `\downloads\`)
 	}
 	sl := filepath.ToSlash(filepath.Clean(e.ExecutablePath))
 	if strings.HasPrefix(sl, "/Applications/") {
 		return true
 	}
-	if e.HomeDir != "" {
-		homeApps := filepath.ToSlash(filepath.Join(e.HomeDir, "Applications")) + "/"
-		return strings.HasPrefix(sl, homeApps)
-	}
-	return false
+	return e.HomeDir != "" && strings.HasPrefix(sl, filepath.ToSlash(filepath.Join(e.HomeDir, "Applications"))+"/")
 }
 
 func isSymlinkToMagpie(p string) bool {
@@ -239,46 +223,41 @@ func buildJSONSnippet(clientID, exePath string, port int) string {
 }
 
 func isValidMCPCommandTargetForOS(cmd, exePath, configDir, goos string) bool {
-	cmd, goos = strings.TrimSpace(cmd), firstNonEmpty(goos, runtime.GOOS)
+	cmd, goos = trimStr(cmd), firstNonEmpty(goos, runtime.GOOS)
 	if cmd == "" {
 		return false
 	}
-	if strings.TrimSpace(exePath) != "" {
+	if trimStr(exePath) != "" {
 		if pathsEqualForOS(cmd, exePath, goos) {
 			return true
 		}
-		if !isAbsPathForOS(cmd, goos) && configDir != "" {
-			return pathsEqualForOS(joinPathForOS(configDir, cmd, goos), exePath, goos)
-		}
-		return false
+		return !isAbsPathForOS(cmd, goos) && configDir != "" && pathsEqualForOS(joinPathForOS(configDir, cmd, goos), exePath, goos)
 	}
-	if fileExistsRegular(cmd) {
-		return true
-	}
-	return !isAbsPathForOS(cmd, goos) && configDir != "" && fileExistsRegular(filepath.Join(configDir, cmd))
+	return fileExistsRegular(cmd) || (!isAbsPathForOS(cmd, goos) && configDir != "" && fileExistsRegular(filepath.Join(configDir, cmd)))
+}
+
+func isMeowTOMLSec(sec string) (exact, sub bool) {
+	exact = sec == "mcp_servers.meowpet" || sec == "mcp_servers.meow-pet"
+	sub = strings.HasPrefix(sec, "mcp_servers.meowpet.") || strings.HasPrefix(sec, "mcp_servers.meow-pet.")
+	return
 }
 
 func inspectCodexTOMLWithDirForOS(raw, exePath, configDir, goos string) (connected, drift bool) {
-	inAnchor, inTable, inSubTable, cmdVal := false, false, false, ""
+	inAnchor, inTable, inSub, cmdVal := false, false, false, ""
 	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
-		tr := strings.TrimSpace(ln)
+		tr := trimStr(ln)
 		if tr == codexAnchorBegin || tr == codexAnchorEnd {
-			inAnchor = tr == codexAnchorBegin
-			inSubTable = false
-			connected = connected || tr == codexAnchorBegin
+			inAnchor, inSub, connected = tr == codexAnchorBegin, false, connected || tr == codexAnchorBegin
 		} else if strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
-			sec := strings.ToLower(strings.TrimSpace(tr[1 : len(tr)-1]))
-			inTable = sec == "mcp_servers.meowpet" || sec == "mcp_servers.meow-pet"
-			inSubTable = strings.HasPrefix(sec, "mcp_servers.meowpet.") || strings.HasPrefix(sec, "mcp_servers.meow-pet.")
+			inTable, inSub = isMeowTOMLSec(strings.ToLower(trimStr(tr[1 : len(tr)-1])))
 			connected = connected || inTable
-		} else if (inTable || (inAnchor && !inSubTable)) && strings.Contains(tr, "=") {
-			eq := strings.IndexByte(tr, '=')
-			key, val := strings.TrimSpace(tr[:eq]), strings.TrimSpace(tr[eq+1:])
-			if key == "command" {
-				if uq, err := strconv.Unquote(val); err == nil {
+		} else if (inTable || (inAnchor && !inSub)) && strings.Contains(tr, "=") {
+			k, v, _ := strings.Cut(tr, "=")
+			if trimStr(k) == "command" {
+				if uq, err := strconv.Unquote(trimStr(v)); err == nil {
 					cmdVal = uq
 				} else {
-					cmdVal = strings.Trim(val, `"'`)
+					cmdVal = strings.Trim(trimStr(v), `"'`)
 				}
 			}
 		}
@@ -286,22 +265,19 @@ func inspectCodexTOMLWithDirForOS(raw, exePath, configDir, goos string) (connect
 	if !connected {
 		return false, false
 	}
-	cmdDrift := !isValidMCPCommandTargetForOS(cmdVal, exePath, configDir, goos)
-	anchorDrift := strings.TrimSpace(configDir) != "" && !hasCompanionAgentsAnchor(configDir)
-	return true, cmdDrift || anchorDrift
+	return true, !isValidMCPCommandTargetForOS(cmdVal, exePath, configDir, goos) || (trimStr(configDir) != "" && !hasCompanionAgentsAnchor(configDir))
 }
 
 func stripMeowFromCodexTOML(raw string) string {
 	var out, pending []string
 	inAnchor, inTable := false, false
 	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
-		tr := strings.TrimSpace(ln)
+		tr := trimStr(ln)
 		if tr == codexAnchorBegin || tr == codexAnchorEnd {
 			inAnchor = tr == codexAnchorBegin
 		} else if !inAnchor && strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
-			sec := strings.ToLower(strings.TrimSpace(tr[1 : len(tr)-1]))
-			isMeow := sec == "mcp_servers.meowpet" || sec == "mcp_servers.meow-pet" ||
-				strings.HasPrefix(sec, "mcp_servers.meowpet.") || strings.HasPrefix(sec, "mcp_servers.meow-pet.")
+			ex, sub := isMeowTOMLSec(strings.ToLower(trimStr(tr[1 : len(tr)-1])))
+			isMeow := ex || sub
 			if inTable && !isMeow && len(pending) > 0 {
 				out = append(out, pending...)
 			}
@@ -379,39 +355,23 @@ func (env AgentEnv) Status() AgentStatusResponse {
 		}
 		if spec.Mode == "guide" {
 			clients = append(clients, AgentClientStatus{
-				ID:        spec.ID,
-				Name:      spec.DisplayName,
-				Mode:      spec.Mode,
-				Installed: installed,
-				Detail:    "支持本地工具/终端的桌面或办公版可复制接力指令自动接通；纯网页版与普通消费端受沙盒限制，无法自动读取对话状态",
-				Snippet:   BuildAIRelaySnippet(spec.ID, e.ExecutablePath, e.GOOS, e.Port),
+				ID: spec.ID, Name: spec.DisplayName, Mode: spec.Mode, Installed: installed,
+				Detail:  "支持本地工具/终端的桌面或办公版可复制接力指令自动接通；纯网页版与普通消费端受沙盒限制，无法自动读取对话状态",
+				Snippet: BuildAIRelaySnippet(spec.ID, e.ExecutablePath, e.GOOS, e.Port),
 			})
 			continue
 		}
 		conn, drift, mag, snippet, compRule := e.inspectClientSpec(spec.ID, cfgPath, globalMag)
 		anyMagpie = anyMagpie || mag
 		clients = append(clients, AgentClientStatus{
-			ID:              spec.ID,
-			Name:            spec.DisplayName,
-			Mode:            spec.Mode,
-			Installed:       installed,
-			Connected:       conn,
-			PathDrift:       drift,
-			ManagedByMagpie: mag,
-			ConfigPath:      cfgPath,
-			Detail:          statusDetailText(installed, conn, drift, mag),
-			Snippet:         snippet,
-			CompanionRule:   compRule,
+			ID: spec.ID, Name: spec.DisplayName, Mode: spec.Mode, Installed: installed,
+			Connected: conn, PathDrift: drift, ManagedByMagpie: mag, ConfigPath: cfgPath,
+			Detail: statusDetailText(installed, conn, drift, mag), Snippet: snippet, CompanionRule: compRule,
 		})
 	}
 	return AgentStatusResponse{
-		OK:               true,
-		ExecutablePath:   e.ExecutablePath,
-		InApplications:   e.isInApplications(),
-		Platform:         e.GOOS,
-		MagpieDetected:   anyMagpie,
-		UniversalSnippet: BuildAIRelaySnippet("universal", e.ExecutablePath, e.GOOS, e.Port),
-		Clients:          clients,
+		OK: true, ExecutablePath: e.ExecutablePath, InApplications: e.isInApplications(), Platform: e.GOOS,
+		MagpieDetected: anyMagpie, UniversalSnippet: BuildAIRelaySnippet("universal", e.ExecutablePath, e.GOOS, e.Port), Clients: clients,
 	}
 }
 

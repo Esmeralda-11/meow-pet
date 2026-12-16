@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -185,7 +186,7 @@ func (s *StageDirector) NeedsReconcile(
 ) bool {
 	if s == nil || s.fleet == nil || force || len(s.fleet.Members) == 0 ||
 		dispSig != s.lastDispSig || math.Abs(st.MainScale-s.lastReconciledScale) > 1e-4 ||
-		!activeCatSlicesEqual(st.ActiveCats, s.lastReconciledCats) {
+		!slices.Equal(st.ActiveCats, s.lastReconciledCats) {
 		return true
 	}
 	if atlasValid != nil {

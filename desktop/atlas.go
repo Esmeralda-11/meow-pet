@@ -18,62 +18,64 @@ import (
 var nextSpriteAtlasID uint64
 
 type SpriteAtlas struct {
-	mu                                sync.Mutex
-	AtlasID                           uint64
-	Variant                           PetVariant
-	Cols, Rows, CellW, CellH          int
-	Asymmetric                        bool
-	HasHoldSwayLeft, HasHoldSwayRight bool
-	HasBlink, HasWalk, HasWave        bool
-	HasHopCell, HasFullJump           bool
-	HasCustomHold, HasTilt, HasSleep  bool
-	HasYarnRow, HasRead, HasGazeRows  bool
-	HasDirectionalJump, HasFrontJump  bool
-	IsSingleImage                     bool
-	hasDedicatedHop, hasValidFallback bool
-	sheet, trayCell                   *image.NRGBA
-	hitMask                           []byte
-	hitMaskW, hitMaskH                int
-	topYRatios, bottomYRatios         []float64
-	footYRatios                       []float64
-	footLeftRatios, footRightRatios   []float64
-	restBottomYRatio                  float64
-	cellNonEmpty                      []bool
-	rowValidCols                      [][]int
-	fallbackRow, fallbackCol          int
-	frameCache                        map[uint64]*image.NRGBA
-	frameOrder                        []uint64
+	mu                                                           sync.Mutex
+	AtlasID                                                      uint64
+	Variant                                                      PetVariant
+	Cols, Rows, PhysCols, PhysRows, CellW, CellH                 int
+	hitMaskW, hitMaskH, fallbackRow, fallbackCol                 int
+	Asymmetric, HasHoldSwayLeft, HasHoldSwayRight                bool
+	HasBlink, HasWalk, HasWave, HasHopCell, HasFullJump          bool
+	HasCustomHold, HasTilt, HasSleep, HasYarnRow, HasRead        bool
+	HasGazeRows, HasDirectionalJump, HasFrontJump, IsSingleImage bool
+	hasDedicatedHop, hasValidFallback                            bool
+	sheet, trayCell                                              *image.NRGBA
+	hitMask                                                      []byte
+	topYRatios, bottomYRatios, footYRatios                       []float64
+	footLeftRatios, footRightRatios                              []float64
+	cellPhys                                                     []int
+	cellFlip, cellNonEmpty                                       []bool
+	rowValidCols                                                 [][]int
+	frameCache                                                   map[uint64]*image.NRGBA
+	frameOrder                                                   []uint64
 }
 
-func buildSpriteAtlasInstance(atlasID uint64, v PetVariant, src *image.NRGBA) *SpriteAtlas {
-	if v.Layout == "" {
-		v.Layout = "codex-v2-8x11"
-	}
+func buildSpriteAtlasInstance(id uint64, v PetVariant, src *image.NRGBA) *SpriteAtlas {
+	v.Layout = firstNonEmpty(v.Layout, "codex-v2-8x11")
+	sparse := v.Layout == "sparse-v3"
+	single := !sparse && (v.Layout == "single-image" || (v.Cols == 1 && v.Rows == 1))
 	cols, rows := max(1, v.Cols), max(1, v.Rows)
-	asym := v.Asymmetric || (v.Layout == "codex-v2-8x11" && v.WalkFrames == 0 && v.PoseSchema == 0 && len(v.ProvidedPoses) == 0 && !v.SingleImage)
-	b, total := src.Bounds(), rows*cols
-	a := &SpriteAtlas{
-		AtlasID: atlasID, Variant: v, Cols: cols, Rows: rows,
-		CellW: max(1, b.Dx()/cols), CellH: max(1, b.Dy()/rows), Asymmetric: asym, sheet: src,
-		topYRatios: make([]float64, total), bottomYRatios: make([]float64, total),
-		footYRatios: make([]float64, total), footLeftRatios: make([]float64, total), footRightRatios: make([]float64, total),
-		restBottomYRatio: 0.94, cellNonEmpty: make([]bool, total), rowValidCols: make([][]int, rows),
-		frameCache: make(map[uint64]*image.NRGBA, 48),
+	pCols, pRows := cols, rows
+	if sparse || single {
+		cols, rows = 8, 11
+		if single {
+			if v.Cols <= 1 && v.Rows <= 1 {
+				pCols, pRows = 1, 1
+			}
+			v.SingleImage = true
+		}
 	}
-	for i := 0; i < total; i++ {
-		a.topYRatios[i], a.footYRatios[i], a.footLeftRatios[i], a.footRightRatios[i] = 0.14, 0.94, 0.28, 0.72
+	asym := v.Asymmetric || (v.Layout == "codex-v2-8x11" && v.WalkFrames == 0 && v.PoseSchema == 0 && len(v.ProvidedPoses) == 0 && !v.SingleImage)
+	b, n := src.Bounds(), rows*cols
+	a := &SpriteAtlas{
+		AtlasID: id, Variant: v, Cols: cols, Rows: rows, PhysCols: pCols, PhysRows: pRows,
+		CellW: max(1, b.Dx()/pCols), CellH: max(1, b.Dy()/pRows), Asymmetric: asym, sheet: src,
+		topYRatios: make([]float64, n), bottomYRatios: make([]float64, n), footYRatios: make([]float64, n),
+		footLeftRatios: make([]float64, n), footRightRatios: make([]float64, n),
+		cellPhys: make([]int, n), cellFlip: make([]bool, n), cellNonEmpty: make([]bool, n),
+		rowValidCols: make([][]int, rows), frameCache: make(map[uint64]*image.NRGBA, 48),
+	}
+	for i := 0; i < n; i++ {
+		a.cellPhys[i], a.topYRatios[i], a.footYRatios[i], a.footLeftRatios[i], a.footRightRatios[i] = -1, 0.14, 0.94, 0.28, 0.72
 	}
 	a.computeBounds()
 	return a
 }
 
-func upgradeSingleVariantTo8x11(v PetVariant, idle *image.NRGBA) (PetVariant, *image.NRGBA) {
-	if idle == nil {
-		idle = makeFallbackCatImage()
-	}
-	v.Layout, v.Cols, v.Rows = "codex-v2-8x11", 8, 11
-	v.FrameWidth, v.FrameHeight, v.WalkFrames, v.SingleImage = StandardCellW, StandardCellH, 1, true
-	return v, BuildProgressive8x11Sheet(map[string]*image.NRGBA{"idle_open": idle})
+func makeFallbackSparseVariant(v PetVariant) (PetVariant, *image.NRGBA) {
+	v.Layout, v.Cols, v.Rows, v.FrameWidth, v.FrameHeight, v.WalkFrames = "sparse-v3", 1, 1, StandardCellW, StandardCellH, 1
+	v.Asymmetric, v.SingleImage, v.FrontJump, v.PoseSchema = false, true, true, 3
+	v.ProvidedPoses, v.FrameIndex, v.FrameAnchors = []string{"idle_open"}, map[string]int{"idle_open": 0}, nil
+	return v, makeFallbackCatImage()
 }
 
 func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
@@ -83,16 +85,14 @@ func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
 			src = toNRGBA(img)
 		}
 	}
-	if src == nil || v.Layout == "single-image" || (v.Cols == 1 && v.Rows == 1) {
-		v, src = upgradeSingleVariantTo8x11(v, src)
+	if src == nil {
+		v, src = makeFallbackSparseVariant(v)
 	}
-	atlasID := atomic.AddUint64(&nextSpriteAtlasID, 1)
-	a := buildSpriteAtlasInstance(atlasID, v, src)
+	id := atomic.AddUint64(&nextSpriteAtlasID, 1)
+	a := buildSpriteAtlasInstance(id, v, src)
 	if !a.hasValidFallback {
-		fv := v
-		fv.PoseSchema, fv.ProvidedPoses = 0, nil
-		fv, fbSheet := upgradeSingleVariantTo8x11(fv, nil)
-		a = buildSpriteAtlasInstance(atlasID, fv, fbSheet)
+		fv, fb := makeFallbackSparseVariant(v)
+		a = buildSpriteAtlasInstance(id, fv, fb)
 	}
 	return a
 }
@@ -102,20 +102,19 @@ func (a *SpriteAtlas) HasAnyNonEmptyCell() bool {
 		return false
 	}
 	a.mu.Lock()
-	hasPixels := a.sheet != nil || len(a.hitMask) > 0
+	ok := a.sheet != nil || len(a.hitMask) > 0
 	a.mu.Unlock()
-	return hasPixels && a.IsCellNonEmpty(a.fallbackRow, a.fallbackCol)
+	return ok && a.IsCellNonEmpty(a.fallbackRow, a.fallbackCol)
 }
 
 func makeFallbackCatImage() *image.NRGBA {
-	const w, h = 192, 208
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	img := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
 	body, eye := color.NRGBA{32, 32, 38, 255}, color.NRGBA{242, 184, 75, 255}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := 0; y < StandardCellH; y++ {
+		for x := 0; x < StandardCellW; x++ {
 			dx, dy := (float64(x)-96.0)/52.0, (float64(y)-116.48)/56.0
-			inEar := y >= 32 && y <= 84 && ((x >= 44 && x <= 78 && y-32 >= x-44) || (x >= 114 && x <= 148 && y-32 >= 148-x))
-			if dx*dx+dy*dy <= 1.0 || inEar {
+			ear := y >= 32 && y <= 84 && ((x >= 44 && x <= 78 && y-32 >= x-44) || (x >= 114 && x <= 148 && y-32 >= 148-x))
+			if dx*dx+dy*dy <= 1.0 || ear {
 				img.SetNRGBA(x, y, body)
 			}
 			ex1, ex2, ey := float64(x)-74.0, float64(x)-118.0, float64(y)-108.0
@@ -134,16 +133,12 @@ func (a *SpriteAtlas) AspectRatio() float64 {
 	return clampFloat(float64(a.CellW)/float64(a.CellH), 0.45, 1.85)
 }
 
-func (a *SpriteAtlas) cellIndex(row, col int) int {
-	return clampInt(row, 0, a.Rows-1)*a.Cols + clampInt(col, 0, a.Cols-1)
+func (a *SpriteAtlas) cellIndex(r, c int) int {
+	return clampInt(r, 0, a.Rows-1)*a.Cols + clampInt(c, 0, a.Cols-1)
 }
 
-func (a *SpriteAtlas) IsCellNonEmpty(row, col int) bool {
-	if a == nil || a.Rows <= 0 || a.Cols <= 0 || row < 0 || row >= a.Rows || col < 0 || col >= a.Cols {
-		return false
-	}
-	idx := row*a.Cols + col
-	return idx >= 0 && idx < len(a.cellNonEmpty) && a.cellNonEmpty[idx]
+func (a *SpriteAtlas) IsCellNonEmpty(r, c int) bool {
+	return a != nil && r >= 0 && r < a.Rows && c >= 0 && c < a.Cols && a.cellNonEmpty[r*a.Cols+c]
 }
 
 func (a *SpriteAtlas) ResolveNonEmptyCell(row, col int) (int, int) {
@@ -154,14 +149,14 @@ func (a *SpriteAtlas) ResolveNonEmptyCell(row, col int) (int, int) {
 	if a.IsCellNonEmpty(r, c) {
 		return r, c
 	}
-	for prev := c - 1; prev >= 0; prev-- {
-		if a.IsCellNonEmpty(r, prev) {
-			return r, prev
+	for p := c - 1; p >= 0; p-- {
+		if a.IsCellNonEmpty(r, p) {
+			return r, p
 		}
 	}
-	for next := c + 1; next < a.Cols; next++ {
-		if a.IsCellNonEmpty(r, next) {
-			return r, next
+	for n := c + 1; n < a.Cols; n++ {
+		if a.IsCellNonEmpty(r, n) {
+			return r, n
 		}
 	}
 	if a.IsCellNonEmpty(a.fallbackRow, a.fallbackCol) {
@@ -170,124 +165,118 @@ func (a *SpriteAtlas) ResolveNonEmptyCell(row, col int) (int, int) {
 	return r, c
 }
 
-func pickTimedIndex(durationsMs []int, tSec float64, clamped bool) int {
-	total := 0
-	for _, d := range durationsMs {
-		total += d
+func (a *SpriteAtlas) ResolvePhysicalCell(row, col int) (physRow, physCol int, flip bool) {
+	if a == nil || a.Rows <= 0 || a.Cols <= 0 || a.PhysCols <= 0 || a.PhysRows <= 0 {
+		return 0, 0, false
 	}
-	if total <= 0 || len(durationsMs) == 0 {
+	r, c := a.ResolveNonEmptyCell(row, col)
+	if idx := r*a.Cols + c; idx >= 0 && idx < len(a.cellPhys) && a.cellPhys[idx] >= 0 {
+		s := a.cellPhys[idx]
+		return clampInt(s/a.PhysCols, 0, a.PhysRows-1), clampInt(s%a.PhysCols, 0, a.PhysCols-1), a.cellFlip[idx]
+	}
+	return clampInt(r, 0, a.PhysRows-1), clampInt(c, 0, a.PhysCols-1), false
+}
+
+func pickTimedIndex(ms []int, tSec float64, clamped bool) int {
+	tot := 0
+	for _, d := range ms {
+		tot += d
+	}
+	if tot <= 0 || len(ms) == 0 {
 		return 0
 	}
-	ms := int(math.Floor(math.Max(0, tSec) * 1000.0))
-	if clamped && ms >= total {
-		return len(durationsMs) - 1
+	t := int(math.Floor(math.Max(0, tSec) * 1000.0))
+	if clamped && t >= tot {
+		return len(ms) - 1
 	} else if !clamped {
-		ms %= total
+		t %= tot
 	}
 	acc := 0
-	for i, d := range durationsMs {
-		if acc += d; ms < acc {
+	for i, d := range ms {
+		if acc += d; t < acc {
 			return i
 		}
 	}
-	return len(durationsMs) - 1
+	return len(ms) - 1
 }
 
-func (a *SpriteAtlas) validRowTimings(row int, durationsMs []int, cols, ms *[16]int) (n, total int) {
-	if a == nil || a.Rows <= 0 || a.Cols <= 0 {
-		return 0, 0
-	}
-	r := clampInt(row, 0, a.Rows-1)
-	for i, d := range durationsMs {
-		if i < a.Cols && n < len(cols) && a.IsCellNonEmpty(r, i) && d > 0 {
-			cols[n], ms[n], total = i, d, total+d
-			n++
-		}
-	}
-	return n, total
-}
-
-func (a *SpriteAtlas) PickTimedCol(row int, durationsMs []int, tSec float64, clamped bool) int {
-	var validCols, validMs [16]int
-	n, _ := a.validRowTimings(row, durationsMs, &validCols, &validMs)
-	if n == 0 {
-		return pickTimedIndex(durationsMs, tSec, clamped)
-	}
-	if n == 1 {
-		return validCols[0]
-	}
-	return validCols[clampInt(pickTimedIndex(validMs[:n], tSec, clamped), 0, n-1)]
-}
-
-func (a *SpriteAtlas) TimedRowTotalSec(row int, durationsMs []int) float64 {
-	var cols, ms [16]int
-	_, total := a.validRowTimings(row, durationsMs, &cols, &ms)
-	if total <= 0 {
-		for _, d := range durationsMs {
-			total += d
-		}
-	}
-	return float64(total) / 1000.0
-}
-
-func (a *SpriteAtlas) PickLoopCol(row, stepIdx int) int {
-	if a == nil || a.Rows <= 0 || a.Cols <= 0 {
-		return 0
-	}
-	cols := a.rowValidCols[clampInt(row, 0, a.Rows-1)]
-	if len(cols) == 0 {
-		return 0
-	}
-	if stepIdx < 0 {
-		stepIdx = -stepIdx
-	}
-	return cols[stepIdx%len(cols)]
-}
-
-func (a *SpriteAtlas) TopYRatio(row, col int) float64 {
+func (a *SpriteAtlas) validRowTimings(row int, durs []int, cols, ms *[16]int) (n, tot int) {
 	if a != nil && a.Rows > 0 && a.Cols > 0 {
-		if idx := a.cellIndex(row, col); idx >= 0 && idx < len(a.topYRatios) {
-			return a.topYRatios[idx]
+		r := clampInt(row, 0, a.Rows-1)
+		for i, d := range durs {
+			if i < a.Cols && n < len(cols) && a.IsCellNonEmpty(r, i) && d > 0 {
+				cols[n], ms[n], tot, n = i, d, tot+d, n+1
+			}
 		}
+	}
+	return n, tot
+}
+
+func (a *SpriteAtlas) PickTimedCol(row int, durs []int, tSec float64, clamped bool) int {
+	var cols, ms [16]int
+	if n, _ := a.validRowTimings(row, durs, &cols, &ms); n > 0 {
+		return cols[clampInt(pickTimedIndex(ms[:n], tSec, clamped), 0, n-1)]
+	}
+	return pickTimedIndex(durs, tSec, clamped)
+}
+
+func (a *SpriteAtlas) TimedRowTotalSec(row int, durs []int) float64 {
+	var cols, ms [16]int
+	_, tot := a.validRowTimings(row, durs, &cols, &ms)
+	for i := 0; tot <= 0 && i < len(durs); i++ {
+		tot += durs[i]
+	}
+	return float64(tot) / 1000.0
+}
+
+func (a *SpriteAtlas) PickLoopCol(row, step int) int {
+	if a != nil && a.Rows > 0 && a.Cols > 0 {
+		if cols := a.rowValidCols[clampInt(row, 0, a.Rows-1)]; len(cols) > 0 {
+			return cols[absInt(step)%len(cols)]
+		}
+	}
+	return 0
+}
+
+func (a *SpriteAtlas) TopYRatio(r, c int) float64 {
+	if a != nil && a.Rows > 0 && a.Cols > 0 {
+		return a.topYRatios[a.cellIndex(r, c)]
 	}
 	return 0.14
 }
 
-func (a *SpriteAtlas) RawBottomRatio(row, col int) float64 {
+func (a *SpriteAtlas) RawBottomRatio(r, c int) float64 {
 	if a != nil && a.Rows > 0 && a.Cols > 0 {
-		if idx := a.cellIndex(row, col); idx >= 0 && idx < len(a.bottomYRatios) && a.bottomYRatios[idx] > 0 {
-			return a.bottomYRatios[idx]
+		if v := a.bottomYRatios[a.cellIndex(r, c)]; v > 0 {
+			return v
 		}
 	}
 	return 0.94
 }
 
-func (a *SpriteAtlas) FootContactMetrics(row, col int, mirrored bool) (footY, footL, footR float64) {
+func (a *SpriteAtlas) FootContactMetrics(r, c int, mirrored bool) (fy, fl, fr float64) {
 	if a == nil || a.Rows <= 0 || a.Cols <= 0 {
 		return 0.94, 0.28, 0.72
 	}
-	idx := a.cellIndex(row, col)
-	if idx < 0 || idx >= len(a.footYRatios) {
-		return 0.94, 0.28, 0.72
-	}
-	fy, fl, fr := a.footYRatios[idx], a.footLeftRatios[idx], a.footRightRatios[idx]
+	idx := a.cellIndex(r, c)
+	fy, fl, fr = a.footYRatios[idx], a.footLeftRatios[idx], a.footRightRatios[idx]
 	if mirrored {
 		fl, fr = 1.0-fr, 1.0-fl
 	}
 	return fy, fl, fr
 }
 
-func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, tiltDeg float64) *image.NRGBA {
-	if a == nil || dstW < 2 || dstH < 2 {
+func (a *SpriteAtlas) ScaledPhysicalFrame(pRow, pCol int, mirrored bool, dstW, dstH int, tiltDeg float64) *image.NRGBA {
+	if a == nil || dstW < 2 || dstH < 2 || a.PhysRows <= 0 || a.PhysCols <= 0 {
 		return nil
 	}
-	row, col = a.ResolveNonEmptyCell(row, col)
+	pRow, pCol = clampInt(pRow, 0, a.PhysRows-1), clampInt(pCol, 0, a.PhysCols-1)
 	qTilt := int(math.Round(clampFloat(tiltDeg, -24, 24)*2.0)) + 64
-	var mirBit uint64
+	var mir uint64
 	if mirrored {
-		mirBit = 1
+		mir = 1
 	}
-	key := (uint64(row) << 46) | (uint64(col) << 39) | (uint64(qTilt) << 32) | (mirBit << 30) | (uint64(dstW) << 15) | uint64(dstH)
+	key := (uint64(pRow) << 46) | (uint64(pCol) << 39) | (uint64(qTilt) << 32) | (mir << 30) | (uint64(dstW) << 15) | uint64(dstH)
 
 	a.mu.Lock()
 	if cached, ok := a.frameCache[key]; ok {
@@ -300,13 +289,18 @@ func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, t
 		return nil
 	}
 
-	srcRect := image.Rect(col*a.CellW, row*a.CellH, (col+1)*a.CellW, (row+1)*a.CellH)
+	b := sheet.Bounds()
+	x0, y0 := b.Min.X+pCol*a.CellW, b.Min.Y+pRow*a.CellH
+	sr := image.Rect(x0, y0, min(b.Max.X, x0+a.CellW), min(b.Max.Y, y0+a.CellH))
+	if sr.Empty() {
+		return nil
+	}
 	base := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
 	ang := float64(qTilt-64) * 0.5
-	if math.Abs(ang) < 0.4 && (dstW < srcRect.Dx() || dstH < srcRect.Dy()) {
-		xdraw.CatmullRom.Scale(base, base.Bounds(), sheet, srcRect, xdraw.Over, nil)
+	if math.Abs(ang) < 0.4 && (dstW < sr.Dx() || dstH < sr.Dy()) {
+		xdraw.CatmullRom.Scale(base, base.Bounds(), sheet, sr, xdraw.Over, nil)
 	} else {
-		xdraw.BiLinear.Scale(base, base.Bounds(), sheet, srcRect, xdraw.Over, nil)
+		xdraw.BiLinear.Scale(base, base.Bounds(), sheet, sr, xdraw.Over, nil)
 	}
 	if mirrored {
 		flipHorizontalNRGBA(base)
@@ -317,13 +311,10 @@ func (a *SpriteAtlas) ScaledFrame(row, col int, mirrored bool, dstW, dstH int, t
 	}
 
 	a.mu.Lock()
-	if a.frameCache == nil {
-		a.frameCache = make(map[uint64]*image.NRGBA, 48)
-	} else if len(a.frameCache) > 128 {
-		a.frameCache = make(map[uint64]*image.NRGBA, 64)
-		a.frameOrder = a.frameOrder[:0]
+	if a.frameCache == nil || len(a.frameCache) > 128 {
+		a.frameCache, a.frameOrder = make(map[uint64]*image.NRGBA, 64), a.frameOrder[:0]
 	}
-	if _, exists := a.frameCache[key]; !exists {
+	if _, ok := a.frameCache[key]; !ok {
 		a.frameOrder = append(a.frameOrder, key)
 	}
 	a.frameCache[key] = out
@@ -344,21 +335,19 @@ func rotateNRGBAAroundAnchor(src *image.NRGBA, deg float64) *image.NRGBA {
 			if iu < 0 || iv < 0 || iu >= w-1 || iv >= h-1 {
 				continue
 			}
-			fu, fv := u-float64(iu), v-float64(iv)
-			p00 := iv*src.Stride + iu*4
-			p10, p01, p11 := p00+4, p00+src.Stride, p00+src.Stride+4
-			w00, w10, w01, w11 := (1-fu)*(1-fv), fu*(1-fv), (1-fu)*fv, fu*fv
-			a00, a10, a01, a11 := float64(src.Pix[p00+3]), float64(src.Pix[p10+3]), float64(src.Pix[p01+3]), float64(src.Pix[p11+3])
-			a := w00*a00 + w10*a10 + w01*a01 + w11*a11
-			if a < 1.0 {
-				continue
+			fu, fv, base := u-float64(iu), v-float64(iv), iv*src.Stride+iu*4
+			p := [4]int{base, base + 4, base + src.Stride, base + src.Stride + 4}
+			wt := [4]float64{(1 - fu) * (1 - fv), fu * (1 - fv), (1 - fu) * fv, fu * fv}
+			var a, c0, c1, c2 float64
+			for q, off := range p {
+				wa := wt[q] * float64(src.Pix[off+3])
+				a, c0, c1, c2 = a+wa, c0+wa*float64(src.Pix[off]), c1+wa*float64(src.Pix[off+1]), c2+wa*float64(src.Pix[off+2])
 			}
-			di := y*dst.Stride + x*4
-			for k := 0; k < 3; k++ {
-				num := w00*float64(src.Pix[p00+k])*a00 + w10*float64(src.Pix[p10+k])*a10 + w01*float64(src.Pix[p01+k])*a01 + w11*float64(src.Pix[p11+k])*a11
-				dst.Pix[di+k] = uint8(clampFloat(math.Round(num/a), 0, 255))
+			if a >= 1.0 {
+				di := y*dst.Stride + x*4
+				dst.Pix[di], dst.Pix[di+1] = uint8(clampFloat(math.Round(c0/a), 0, 255)), uint8(clampFloat(math.Round(c1/a), 0, 255))
+				dst.Pix[di+2], dst.Pix[di+3] = uint8(clampFloat(math.Round(c2/a), 0, 255)), uint8(clampFloat(math.Round(a), 0, 255))
 			}
-			dst.Pix[di+3] = uint8(clampFloat(math.Round(a), 0, 255))
 		}
 	}
 	return dst
