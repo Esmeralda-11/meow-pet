@@ -927,11 +927,15 @@ test('全量提示词（8 批次 × 3 档头身比 × 8 套画风 + 单图速成
   assert.equal(jumpCellPrompt.includes('绝不竖直拉长仰身露大肚皮，与悬空垂挂明显区分'), true);
 
   const extJumpPrompt = buildBatchPrompt({ batchIndex: 7, hasLockedRef: true });
-  assert.equal(extJumpPrompt.includes('舒展斜三七侧身向右上方欢快蹬跃起跳'), true);
-  assert.equal(extJumpPrompt.includes('轻盈悬空跃至弧顶最高点'), true);
+  assert.equal(extJumpPrompt.includes('全程统一朝向画面右侧（每格头在右侧、尾在左侧'), true);
+  assert.equal(extJumpPrompt.includes('左上、右上、左下、右下四格均为头在右侧、尾在左侧'), true);
+  assert.equal(extJumpPrompt.includes('舒展斜三七侧身向右上方欢快蹬跃起跳（头在右侧、尾在左侧）'), true);
+  assert.equal(extJumpPrompt.includes('保持朝向画面右侧（头在右侧、尾在左侧，与左上同向不掉头），轻盈悬空跃至弧顶最高点'), true);
   assert.equal(extJumpPrompt.includes('顺势向右下方轻巧俯冲扑落'), true);
   assert.equal(extJumpPrompt.includes('四爪轻巧稳健落稳缓冲站定'), true);
   assert.equal(extJumpPrompt.includes('蓄力下蹲'), false, '完整跳跃提示词不得再残留笨重蓄力下蹲');
+  const apexSinglePrompt = buildSingleCellPrompt({ cellIndex: POSE_INDEX_BY_KEY.jump_apex, hasLockedRef: true });
+  assert.equal(apexSinglePrompt.includes('头在右侧、尾在左侧'), true, '单格滞空精修提示词也必须锁定头右尾左朝向');
 
   // 5. 拎起更正面（hold）
   const holdCellPrompt = buildSingleCellPrompt({ cellIndex: POSE_INDEX_BY_KEY.hold, hasLockedRef: true });
