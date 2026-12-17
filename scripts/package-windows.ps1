@@ -30,10 +30,10 @@ $GoArch = switch ($RawArch.ToLowerInvariant()) {
 }
 $ZipArchLabel = if ($GoArch -eq "amd64") { "x64" } else { $GoArch }
 
-$RawVersion = if ([string]::IsNullOrWhiteSpace($env:MEOW_APP_VERSION)) { "2.0.0" } else { $env:MEOW_APP_VERSION.Trim() }
+$RawVersion = if ([string]::IsNullOrWhiteSpace($env:MEOW_APP_VERSION)) { "2.1.0" } else { $env:MEOW_APP_VERSION.Trim() }
 $AppVersion = $RawVersion -replace '^[vV]', ''
 if ([string]::IsNullOrWhiteSpace($AppVersion)) {
-  $AppVersion = "2.0.0"
+  $AppVersion = "2.1.0"
 }
 if ($AppVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
   throw "[MeowPet] 错误：非法版本号 MEOW_APP_VERSION=$RawVersion（须形如 2.0.0 或 2.1.0-beta.1）"

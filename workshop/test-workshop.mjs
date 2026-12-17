@@ -761,6 +761,8 @@ test('workshopApi、fleetStore 与 studioStore 窄边界单测（断言彻底零
 
   // 2) fleetStore 状态同步、checkingUpdate 并发保护与菜单关闭钩子
   const fleet = createFleetStore();
+  const initialVersion = fleet.version;
+  assert.match(initialVersion, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(fleet.nextSyncSeq(), 1);
   fleet.applyServerState({
     version: 'v2.3.0',
@@ -785,7 +787,7 @@ test('workshopApi、fleetStore 与 studioStore 窄边界单测（断言彻底零
   assert.equal(closedHookCount, 1);
   assert.equal(fleet.menuEl, null);
   fleet.reset();
-  assert.equal(fleet.version, '2.0.0');
+  assert.equal(fleet.version, initialVersion);
   assert.equal(fleet.syncSeq, 0);
 
   // 3) studioStore 封闭图像缓存与彻底零 _*LoadMap 暗字段校验

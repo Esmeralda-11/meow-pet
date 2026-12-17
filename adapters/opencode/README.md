@@ -9,7 +9,7 @@ OpenCode 的 MCP 配置结构与其他客户端有两处关键差异：
 1. 启动 `MeowPet`（macOS 为 `MeowPet.app`，Windows 为 `MeowPet.exe`）。
 2. 打开「猫咪工坊 → 设置 → AI 助手联动」（`http://127.0.0.1:17920/workshop`），点击 **OpenCode** 右侧的 **「一键接入」**。
    - 程序会自动备份并解析（支持保留已有字段、自动剥离 JSONC 注释后安全合并）`~/.config/opencode/opencode.json`，同时在 `~/.config/opencode/AGENTS.md` 写入带 `<!-- >>> meowpet-companion >>> -->` 锚点的四节点伴读协议；断开时仅清理对应锚点与 `mcp.meowpet` 条目。
-3. 打开同一面板中的 **「开启伴读联动」** 开关。
+3. 确认同一面板下的 **「AI 伴读提醒」** 开关保持开启（默认已开启，可按需勾选「头顶气泡文字」或「待命时也常驻状态标签」）。
 
 ## 二、手动配置（`opencode.json` + `AGENTS.md`）
 

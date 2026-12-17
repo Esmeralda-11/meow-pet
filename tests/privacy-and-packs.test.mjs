@@ -98,7 +98,7 @@ test('仓库隐私防泄露门禁：仅含内置 dahei 模板，零私有猫包�
     'README.md': '## 致谢与灵感来源',
     'README.en.md': '## Credits & Inspiration',
   };
-  const textExtRe = /\.(?:mjs|js|cjs|ts|swift|go|json|jsonc|md|html|css|sh|ps1|yml|yaml|txt|tmpl|toml)$/i;
+  const textExtRe = /\.(?:mjs|js|cjs|ts|swift|go|m|h|json|jsonc|md|html|css|sh|ps1|yml|yaml|txt|tmpl|toml)$/i;
 
   for (const rel of allFiles) {
     if (!textExtRe.test(rel) || rel === 'tests/privacy-and-packs.test.mjs') continue;
@@ -188,7 +188,11 @@ test('Antigravity 插件清单统一与独立 logo.png 彻底清理校验', () =
   assert.equal('logo' in plugin, false, 'plugin.json 必须移除 logo 字段');
   assert.equal(plugin.name, 'meow-pet');
   assert.equal(plugin.displayName, 'MeowPet');
-  assert.equal(plugin.version, '2.0.0');
+  const modelsGo = fs.readFileSync(path.join(REPO_ROOT, 'desktop', 'models.go'), 'utf8');
+  const appVerMatch = modelsGo.match(/var\s+AppVersion\s*=\s*"([^"]+)"/);
+  assert.ok(appVerMatch, 'desktop/models.go 必须声明 AppVersion');
+  const expectedVersion = appVerMatch[1];
+  assert.equal(plugin.version, expectedVersion, `plugin.json 版本号 (${plugin.version}) 必须与 desktop/models.go AppVersion (${expectedVersion}) 一致`);
   assert.equal(
     plugin.description,
     '在电脑桌角养一只陪你办公的小猫：支持传自家猫咪照片做成桌面伙伴，也能按需联动 AI 工作状态。'

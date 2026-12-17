@@ -9,7 +9,7 @@ import (
 
 func buildMenuTestPacks(totalExtra int) []PetPack {
 	customVars := make([]PetVariant, 0, maxInt(2, totalExtra))
-	baseNames := []string{"雪球", "橘团", "奶酪", "煤球", "芝麻", "汤圆", "布丁", "年糕", "麻薯", "栗子", "豆花", "可可", "摩卡", "拿铁"}
+	baseNames := []string{"雪球", "橘团", "奶酪", "煤球", "芝麻", "团子", "布丁", "年糕", "麻薯", "栗子", "豆花", "可可", "摩卡", "拿铁"}
 	for i := 0; i < totalExtra; i++ {
 		name := fmt.Sprintf("猫咪%d号", i+1)
 		if i < len(baseNames) {

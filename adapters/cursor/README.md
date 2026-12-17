@@ -7,7 +7,7 @@ Cursor 同时支持**标准 MCP 工具**（`~/.cursor/mcp.json`）与**扁平生
 1. 启动 `MeowPet`（macOS 为 `MeowPet.app`，Windows 为 `MeowPet.exe`）。
 2. 打开「猫咪工坊 → 设置 → AI 助手联动」（`http://127.0.0.1:17920/workshop`），点击 **Cursor** 右侧的 **「一键接入」**。
    - 程序会自动备份并无损合并 `~/.cursor/mcp.json` 与 `~/.cursor/hooks.json`（Windows 为 `%USERPROFILE%\.cursor\` 下同名文件），保留原有其他服务与钩子，随时可一键无损移除。
-3. 打开同一面板中的 **「开启伴读联动」** 开关。
+3. 确认同一面板下的 **「AI 伴读提醒」** 开关保持开启（默认已开启，可按需勾选「头顶气泡文字」或「待命时也常驻状态标签」）。
 
 ## 二、手动配置（`mcp.json` + `hooks.json`）
 

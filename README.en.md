@@ -13,15 +13,16 @@ No drawing skills, manual background removal, Python, or Node.js required—down
 - **Turn your own cat into a desktop pet**: Open the built-in browser **Cat Workshop** (closing the tab frees its memory immediately) and pick your pace:
   - **30-Second Single-Image Mode**: Paste one full-body picture and your cat is live on your desktop—breathing gently, draggable across screens, manually placeable on window tops, and pettable with floating hearts (no awkward sliding walk).
   - **16-Pose Studio (expandable up to 40 frames)**: Start with 3 core batches—4 quiet companion poses, 4 reaction poses, and one 16:9 8-frame butterfly-chase run (16 frames total)—for smooth walking and everyday reactions. Add up to 5 optional packs whenever you like: 4-frame yarn play, 4-way cursor gaze, +4 diagonal frames for 8-way gaze, an 8-frame dedicated left walk for asymmetric coats, and a 4-stage jump arc.
-- **Free AI image relay with automatic cleanup**: Mix **8 built-in art styles** (Soft Cartoon, Pastel Storybook, Cozy Felt, Retro Pixel, Realistic Sketch, Anime, Crayon, Ink Wash), custom style prompts, or reuse the look of a cat you already made—independently paired with **3 head-to-body proportions** (Chibi, Playful, Natural). Download the reference sheet, copy the prompt into Gemini, ChatGPT, Doubao, or Jimeng, and paste the result back. MeowPet automatically removes solid backgrounds, slices the grid, and normalizes body sizes across every pose.
-- **Upload only what you want—never invisible**: Unfilled poses simply do not trigger—no stiff sliding if you skip walking, no swatting at empty air if you skip yarn, no random head snaps without gaze frames. A single walking direction mirrors automatically to both directions. Core interactions like dragging, petting, and landing always work, and any single frame can be redrawn or cleared anytime.
+- **Free AI image relay with automatic cleanup**: Drop in `1–4` photos of your own cat tagged by angle (Front / Close-up / Right / Left; the dedicated left-walk batch automatically builds a mirrored desaturated silhouette guide). Mix **8 built-in art styles** (Soft Cartoon, Pastel Storybook, Cozy Felt, Retro Pixel, Realistic Sketch, Anime, Crayon, Ink Wash), custom style prompts, or reuse the look of a cat you already made—independently paired with **3 head-to-body proportions** (Chibi, Playful, Natural). Download the reference sheet, copy the prompt into Gemini, ChatGPT, Doubao, or Jimeng, and paste the result back. MeowPet automatically removes solid backgrounds, slices the grid, and normalizes body sizes across every pose.
+- **Upload only what you want—never invisible**: Unfilled poses simply do not trigger—no stiff sliding if you skip walking, no swatting at empty air if you skip yarn, no random head snaps without gaze frames. A single walking direction mirrors automatically to both directions. Core interactions like dragging, petting, and landing always work, and every single cell supports replace/paste, horizontal flip, click-to-erase background cleanup (with 20-step undo), individual redraw, or clear—plus automatic gait anomaly hints.
+- **Quiet built-in update checker**: Silently checks GitHub Releases in the background (first check 5 seconds after launch, 24-hour cooldown; disable via `MEOW_DISABLE_UPDATE_CHECK=1`). When a newer release is available, a restrained notice appears in the tray menu and Workshop Settings with a one-click browser link to download the latest archive—overwrite the app manually without losing any cats or settings.
 
 ## Download & Run
 
-Grab the latest archive from the **Releases** page:
+Grab the latest archive from the [**Releases**](https://github.com/Esmeralda-11/meow-pet/releases) page:
 
 - **macOS (Universal: Apple Silicon & Intel)**: Download `MeowPet-macOS-universal.zip`, unzip it, move `MeowPet.app` into **Applications**, and open it. If macOS warns about an unidentified developer on first launch, Control-click the app and choose **Open**, or allow it in **System Settings → Privacy & Security**.
-- **Windows 10 / 11 (64-bit)**: Download `MeowPet-Windows-x64.zip`, unzip it, and double-click `MeowPet.exe` (look for the cat icon in the bottom-right system tray). If SmartScreen prompts on first run, click **More info → Run anyway**.
+- **Windows 10 / 11 (64-bit)**: Download `MeowPet-Windows-x64.zip`, unzip it, move the `MeowPet` folder to a permanent location (such as `D:\MeowPet`, avoiding the temporary `Downloads` folder), and double-click `MeowPet.exe` inside it (look for the cat icon in the bottom-right system tray). If SmartScreen prompts on first run, click **More info → Run anyway**.
 
 Once running, right-click the cat or click **Open Cat Workshop…** in the menu bar / tray menu (or open `http://127.0.0.1:17920/workshop`) to switch or co-stage multiple cats, create your own, or adjust size, temperament, and reminders.
 
@@ -40,10 +41,10 @@ Once you add your own cats, you can rename, edit, or remove Dahei anytime (the a
 
 ## Optional: AI Assistant Integration (8 Clients Supported, Collapsed by Default)
 
-If you use **Antigravity, Claude Code, Cursor, OpenCode, Codex, Qoder, WorkBuddy, or Doubao**, your primary desktop cat can quietly mirror your assistant's working state (thinking, running tools, awaiting confirmation, finishing a task), and you can orchestrate multi-cat co-screen lineups or turn cat photos into pets right from chat. Casual users never have to touch this—all options stay tucked inside **Settings → AI Assistant Integration**.
+If you use **Antigravity, Claude Code, Cursor, OpenCode, Codex, Qoder, WorkBuddy, or Doubao**, your primary desktop cat can quietly mirror your assistant's working state (thinking, running tools, awaiting confirmation, finishing a task)—popping an amber or terracotta attention card for confirmations or risky commands that clicks straight back to your IDE or terminal window (and auto-collapses when click-through lock is active). You can also orchestrate multi-cat co-screen lineups or turn cat photos into pets right from chat. Casual users never have to touch this—all options stay tucked inside **Settings → AI Assistant Integration**.
 
-1. Open **Settings → AI Assistant Integration** in Cat Workshop and click **Connect** next to your client (backs up existing configs automatically, detects Magpie-managed configs safely, and disconnects cleanly anytime; Doubao provides a zero-placeholder AI self-setup relay prompt).
-2. Turn on **Enable Companion Sync** in the same panel and pick whether you want speech bubbles or compact status tags.
+1. Open **Settings → AI Assistant Integration** (`设置 → AI 助手联动`) in Cat Workshop and click **一键接入** (Connect) next to your client (backs up existing configs automatically, detects Magpie-managed configs safely, and disconnects cleanly anytime; Doubao and generic agents provide a zero-placeholder AI self-setup relay prompt, plus a **发一条测试强提醒** button to preview attention cards live).
+2. Confirm that **AI 伴读提醒** (AI Companion Alerts) stays checked in the same panel (enabled by default; optionally toggle speech bubbles `头顶气泡文字` or always-on idle status tags `待命时也常驻状态标签`).
 
 <details>
 <summary>Manual Setup for All 8 Clients, Multi-Cat MCP Tools & Building from Source (Developers)</summary>
@@ -54,14 +55,14 @@ The standalone `MeowPet` binary includes a built-in stdio MCP server (`mcp`) and
 
 | Client | Source ID | Config Path (relative to home directory) | Integration Mechanism | Adapter Docs |
 | :--- | :--- | :--- | :--- | :--- |
-| **Antigravity** | `antigravity` | `.gemini/config/plugins/meow-pet/` | Unified `plugin.json` + MCP + `hooks.json` (with 3-layer tool matchers) | `adapters/antigravity/` |
-| **Claude Code** | `claude-code` | `.claude/settings.json` | 6-event 3-layer `hooks` (`Event -> matcher -> hooks`), plus optional MCP | `adapters/claude-code/` |
-| **Cursor** | `cursor` | `.cursor/mcp.json` + `.cursor/hooks.json` | Standard `mcpServers.meowpet` + `version: 1` 6-event flat hooks | `adapters/cursor/` |
-| **OpenCode** | `opencode` | `.config/opencode/opencode.json` + `AGENTS.md` | JSONC top-level `"mcp"` local command array + `AGENTS.md` companion block | `adapters/opencode/` |
-| **Codex** | `codex` | `.codex/config.toml` + `.codex/AGENTS.md` | TOML `[mcp_servers.meowpet]` block + `AGENTS.md` 4-node companion block | `adapters/codex/` |
-| **Qoder** | `qoder` | `.qoder/mcp.json` | Standard JSON `mcpServers.meowpet` | `adapters/qoder/` |
-| **WorkBuddy** | `workbuddy` | `.workbuddy/mcp.json` | Standard JSON `mcpServers.meowpet` | `adapters/workbuddy/` |
-| **Doubao** | `doubao` | One-click zero-placeholder relay prompt in Workshop | Desktop/Office via MCP or `POST http://127.0.0.1:17920/api/event`; Web via image paste | `adapters/doubao/` |
+| **Antigravity** | `antigravity` | `.gemini/config/plugins/meow-pet/` | Unified `plugin.json` + MCP + `hooks.json` (with 3-layer tool matchers) | [`adapters/antigravity/`](./adapters/antigravity/) |
+| **Claude Code** | `claude-code` | `.claude/settings.json` | 6-event 3-layer `hooks` (`Event -> matcher -> hooks`), plus optional MCP | [`adapters/claude-code/`](./adapters/claude-code/) |
+| **Cursor** | `cursor` | `.cursor/mcp.json` + `.cursor/hooks.json` | Standard `mcpServers.meowpet` + `version: 1` 6-event flat hooks | [`adapters/cursor/`](./adapters/cursor/) |
+| **OpenCode** | `opencode` | `.config/opencode/opencode.json` + `AGENTS.md` | JSONC top-level `"mcp"` local command array + `AGENTS.md` companion block | [`adapters/opencode/`](./adapters/opencode/) |
+| **Codex** | `codex` | `.codex/config.toml` + `.codex/AGENTS.md` | TOML `[mcp_servers.meowpet]` block + `AGENTS.md` 4-node companion block | [`adapters/codex/`](./adapters/codex/) |
+| **Qoder** | `qoder` | `.qoder/mcp.json` | Standard JSON `mcpServers.meowpet` | [`adapters/qoder/`](./adapters/qoder/) |
+| **WorkBuddy** | `workbuddy` | `.workbuddy/mcp.json` | Standard JSON `mcpServers.meowpet` | [`adapters/workbuddy/`](./adapters/workbuddy/) |
+| **Doubao** | `doubao` | One-click zero-placeholder relay prompt in Workshop | Desktop/Office via MCP or `POST http://127.0.0.1:17920/api/event`; Web via image paste | [`adapters/doubao/`](./adapters/doubao/) |
 
 ### Key Client Configuration Examples
 
@@ -109,7 +110,7 @@ The standalone `MeowPet` binary includes a built-in stdio MCP server (`mcp`) and
      }
    }
    ```
-   To control multi-cat staging or import cat sheets directly in Claude Code chat, also register MCP via `claude mcp add meowpet -s user -- "/Applications/MeowPet.app/Contents/MacOS/MeowPet" mcp`.
+   To control multi-cat staging or import cat sheets directly in Claude Code chat, also register MCP via `claude mcp add meowpet -s user -e MEOW_PET_CLIENT=claude-code -e MEOW_PET_PORT=17920 -- "/Applications/MeowPet.app/Contents/MacOS/MeowPet" mcp`.
 
 2. **Cursor (`~/.cursor/mcp.json` + `~/.cursor/hooks.json`)**
    - MCP server in `~/.cursor/mcp.json` (Qoder `~/.qoder/mcp.json` and WorkBuddy `~/.workbuddy/mcp.json` share the same JSON schema with their respective `MEOW_PET_CLIENT` value):
@@ -180,8 +181,9 @@ The standalone `MeowPet` binary includes a built-in stdio MCP server (`mcp`) and
 
 ### Architecture & Building from Source
 
-MeowPet is built with a single Go core and thin native transparent windows (macOS Cocoa + Windows Win32), distributed as a standalone binary with zero runtime dependencies. Bundled Chinese package guides are rendered from a single versioned template (`scripts/README-CN.txt.tmpl`).
+MeowPet is built with a single Go core and thin native transparent windows (macOS Cocoa + Windows Win32), distributed as a standalone binary with zero runtime dependencies. Newly saved custom packs use the compact `sparse-v3` sprite atlas (packing only uploaded frames with precomputed foot anchors, 100% backward-compatible with legacy `codex-v2-8x11` packs), and settings use `settingsVersion: 4` with `activeCats` as the single source of truth. Bundled Chinese package guides are rendered from a single versioned template (`scripts/README-CN.txt.tmpl`).
 
+- **Build Prerequisites**: Go `1.23+`, Node.js `22+` (plus Xcode Command Line Tools on macOS, or PowerShell 5.1 / 7+ on Windows).
 - **Package macOS Universal Archive (`arm64` + `x86_64`)**:
   ```bash
   bash scripts/package-macos.sh
@@ -192,7 +194,7 @@ MeowPet is built with a single Go core and thin native transparent windows (macO
   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1
   ```
   `scripts/package-windows.ps1` automatically runs `scripts/prepare-desktop-embed.mjs` to generate the tight-cropped Windows icon source (`desktop/winres/app-icon-src.png`) and `desktop/winres/winres.json` (declaring `dpi-awareness: "per monitor v2"`), generates `256/64/48/32/16` multi-resolution PNG icons, invokes `go-winres` (auto-installing `github.com/tc-hib/go-winres@v0.3.3` if missing) to embed the `.syso` PE manifest and icon group into `MeowPet.exe`, stages the folder via `scripts/stage-windows-package.mjs`, and verifies `dist/windows/MeowPet-Windows-x64.zip`.
-  > If you run a manual `go build` inside `desktop/` on Windows during development, run `go-winres make --in winres/winres.json --arch amd64` in `desktop/` beforehand so the compiled binary embeds the Per-Monitor DPI v2 manifest for crisp multi-monitor scaling and high-DPI taskbar icons.
+  > Before running a manual `go build` inside `desktop/` on a fresh clone, first run `node scripts/prepare-desktop-embed.mjs` from the repository root to populate embedded workshop and template assets; on Windows, run `scripts/package-windows.ps1` once beforehand if you also want multi-size icons and `.syso` Per-Monitor DPI v2 manifest resources generated.
 
 </details>
 

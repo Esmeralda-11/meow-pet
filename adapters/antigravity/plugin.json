@@ -1,7 +1,7 @@
 {
   "name": "meow-pet",
   "displayName": "MeowPet",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "在电脑桌角养一只陪你办公的小猫：支持传自家猫咪照片做成桌面伙伴，也能按需联动 AI 工作状态。",
   "mcpServers": "./mcp_config.json",
   "hooks": "./hooks.json",

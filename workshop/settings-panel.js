@@ -68,7 +68,7 @@ export function renderUpdateStatePanel(deps = {}) {
   const $ = resolveDom(deps);
   const { fleet = {} } = deps;
   const upd = fleet.update || {};
-  const curVer = String(upd.currentVersion || fleet.version || '2.0.0').trim().replace(/^[vV]/, '') || '2.0.0';
+  const curVer = String(upd.currentVersion || fleet.version || '2.1.0').trim().replace(/^[vV]/, '') || '2.1.0';
   const latestVer = String(upd.latestVersion || '').trim().replace(/^[vV]/, '');
   const hasNew = Boolean(upd.hasUpdate && latestVer);
   const showAlert = Boolean(hasNew && !upd.dismissed);
@@ -136,7 +136,7 @@ async function checkAppUpdatePanel(deps) {
     const keepHasUpdate = Boolean(prev.hasUpdate && prev.latestVersion);
     fleet.update = {
       ...prev,
-      currentVersion: fleet.version || '2.0.0',
+      currentVersion: fleet.version || '2.1.0',
       hasUpdate: keepHasUpdate,
       status: keepHasUpdate ? 'available' : 'error',
       error: err?.rawError || err?.message || '暂时无法连接更新服务，请稍后重试',

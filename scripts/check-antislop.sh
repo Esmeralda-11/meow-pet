@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# MeowPet 防劣化门禁 2.0（支持 --stage W1|W2|W3|W4 与 --strict，默认 W1；兼容旧 M0..M5 参数）
+# MeowPet 防劣化门禁 2.0（支持 --stage W1|W2|W3|W4 与 --strict，默认 W4 严格模式；兼容旧 M0..M5 参数）
 set -euo pipefail
 
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/go/bin:/usr/local/bin"
 
-STAGE="W1"
-STRICT=0
+STAGE="W4"
+STRICT=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --stage) STAGE="${2:-}"; shift 2 ;;
@@ -194,7 +194,7 @@ DESK_PROD_BYTES=0
 for f in desktop/*.go desktop/*.m desktop/*.h; do
   [[ "$f" == *_test.go ]] && continue
   DESK_PROD_LINES=$((DESK_PROD_LINES + $(line_count "$f")))
-  DESK_PROD_BYTES=$((DESK_PROD_BYTES + $(wc -c < "$f" | tr -d ' ')))
+  DESK_PROD_BYTES=$((DESK_PROD_BYTES + $(tr -d '\r' < "$f" | wc -c | tr -d ' ')))
 done
 WS_PROD_LINES=0
 for f in workshop/*.js workshop/*.html workshop/*.css; do
@@ -516,7 +516,7 @@ SAFETY_HITS="$(node - << 'EOF'
 const fs = require('node:fs');
 const path = require('node:path');
 
-const roots = ['desktop', 'scripts', 'workshop', 'adapters', 'tests'];
+const roots = ['desktop', 'scripts', 'workshop', 'adapters', 'tests', '.github'];
 const skipDirs = new Set(['embedded', 'winres', 'node_modules', '.git']);
 const textExtRe = /\.(go|m|h|js|mjs|cjs|ts|html|css|sh|ps1|json|md|yml|yaml|toml|txt)$/i;
 

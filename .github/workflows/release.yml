@@ -13,10 +13,10 @@ on:
       release_tag:
         description: '发布草稿版本号（仅在勾选创建草稿时生效）'
         type: string
-        default: 'v2.0.0'
+        default: 'v2.1.0'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-macos:
@@ -39,9 +39,10 @@ jobs:
         with:
           node-version: '22'
 
-      - name: 运行防劣化门禁 2.0、工坊单元测试与 Go 单元测试
+      - name: 同步内嵌资源并运行防劣化门禁 2.0、工坊单元测试与 Go 单元测试
         run: |
-          bash scripts/check-antislop.sh
+          node scripts/prepare-desktop-embed.mjs
+          bash scripts/check-antislop.sh --stage W4 --strict
           node --test workshop/test-workshop.mjs
           cd desktop
           go vet ./...
@@ -52,23 +53,30 @@ jobs:
           INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          RAW_VER="2.0.0"
+          RAW_VER="2.1.0"
+          STRICT_TAG=0
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RAW_VER="${GITHUB_REF_NAME}"
+            STRICT_TAG=1
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${INPUT_CREATE_RELEASE}" == "true" && -n "${INPUT_RELEASE_TAG}" ]]; then
             RAW_VER="${INPUT_RELEASE_TAG}"
+            STRICT_TAG=1
           fi
           APP_VER="${RAW_VER#v}"
           APP_VER="${APP_VER#V}"
           if [[ -z "${APP_VER}" || ! "${APP_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            APP_VER="2.0.0"
+            if [[ "${STRICT_TAG}" == "1" ]]; then
+              echo "非法发布版本号: ${RAW_VER}（须形如 v2.1.0 或 v2.1.0-beta.1）" >&2
+              exit 1
+            fi
+            APP_VER="2.1.0"
           fi
           echo "Building macOS MeowPet v${APP_VER}"
           MEOW_APP_VERSION="${APP_VER}" bash scripts/package-macos.sh dist/macos
 
       - name: 核验双架构通用二进制 (arm64 + x86_64) 与嵌入目录纯净度
         run: |
-          bash scripts/check-antislop.sh
+          bash scripts/check-antislop.sh --stage W4 --strict
           INFO="$(file dist/macos/MeowPet.app/Contents/MacOS/MeowPet)"
           echo "$INFO"
           echo "$INFO" | grep -q "arm64"
@@ -88,6 +96,7 @@ jobs:
           name: MeowPet-macOS-universal
           path: dist/macos/MeowPet-macOS-universal.zip
           retention-days: 30
+          if-no-files-found: error
 
   build-windows:
     name: Windows 纯原生绿色单文件 (x64 · 统一 Go 引擎)
@@ -115,15 +124,21 @@ jobs:
           INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          $rawVer = "2.0.0"
+          $rawVer = "2.1.0"
+          $strictTag = $false
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $rawVer = $env:GITHUB_REF_NAME
+            $strictTag = $true
           } elseif ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch" -and $env:INPUT_CREATE_RELEASE -eq "true" -and -not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
             $rawVer = $env:INPUT_RELEASE_TAG.Trim()
+            $strictTag = $true
           }
           $APP_VER = $rawVer -replace '^[vV]', ''
           if ([string]::IsNullOrWhiteSpace($APP_VER) -or ($APP_VER -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$')) {
-            $APP_VER = "2.0.0"
+            if ($strictTag) {
+              throw "非法发布版本号: $rawVer（须形如 v2.1.0 或 v2.1.0-beta.1）"
+            }
+            $APP_VER = "2.1.0"
           }
           "MEOW_APP_VERSION=$APP_VER" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $env:MEOW_APP_VERSION = $APP_VER
@@ -133,7 +148,7 @@ jobs:
       - name: 运行防劣化门禁 2.0、工坊单元测试与 Go 单元测试
         shell: bash
         run: |
-          bash scripts/check-antislop.sh
+          bash scripts/check-antislop.sh --stage W4 --strict
           node --test workshop/test-workshop.mjs
           cd desktop
           go vet ./...
@@ -157,12 +172,15 @@ jobs:
           name: MeowPet-Windows-x64
           path: dist/windows/MeowPet-Windows-x64.zip
           retention-days: 30
+          if-no-files-found: error
 
   publish-draft-release:
     name: 发布双平台 GitHub Release
     needs: [build-macos, build-windows]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: 下载 macOS 成品包
         uses: actions/download-artifact@v4
@@ -180,6 +198,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
@@ -188,21 +207,24 @@ jobs:
           cat SHA256SUMS.txt
           TAG="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            TAG="${INPUT_RELEASE_TAG}"
+            RAW_TAG="${INPUT_RELEASE_TAG#v}"
+            RAW_TAG="${RAW_TAG#V}"
+            TAG="v${RAW_TAG}"
           fi
           if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "非法发布标签格式（须形如 v2.0.0 或 v2.1.0-beta.1）: ${TAG}" >&2
+            echo "非法发布标签格式（须形如 v2.1.0 或 v2.1.0-beta.1）: ${TAG}" >&2
             exit 1
           fi
           cat > release-notes.md <<EOF
-          ## MeowPet ${TAG} 桌面猫宠 · 统一单核双平台开箱即用包
+          ## MeowPet ${TAG} 桌面猫宠 · 多猫同屏与双端原生单核
 
-          - **双端统一 Go 原生引擎**：macOS 与 Windows 共用同一套核心物理、猫包与工坊逻辑，零 Python / 零 Node.js 运行时依赖。
-          - **零抠图极简工坊（兼容免费模型与 JPG）**：全面兼容 JPG/JFIF/PNG/WebP 等格式，自动避开并清理免费生图四角水印、消除玫红/绿幕边缘杂色，粘贴即可变活。
-          - **内建克制新版本提醒**：双端自动静默检测 GitHub Releases 新版，在托盘菜单与设置页一键下载覆盖升级，不丢失本地猫咪与设置。
-          - **低配省电**：默认 60 帧丝滑渲染 + 静止与熟睡自动降频/0Hz 停绘，老电脑流畅常驻。
+          - **双端统一 Go 原生引擎**：macOS 与 Windows 共用同一套核心物理、猫包与工坊逻辑，零 Python / 零 Node.js 运行时依赖，支持 Windows Per-Monitor DPI v2 高分屏清晰渲染。
+          - **多猫同屏与窗口顶边陪伴**：支持不限数量编排多只小猫在桌面自由走动或趴在窗口顶边陪你办公，60 帧丝滑 / 24 帧省电 / 静止 0Hz 停绘。
+          - **紧凑稀疏图集工坊（\`sparse-v3\`）与单格精修**：支持 1–4 张多角度猫照参考、30 秒单图速成与 16 动作分批精绘（最高 40 格），提供单格翻转、点选补去残底与 20 步撤销，并 100% 兼容旧版猫包。
+          - **可选 8 大 AI 助手伴读与强提醒卡**：支持 Antigravity、Claude Code、Codex、Cursor、OpenCode、豆包、Qoder、WorkBuddy 一键接入，提供琥珀/陶土双级强提醒卡并支持点击直达对应 IDE 或终端窗口。
+          - **内建克制新版本提醒**：双端自动静默检测 GitHub Releases 新版（24 小时冷却），在托盘菜单与工坊设置页一键打开浏览器下载新版压缩包；手动解压覆盖替换程序即可，不丢失本地猫咪与设置。
           - **macOS（Apple Silicon + Intel 通用版）**：下载 \`MeowPet-macOS-universal.zip\` 解压后将 \`MeowPet.app\` 拖入「应用程序」双击即用。
-          - **Windows 10 / 11（64 位纯原生绿色版）**：下载 \`MeowPet-Windows-x64.zip\` 解压后直接双击 \`MeowPet.exe\` 即用。
+          - **Windows 10 / 11（64 位纯原生绿色版）**：下载 \`MeowPet-Windows-x64.zip\`，解压后将 \`MeowPet\` 文件夹移至固定目录（如 \`D:\\MeowPet\`，避免留在系统「下载」临时目录），进入文件夹双击 \`MeowPet.exe\` 即用。
 
           > 首次打开若系统提示未签名开发者：macOS 请按住 Control 键点击打开（或在「隐私与安全性」点击仍要打开）；Windows 请点击「更多信息 → 仍要运行」。
           EOF
@@ -215,9 +237,22 @@ jobs:
           fi
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" --repo "$GH_REPO" MeowPet-macOS-universal.zip MeowPet-Windows-x64.zip SHA256SUMS.txt --clobber
+            EDIT_FLAGS=(--title "MeowPet $TAG" --notes-file release-notes.md)
+            if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+              EDIT_FLAGS+=(--draft)
+            else
+              EDIT_FLAGS+=(--draft=false)
+              if [[ "${TAG}" == *-* ]]; then
+                EDIT_FLAGS+=(--prerelease)
+              else
+                EDIT_FLAGS+=(--prerelease=false)
+              fi
+            fi
+            gh release edit "$TAG" --repo "$GH_REPO" "${EDIT_FLAGS[@]}"
           else
             gh release create "$TAG" \
               --repo "$GH_REPO" \
+              --target "${GITHUB_SHA}" \
               MeowPet-macOS-universal.zip MeowPet-Windows-x64.zip SHA256SUMS.txt \
               ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
               --title "MeowPet $TAG" \

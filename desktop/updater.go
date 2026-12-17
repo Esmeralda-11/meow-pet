@@ -367,7 +367,7 @@ func (m *UpdateManager) currentVersion() string {
 	if m.currentVersionFn != nil {
 		raw = firstNonEmpty(m.currentVersionFn(), raw)
 	}
-	return firstNonEmpty(NormalizeVersionString(raw), "2.0.0")
+	return firstNonEmpty(NormalizeVersionString(raw), "2.1.0")
 }
 
 func (m *UpdateManager) effectiveEndpoint() string {

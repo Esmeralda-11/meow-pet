@@ -8,10 +8,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 RAW_OUT_DIR="${1:-${REPO_ROOT}/dist/macos}"
 ARCH_MODE="${MEOW_MAC_ARCH:-universal}" # universal | arm64 | amd64
-RAW_APP_VERSION="${MEOW_APP_VERSION:-2.0.0}"
+RAW_APP_VERSION="${MEOW_APP_VERSION:-2.1.0}"
 APP_VERSION="${RAW_APP_VERSION#v}"
 APP_VERSION="${APP_VERSION#V}"
-if [ -z "${APP_VERSION}" ]; then APP_VERSION="2.0.0"; fi
+if [ -z "${APP_VERSION}" ]; then APP_VERSION="2.1.0"; fi
 if [[ ! "${APP_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
   echo "[MeowPet] 错误：非法版本号 MEOW_APP_VERSION=${RAW_APP_VERSION}（须形如 2.0.0 或 2.1.0-beta.1）" >&2
   exit 1
@@ -84,7 +84,7 @@ done
 iconutil -c icns "${ICONSET}" -o "${RES_DIR}/AppIcon.icns"
 
 # 3. 本地 Ad-hoc 签名确保 Apple Silicon 校验通过
-codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
+codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1
 
 # 4. 随包中文说明（统一从 scripts/README-CN.txt.tmpl 渲染，ASCII 文件名确保跨平台解压零乱码）
 PKG_ROOT="${STAGE_DIR}/pkg"

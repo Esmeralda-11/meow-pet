@@ -124,11 +124,18 @@ test('Bridge HTTP API 全链路契约测试', async (t) => {
   });
 
   t.after(async () => {
+    const waitClose = (ms) => new Promise((resolve) => {
+      if (child.exitCode !== null || child.killed) { resolve(true); return; }
+      const timer = setTimeout(() => { child.off('close', onClose); resolve(false); }, ms);
+      const onClose = () => { clearTimeout(timer); resolve(true); };
+      child.once('close', onClose);
+    });
     try { await rawRequest(port, 'POST', '/api/quit', {}, 800); } catch { /* ignore */ }
-    if (child.exitCode === null) {
+    if (!(await waitClose(2000)) && child.exitCode === null) {
       try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      await waitClose(1500);
     }
-    fs.rmSync(tempHome, { recursive: true, force: true });
+    fs.rmSync(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   let healthy = false;

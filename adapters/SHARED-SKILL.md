@@ -6,7 +6,7 @@
 
 1. **选择制作模式并确认昵称**：
    - **30 秒单图速成（对话直出首选，布局参数 `layout: "single-image"`）**：生成 1 张干净全身坐姿立绘即可直接上桌，支持柔和呼吸、跨屏拖拽、手动放上窗口顶边与摸头冒爱心（单图模式不会僵硬滑冰）。
-   - **16 动作分批精绘（整表布局参数 `layout: "codex-v2-8x11"`，最高扩展至 40 格）**：需要流畅走路、玩毛线、跟鼠标转头或 4 段跳跃时，调用打开工坊工具 `meow_pet_open_workshop`（传入页签 `tab: "create"`）进入本机网页工坊，按核心 3 批（静态陪伴 4 格 + 互动反馈 4 格 + 16:9 八格追蝶轻跑）与 5 项可选扩展分批生成；未上传的动作不会触发，单侧走自动镜像。
+   - **16 动作分批精绘（工坊自动保存为紧凑稀疏图集 `sparse-v3`，最高扩展至 40 格）**：需要流畅走路、玩毛线、跟鼠标转头或 4 段跳跃时，调用打开工坊工具 `meow_pet_open_workshop`（传入页签 `tab: "create"`）进入本机网页工坊，按核心 3 批（静态陪伴 4 格 + 互动反馈 4 格 + 16:9 八格追蝶轻跑）与 5 项可选扩展分批生成，未上传的动作不会触发，单侧走自动镜像；仅当直接导入外部现成 `8×11` 精灵表时才使用兼容布局参数 `layout: "codex-v2-8x11"`。
    - 若猫咪左右花纹不对称，请用户补充正面、左右侧身与脸部照片，并确认猫咪中文昵称 `name`。
 2. **生图底色与构图红线**：
    - 尊重用户指定的生图通道（用户未明确要求时，不擅自消耗客户端付费内置生图额度）；
@@ -14,7 +14,7 @@
    - 严禁绘制白色贴纸描边、网格分割线、编号文字、地面投影或四角水印；每只猫保持完整全身、脚底自然着地，四周留约 8% 空白。
 3. **落盘与自动抠底上桌**：
    - 临时图片统一写入操作系统临时目录，严禁在项目代码仓库内新建猫包或临时图片目录；
-   - 已接入本地 MCP 工具时，调用图片导入工具 `meow_pet_import_sheet`（传入本地图片路径 `imagePath`、猫咪昵称 `name`、布局 `layout` 与自动抠底开关 `cutout: true`），主程序会自动去底、统一跨动作体型大小，存入本机数据目录（macOS 为 `~/.meow-pet/`，Windows 为 `%USERPROFILE%\.meow-pet\`）并热加载上桌。
+   - 已接入本地 MCP 工具时，调用图片导入工具 `meow_pet_import_sheet`（传入本地图片路径 `imagePath`、猫咪昵称 `name` 与布局 `layout`；`single-image` 单图模式默认内置自动抠底无需传 `cutout`，仅兼容导入外部 `codex-v2-8x11` 整表时可按需传 `cutout`），主程序会自动去底、统一跨动作体型大小，按紧凑稀疏图集 `sparse-v3` 存入本机数据目录（macOS 为 `~/.meow-pet/`，Windows 为 `%USERPROFILE%\.meow-pet\`）并热加载上桌。
 
 ## 二、多猫同屏玩法与编排模式（`meow_pet_switch_cat`）
 
@@ -40,9 +40,9 @@ MeowPet 支持多只猫咪同时在桌面或跨多块显示器陪伴：每只猫
 | `meow_pet_state` | 读取主程序在线状态 `online`、当前主猫、在桌多猫列表 `activeCats` 与全局设置 |
 | `meow_pet_list_cats` | 列出内置纪念猫「大黑」（标识 `dahei`）与本机全部自定义猫咪及 `onDesk` / `isPrimary` 状态 |
 | `meow_pet_switch_cat` | 按昵称 `name` 或标识 `packId`/`variantId` 配合编排模式 `mode`（`primary` / `add` / `replace` / `remove`）编排多猫同屏，或切换隐藏状态 `petHidden` |
-| `meow_pet_notify` | 向主猫发送简短中文气泡 `text`、工作状态 `status` 与提醒级别 `alertLevel`（`normal` / `amber` / `terracotta`） |
-| `meow_pet_import_sheet` | 将本地单图（`single-image`）或 8×11 精灵表（`codex-v2-8x11`）自动去底并热加载上桌 |
-| `meow_pet_open_workshop` | 在默认浏览器打开本机猫咪工坊（可选页签参数 `tab`: `"gallery"` / `"create"` / `"settings"`） |
+| `meow_pet_notify` | 向主猫发送简短中文气泡 `text`、工作状态 `status`、提醒级别 `alertLevel`（`normal` / `amber` / `terracotta`）及可选徽章短词 `badge` / 来源 `source` |
+| `meow_pet_import_sheet` | 将本地单图（`single-image`，落盘为 `sparse-v3`）或外部 8×11 精灵表（`codex-v2-8x11`，支持 `cutout`）自动去底并热加载上桌（可选 `packId` / `packName` / `color`） |
+| `meow_pet_open_workshop` | 打开本机猫咪工坊（可选页签 `tab`: `"gallery"` / `"create"` / `"settings"`，可选 `openBrowser` 控制是否拉起浏览器） |
 
 ## 四、四节点安静伴读上报契约
 

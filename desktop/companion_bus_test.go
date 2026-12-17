@@ -53,9 +53,9 @@ func TestWorkshopAndBridgeHTTPAPI(t *testing.T) {
 		return rr.Code, out
 	}
 
-	// 1. /api/health & /health 均返回 2.0.0 + meow-go-native
+	// 1. /api/health & /health 均返回当前 AppVersion + meow-go-native
 	stCode, health := doJSON(http.MethodGet, "/api/health", nil)
-	if stCode != 200 || health["version"] != "2.0.0" || health["engine"] != "meow-go-native" {
+	if stCode != 200 || health["version"] != AppVersion || health["engine"] != "meow-go-native" {
 		t.Fatalf("unexpected /api/health: %d %+v", stCode, health)
 	}
 

@@ -13,15 +13,16 @@
 - **把自家小猫搬上桌面**：内置网页版「猫咪工坊」（关掉标签页即释放内存，不留多余后台），丰俭由人：
   - **30 秒单图速成**：贴进 1 张全身图就能直接上桌呼吸陪伴，支持拖拽换位、手动放上窗口顶边和摸头冒爱心（单图模式不会僵硬滑冰）。
   - **16 动作精绘（最高可扩展到 40 格）**：核心只需 3 批——静态陪伴 4 格、互动反馈 4 格、16:9 八格追蝶轻跑（共 16 格），就能拥有流畅的走动与陪伴动作；之后还能按需补画 5 项扩展（玩毛线 4 格、跟鼠标 4 向、斜角补齐 8 向张望、不对称花纹独立左走 8 格、4 段完整跳跃）。
-- **用免费工具接力出图，贴回来全自动处理**：内置 8 套画风（柔光卡通 / 淡彩绘本 / 软萌毛毡 / 复古像素 / 写实手绘 / 日系动画 / 童趣蜡笔 / 国风水墨）、自定义画风词，或直接沿用已做好猫咪的画风，并独立搭配 3 档头身比（Q 版大头 / 灵动萌系 / 自然实猫）。下载参考图、一键复制提示词发给豆包、即梦、Gemini 或 ChatGPT，把图粘贴回来，后台会自动去纯色底、切分并统一跨动作体型大小。
-- **画多少用多少，绝不隐身**：没上传的动作不会触发——没画左右走绝不硬滑，没画毛线绝不凭空乱扑，没画张望不乱转头；只画单侧走路也会自动镜像成双向走。拖拽、抚摸和下落等基础互动一直可用，任何一格不满意都能随时单独重画或清空。
+- **用免费工具接力出图，贴回来全自动处理**：支持放入 `1–4` 张自家猫照并标记「正面 / 特写 / 右侧 / 左侧」角度参考（左走批次自动生成对称轮廓参考），内置 8 套画风（柔光卡通 / 淡彩绘本 / 软萌毛毡 / 复古像素 / 写实手绘 / 日系动画 / 童趣蜡笔 / 国风水墨）、自定义画风词，或直接沿用已做好猫咪的画风，并独立搭配 3 档头身比（Q 版大头 / 灵动萌系 / 自然实猫）。下载参考图、一键复制提示词发给豆包、即梦、Gemini 或 ChatGPT，把图粘贴回来，后台会自动去纯色底、切分并统一跨动作体型大小。
+- **画多少用多少，绝不隐身**：没上传的动作不会触发——没画左右走绝不硬滑，没画毛线绝不凭空乱扑，没画张望不乱转头；只画单侧走路也会自动镜像成双向走。拖拽、抚摸和下落等基础互动一直可用，任意一格都支持单格替换/粘贴、水平翻转、点选补去残底（支持 20 步撤销）、单独重画或清空，并自动提醒步态异常。
+- **内建克制新版本提醒**：双端后台静默检测 GitHub Releases 新版（启动 5 秒首检、24 小时冷却，可设环境变量 `MEOW_DISABLE_UPDATE_CHECK=1` 关闭），发现新版后在托盘菜单与工坊设置页展示摘要并一键打开浏览器下载新版压缩包；手动覆盖替换程序即可，不丢失本地猫咪与设置。
 
 ## 下载与使用
 
-前往本仓库 **Releases** 页面下载对应版本：
+前往本仓库 [**Releases**](https://github.com/Esmeralda-11/meow-pet/releases) 页面下载对应版本：
 
 - **macOS（Apple Silicon & Intel 通用）**：下载 `MeowPet-macOS-universal.zip`，解压后把 `MeowPet.app` 拖进「应用程序」双击运行。首次打开如遇“无法验证开发者”提示，按住 `Control` 键点击选择「打开」，或在「系统设置 → 隐私与安全性」里点「仍要打开」。
-- **Windows 10 / 11（64 位）**：下载 `MeowPet-Windows-x64.zip`，解压后双击 `MeowPet.exe` 即可，右下角托盘会出现猫咪图标。首次启动如弹出 SmartScreen 蓝色安全提示，点「更多信息 → 仍要运行」。
+- **Windows 10 / 11（64 位）**：下载 `MeowPet-Windows-x64.zip`，解压后将 `MeowPet` 文件夹移至固定目录（如 `D:\MeowPet`，避免直接留在系统「下载」临时目录），进入文件夹双击 `MeowPet.exe` 即可，右下角托盘会出现猫咪图标。首次启动如弹出 SmartScreen 蓝色安全提示，点「更多信息 → 仍要运行」。
 
 启动后，右键桌面小猫或点击菜单栏 / 托盘里的 **「打开猫咪工坊…」**（或浏览器访问 `http://127.0.0.1:17920/workshop`），就能切换或同屏勾选多只猫咪、制作新猫、调整体型与性格提醒。
 
@@ -40,10 +41,10 @@
 
 ## 可选：AI 助手联动（支持 8 大客户端，默认折叠）
 
-如果你平时使用 **Antigravity、Claude Code、Cursor、OpenCode、Codex、Qoder、WorkBuddy 或豆包**，可以让桌角主猫安静同步助手的思考、工具执行、待确认与任务完成状态，也能在对话里点名编排多猫同屏或直接用照片做猫宠。普通养猫用户完全不需要关心这一项，相关选项默认折叠在工坊「设置 → AI 助手联动」里。
+如果你平时使用 **Antigravity、Claude Code、Cursor、OpenCode、Codex、Qoder、WorkBuddy 或豆包**，可以让桌角主猫安静同步助手的思考、工具执行、待确认与任务完成状态——遇到审批或高危命令时会弹出琥珀 / 陶土双级强提醒卡（支持点击卡片直达对应 IDE 或终端窗口，穿透锁定时自动收起），也能在对话里点名编排多猫同屏或直接用照片做猫宠。普通养猫用户完全不需要关心这一项，相关选项默认折叠在工坊「设置 → AI 助手联动」里。
 
-1. 打开工坊「设置 → AI 助手联动」，点击对应客户端右侧的 **「一键接入」**（会自动备份原配置文件，支持 Magpie 托管冲突检测，随时可一键无损断开；豆包可一键复制零占位符接力指令）。
-2. 在同一面板打开 **「开启伴读联动」** 开关，按需勾选头顶气泡或状态标签即可。
+1. 打开工坊「设置 → AI 助手联动」，点击对应客户端右侧的 **「一键接入」**（会自动备份原配置文件，支持 Magpie 托管冲突检测，随时可一键无损断开；豆包及其他智能体提供一键复制零占位符接力指令，也可点击「发一条测试强提醒」现场试看效果）。
+2. 确认同一面板下的 **「AI 伴读提醒」** 开关保持开启（默认已开启，可按需勾选「头顶气泡文字」或「待命时也常驻状态标签」）。
 
 <details>
 <summary>8 大客户端手动配置示例、多猫 MCP 工具与源码编译（开发者）</summary>
@@ -54,14 +55,14 @@
 
 | 客户端 | 客户端标识 `source` | 配置文件路径（相对于用户主目录） | 接入结构摘要 | 参考目录 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Antigravity** | `antigravity` | `.gemini/config/plugins/meow-pet/` | 原生插件清单 `plugin.json` + MCP + `hooks.json`（含三层工具钩子） | `adapters/antigravity/` |
-| **Claude Code** | `claude-code` | `.claude/settings.json` | 六事件三层结构 `hooks`（`Event -> matcher -> hooks`），可选注册 MCP | `adapters/claude-code/` |
-| **Cursor** | `cursor` | `.cursor/mcp.json` + `.cursor/hooks.json` | 标准 `mcpServers.meowpet` + `version: 1` 六事件扁平钩子 | `adapters/cursor/` |
-| **OpenCode** | `opencode` | `.config/opencode/opencode.json` + `AGENTS.md` | JSONC 顶层 `"mcp"` 本地命令数组 + `AGENTS.md` 四节点伴读锚点 | `adapters/opencode/` |
-| **Codex** | `codex` | `.codex/config.toml` + `.codex/AGENTS.md` | TOML `[mcp_servers.meowpet]` 锚点块 + `AGENTS.md` 四节点伴读锚点 | `adapters/codex/` |
-| **Qoder** | `qoder` | `.qoder/mcp.json` | 标准 JSON `mcpServers.meowpet` | `adapters/qoder/` |
-| **WorkBuddy** | `workbuddy` | `.workbuddy/mcp.json` | 标准 JSON `mcpServers.meowpet` | `adapters/workbuddy/` |
-| **豆包** | `doubao` | 工坊复制零占位符接力指令 | 桌面/办公版接通 MCP 或 `POST http://127.0.0.1:17920/api/event`；网页版生图贴回工坊 | `adapters/doubao/` |
+| **Antigravity** | `antigravity` | `.gemini/config/plugins/meow-pet/` | 原生插件清单 `plugin.json` + MCP + `hooks.json`（含三层工具钩子） | [`adapters/antigravity/`](./adapters/antigravity/) |
+| **Claude Code** | `claude-code` | `.claude/settings.json` | 六事件三层结构 `hooks`（`Event -> matcher -> hooks`），可选注册 MCP | [`adapters/claude-code/`](./adapters/claude-code/) |
+| **Cursor** | `cursor` | `.cursor/mcp.json` + `.cursor/hooks.json` | 标准 `mcpServers.meowpet` + `version: 1` 六事件扁平钩子 | [`adapters/cursor/`](./adapters/cursor/) |
+| **OpenCode** | `opencode` | `.config/opencode/opencode.json` + `AGENTS.md` | JSONC 顶层 `"mcp"` 本地命令数组 + `AGENTS.md` 四节点伴读锚点 | [`adapters/opencode/`](./adapters/opencode/) |
+| **Codex** | `codex` | `.codex/config.toml` + `.codex/AGENTS.md` | TOML `[mcp_servers.meowpet]` 锚点块 + `AGENTS.md` 四节点伴读锚点 | [`adapters/codex/`](./adapters/codex/) |
+| **Qoder** | `qoder` | `.qoder/mcp.json` | 标准 JSON `mcpServers.meowpet` | [`adapters/qoder/`](./adapters/qoder/) |
+| **WorkBuddy** | `workbuddy` | `.workbuddy/mcp.json` | 标准 JSON `mcpServers.meowpet` | [`adapters/workbuddy/`](./adapters/workbuddy/) |
+| **豆包** | `doubao` | 工坊复制零占位符接力指令 | 桌面/办公版接通 MCP 或 `POST http://127.0.0.1:17920/api/event`；网页版生图贴回工坊 | [`adapters/doubao/`](./adapters/doubao/) |
 
 ### 重点客户端配置示例
 
@@ -109,7 +110,7 @@
      }
    }
    ```
-   如需在 Claude Code 对话中点名编排多猫或导入照片，可再执行 `claude mcp add meowpet -s user -- "/Applications/MeowPet.app/Contents/MacOS/MeowPet" mcp`。
+   如需在 Claude Code 对话中点名编排多猫或导入照片，可再执行 `claude mcp add meowpet -s user -e MEOW_PET_CLIENT=claude-code -e MEOW_PET_PORT=17920 -- "/Applications/MeowPet.app/Contents/MacOS/MeowPet" mcp`。
 
 2. **Cursor（`~/.cursor/mcp.json` + `~/.cursor/hooks.json` 双文件配置）**
    - MCP 工具配置 `~/.cursor/mcp.json`（Qoder `~/.qoder/mcp.json` 与 WorkBuddy `~/.workbuddy/mcp.json` 结构相同，仅需对应调整环境变量 `MEOW_PET_CLIENT`）：
@@ -180,8 +181,9 @@
 
 ### 技术架构与源码编译
 
-MeowPet 采用统一 Go 核心搭配双端原生透明窗口（macOS Cocoa + Windows Win32）独立实现，单文件分发，无运行时依赖。随包中文说明统一由单一模板 `scripts/README-CN.txt.tmpl` 按平台自动渲染。
+MeowPet 采用统一 Go 核心搭配双端原生透明窗口（macOS Cocoa + Windows Win32）独立实现，单文件分发，无运行时依赖。猫包新格式采用紧凑稀疏图集 `sparse-v3`（仅打包实际上传的帧并预计算脚底锚点，100% 兼容存量 `codex-v2-8x11` 老包），全局配置采用 `settingsVersion: 4`（以 `activeCats` 为多猫唯一真源并自动单向迁移旧配置）。随包中文说明统一由单一模板 `scripts/README-CN.txt.tmpl` 按平台自动渲染。
 
+- **源码构建前置依赖**：Go `1.23+`、Node.js `22+`（macOS 另需 Xcode Command Line Tools，Windows 需 PowerShell 5.1 / 7+）。
 - **macOS 通用包一键打包（Apple Silicon + Intel）**：
   ```bash
   bash scripts/package-macos.sh
@@ -192,7 +194,7 @@ MeowPet 采用统一 Go 核心搭配双端原生透明窗口（macOS Cocoa + Win
   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1
   ```
   打包脚本 `scripts/package-windows.ps1` 会自动调用 `scripts/prepare-desktop-embed.mjs` 生成紧裁切图标源图 `desktop/winres/app-icon-src.png` 与 `desktop/winres/winres.json`（声明 `dpi-awareness: "per monitor v2"` 高分屏跨屏清晰度清单），缩放生成 `256/64/48/32/16` 多尺寸图标，通过资源编译工具 `go-winres`（未安装时自动执行 `go install github.com/tc-hib/go-winres@v0.3.3`）生成 PE 资源对象 `.syso` 嵌入 `MeowPet.exe`，最后调用 `scripts/stage-windows-package.mjs` 组装并输出 `dist/windows/MeowPet-Windows-x64.zip`。
-  > 若在 Windows 本地手动分步执行 `go build` 调试，也请先在 `desktop/` 目录运行 `go-winres make --in winres/winres.json --arch amd64` 生成 `.syso`，以确保多显示器不同缩放比下具备完整的 Per-Monitor DPI v2 原生高分屏感知与任务栏高清图标。
+  > 若在全新克隆仓库手动进入 `desktop/` 执行 `go build` 调试，请先在仓库根目录运行 `node scripts/prepare-desktop-embed.mjs` 同步内嵌前端与大黑模板；Windows 下如需嵌入多尺寸图标与 `.syso` 清单，建议先跑一次 `scripts/package-windows.ps1` 生成 `desktop/winres/icon-*.png` 与 `.syso`。
 
 </details>
 

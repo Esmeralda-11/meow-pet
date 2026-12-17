@@ -42,10 +42,10 @@ function copyTree(src, dst) {
 }
 
 function resolveWinresVersions(rawEnv) {
-  const cleaned = String(rawEnv || '2.0.0').trim().replace(/^[vV]/, '').replace(/\+.*$/, '');
+  const cleaned = String(rawEnv || '2.1.0').trim().replace(/^[vV]/, '').replace(/\+.*$/, '');
   const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/);
   if (!match) {
-    return { displayVersion: '2.0.0', quadVersion: '2.0.0.0' };
+    return { displayVersion: '2.1.0', quadVersion: '2.1.0.0' };
   }
   return {
     displayVersion: cleaned,

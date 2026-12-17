@@ -1,6 +1,6 @@
 ---
 name: meow-pet
-description: Qoder / QoderWake IDE 宿主专属桌宠技能：基于 ~/.qoder/mcp.json 标准连接实现编码伴读、IDE 内图片快导与多猫同屏切换。
+description: Qoder IDE 宿主专属桌宠技能：基于 ~/.qoder/mcp.json 标准连接实现编码伴读、IDE 内图片快导与多猫同屏切换。
 ---
 
 # MeowPet Qoder 宿主技能

@@ -9,5 +9,5 @@
 
 ## 接入方式
 
-1. **猫咪工坊一键接入（推荐）**：启动 `MeowPet`，打开「猫咪工坊 → 设置 → AI 助手联动」，点击 Antigravity 右侧的 **「一键接入」**，程序会自动将本机真实可执行文件路径写入 `~/.gemini/config/plugins/meow-pet/` 并备份原配置；随后打开同一面板的 **「开启伴读联动」** 开关。
-2. **手动配置**：将本目录复制到 `~/.gemini/config/plugins/meow-pet/`，把 `mcp_config.json` 与 `hooks.json` 中的 `MeowPet` 替换为本机可执行文件绝对路径（macOS 默认 `/Applications/MeowPet.app/Contents/MacOS/MeowPet`），并在工坊设置中开启「开启伴读联动」。
+1. **猫咪工坊一键接入（推荐）**：启动 `MeowPet`，打开「猫咪工坊 → 设置 → AI 助手联动」，点击 Antigravity 右侧的 **「一键接入」**，程序会自动将本机真实可执行文件路径写入 `~/.gemini/config/plugins/meow-pet/` 并备份原配置；确认同一面板下的 **「AI 伴读提醒」** 开关保持开启（默认已开启，可按需勾选「头顶气泡文字」或「待命时也常驻状态标签」）。
+2. **手动配置**：将本目录复制到 `~/.gemini/config/plugins/meow-pet/`，把 `mcp_config.json` 与 `hooks.json` 中的 `MeowPet` 替换为本机可执行文件绝对路径（macOS 默认 `/Applications/MeowPet.app/Contents/MacOS/MeowPet`），并将替换好路径的 `mcp_config.json` 同步复制一份为 `.mcp.json`，同时确认工坊「AI 伴读提醒」开关处于开启状态。

@@ -11,16 +11,16 @@ const DIST_ROOT = path.join(REPO_ROOT, 'dist');
 const README_TEMPLATE_PATH = path.join(REPO_ROOT, 'scripts', 'README-CN.txt.tmpl');
 
 export function normalizeAppVersion(rawEnv) {
-  const cleaned = String(rawEnv || '2.0.0').trim().replace(/^[vV]/, '');
+  const cleaned = String(rawEnv || '2.1.0').trim().replace(/^[vV]/, '');
   if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(cleaned)) {
-    return '2.0.0';
+    return '2.1.0';
   }
   return cleaned;
 }
 
 export function renderPackageReadme({
   templatePath = README_TEMPLATE_PATH,
-  appVersion = '2.0.0',
+  appVersion = '2.1.0',
   platformHeader,
   installSteps,
   unlockHotkey,
