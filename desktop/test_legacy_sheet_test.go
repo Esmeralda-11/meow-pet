@@ -4,9 +4,16 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"os"
 
 	xdraw "golang.org/x/image/draw"
 )
+
+func init() {
+	if os.Getenv("MEOW_MCP_NO_AUTOSTART") == "" {
+		_ = os.Setenv("MEOW_MCP_NO_AUTOSTART", "1")
+	}
+}
 
 func minInt(a, b int) int { return min(a, b) }
 

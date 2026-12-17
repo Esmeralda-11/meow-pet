@@ -194,6 +194,7 @@ func TestPhysicsMorandiColorsAttentionWaveAndDefaults(t *testing.T) {
 func TestStreamingHookLargePayloadProvenanceAndSwitchCatPatch(t *testing.T) {
 	t.Setenv("MEOW_PET_HOME", t.TempDir())
 	t.Setenv("MEOW_DISABLE_UPDATE_CHECK", "1")
+	t.Setenv("MEOW_MCP_NO_AUTOSTART", "1")
 
 	// 1. 验证宿主溯源采集覆盖全部 6 项环境变量与父进程信号
 	envMap := map[string]string{
