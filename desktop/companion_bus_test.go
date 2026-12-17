@@ -244,7 +244,7 @@ func TestAgentConfigLosslessMergeBackupDriftAndMagpie409(t *testing.T) {
 		"@modelcontextprotocol/server-github",
 		codexAnchorBegin,
 		"[mcp_servers.meowpet]",
-		exeV1,
+		strconv.Quote(cleanPathForOS(exeV1, ctrl.bridge.agentEnv.GOOS)),
 		codexAnchorEnd,
 	} {
 		if !strings.Contains(mergedCodex, mustKeep) {
@@ -313,7 +313,7 @@ func TestAgentConfigLosslessMergeBackupDriftAndMagpie409(t *testing.T) {
 	}
 	fixedCodexBytes, _ := os.ReadFile(codexCfgPath)
 	fixedCodex := string(fixedCodexBytes)
-	if strings.Count(fixedCodex, codexAnchorBegin) != 1 || !strings.Contains(fixedCodex, exeV2) {
+	if strings.Count(fixedCodex, codexAnchorBegin) != 1 || !strings.Contains(fixedCodex, strconv.Quote(cleanPathForOS(exeV2, ctrl.bridge.agentEnv.GOOS))) {
 		t.Fatalf("expected single updated anchor block after drift repair:\n%s", fixedCodex)
 	}
 
