@@ -1,4 +1,4 @@
-# 构建完全自包含的 Windows 免安装单文件版 MeowPet.exe 与绿色发布包（统一 Go 原生引擎 + 多分辨率 PE 图标 + Per-Monitor DPI v2 清单）
+﻿# 构建完全自包含的 Windows 免安装单文件版 MeowPet.exe 与绿色发布包（统一 Go 原生引擎 + 多分辨率 PE 图标 + Per-Monitor DPI v2 清单）
 param(
   [string]$OutDir = "",
   [string]$Arch = ""
