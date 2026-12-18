@@ -174,18 +174,21 @@ int meowDarwinGetActiveWindowTopBars(MeowTopBarDesc *outBars, int maxBars) {
             CFNumberRef pidNum = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowOwnerPID);
             CFNumberRef layerNum = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowLayer);
             int ownerPID = 0, winLayer = -1;
-            if (!pidNum || !CFNumberGetValue(pidNum, kCFNumberIntType, &ownerPID) || ownerPID != (int)targetPID) continue;
+            if (!pidNum || !CFNumberGetValue(pidNum, kCFNumberIntType, &ownerPID) || ownerPID <= 0 || ownerPID == (int)selfPID) continue;
             if (!layerNum || !CFNumberGetValue(layerNum, kCFNumberIntType, &winLayer) || winLayer != 0) continue;
+            CFNumberRef alphaNum = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowAlpha);
+            double alpha = 1.0;
+            if (alphaNum && CFNumberGetValue(alphaNum, kCFNumberDoubleType, &alpha) && alpha <= 0.05) continue;
             CFDictionaryRef boundsDict = (CFDictionaryRef)CFDictionaryGetValue(info, kCGWindowBounds);
             CGRect rect = CGRectZero;
             if (!boundsDict || !CGRectMakeWithDictionaryRepresentation(boundsDict, &rect) || rect.size.width < 240.0 || rect.size.height < 120.0) continue;
             int sIdx = meowBestScreenIndex(screens, scCount, CGRectGetMidX(rect), rect.origin.y);
             if (sIdx < 0 || sIdx >= MEOW_MAX_SCREENS || seen[sIdx] != 0) continue;
-            if (rect.origin.y < screens[sIdx].workT + 48.0 || rect.origin.y > screens[sIdx].workB - 100.0) continue;
+            seen[sIdx] = 1;
+            if (ownerPID != (int)targetPID || rect.origin.y < screens[sIdx].workT + 48.0 || rect.origin.y > screens[sIdx].workB - 100.0) continue;
             double cl = fmax(screens[sIdx].workL, (double)rect.origin.x);
             double cr = fmin(screens[sIdx].workR, (double)(rect.origin.x + rect.size.width));
             if (cr - cl >= 200.0) {
-                seen[sIdx] = 1;
                 memset(&outBars[found], 0, sizeof(MeowTopBarDesc));
                 strncpy(outBars[found].displayID, screens[sIdx].displayID, sizeof(outBars[found].displayID) - 1);
                 outBars[found].left = cl;

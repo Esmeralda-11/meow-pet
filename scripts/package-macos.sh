@@ -8,10 +8,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 RAW_OUT_DIR="${1:-${REPO_ROOT}/dist/macos}"
 ARCH_MODE="${MEOW_MAC_ARCH:-universal}" # universal | arm64 | amd64
-RAW_APP_VERSION="${MEOW_APP_VERSION:-2.1.0}"
+RAW_APP_VERSION="${MEOW_APP_VERSION:-2.1.1}"
 APP_VERSION="${RAW_APP_VERSION#v}"
 APP_VERSION="${APP_VERSION#V}"
-if [ -z "${APP_VERSION}" ]; then APP_VERSION="2.1.0"; fi
+if [ -z "${APP_VERSION}" ]; then APP_VERSION="2.1.1"; fi
 if [[ ! "${APP_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
   echo "[MeowPet] 错误：非法版本号 MEOW_APP_VERSION=${RAW_APP_VERSION}（须形如 2.0.0 或 2.1.0-beta.1）" >&2
   exit 1

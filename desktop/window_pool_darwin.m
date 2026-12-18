@@ -66,11 +66,9 @@ static NSView *meowSlotCanvas(MeowWindowSlot *s) { return (s && s.canvasPtr) ? (
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, MeowWindowSlot *> *windowSlots;
 @property (nonatomic, strong) NSMutableArray<MeowWindowSlot *> *orderedSlots;
 @property (nonatomic, strong) NSTimer *tickTimer;
-@property (nonatomic, strong) id globalMoveMonitor, globalDragMonitor;
+@property (nonatomic, strong) id globalMoveMonitor;
 @property (nonatomic, assign) BOOL clickLocked, isDragging, hasLastHoverPoint;
 @property (nonatomic, assign) uint32_t draggingWinID;
-@property (nonatomic, assign) uint64_t dragSessionID;
-@property (nonatomic, assign) NSTimeInterval lastDragTimestamp;
 @property (nonatomic, assign) NSPoint lastHoverPoint;
 @property (nonatomic, assign) int pidRefreshCounter;
 @end
@@ -109,7 +107,10 @@ static MeowAppController *gMeowHost = nil;
     __weak typeof(self) weakSelf = self;
     _globalMoveMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved handler:^(NSEvent *ev) {
         (void)ev;
-        [weakSelf handleMouseMovedToPoint:[NSEvent mouseLocation]];
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        if (s.isDragging && (([NSEvent pressedMouseButtons] & 1u) == 0)) [s handleLeftMouseUp];
+        [s handleMouseMovedToPoint:[NSEvent mouseLocation]];
     }];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onScreenChanged:)
         name:NSApplicationDidChangeScreenParametersNotification object:nil];
@@ -146,16 +147,9 @@ static MeowAppController *gMeowHost = nil;
     }
 }
 
-- (void)removeGlobalDragMonitorOnly {
-    if (_globalDragMonitor) [NSEvent removeMonitor:_globalDragMonitor];
-    _globalDragMonitor = nil;
-}
-
 - (void)cancelDragLockIfNeeded {
     _isDragging = NO;
     _draggingWinID = 0;
-    _dragSessionID++;
-    [self removeGlobalDragMonitorOnly];
 }
 
 - (void)destroySlotForWinID:(uint32_t)winID {
@@ -227,6 +221,7 @@ static MeowAppController *gMeowHost = nil;
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
     if (app) meowSetFrontmostPID((int)app.processIdentifier);
     else meowRefreshFrontmostPIDOnMain();
+    if (_isDragging && (([NSEvent pressedMouseButtons] & 1u) == 0)) [self handleLeftMouseUp];
 }
 
 - (void)onScreenChanged:(NSNotification *)note {
@@ -236,7 +231,7 @@ static MeowAppController *gMeowHost = nil;
     goDarwinOnScreenChanged();
 }
 
-- (void)handleLeftMouseDownWinID:(uint32_t)winID timestamp:(NSTimeInterval)ts {
+- (void)handleLeftMouseDownWinID:(uint32_t)winID {
     (void)winID;
     if (_clickLocked) return;
     double px = 0.0, py = 0.0;
@@ -246,28 +241,14 @@ static MeowAppController *gMeowHost = nil;
     if (!slot || !panel) return;
     [panel orderFrontRegardless];
     [self bringSlotToFront:slot];
-    [self removeGlobalDragMonitorOnly];
-
-    uint64_t sid = ++_dragSessionID;
     _isDragging = YES;
     _draggingWinID = hitWin;
-    _lastDragTimestamp = ts;
     [self updateDynamicClickThrough];
-
-    __weak typeof(self) weakSelf = self;
-    NSEventMask dragMask = NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
-    _globalDragMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:dragMask handler:^(NSEvent *ev) {
-        __strong typeof(weakSelf) s = weakSelf;
-        if (!s || !s.isDragging || s.dragSessionID != sid) return;
-        if (ev.type == NSEventTypeLeftMouseUp) [s handleLeftMouseUp];
-        else if (ev.type == NSEventTypeLeftMouseDragged) [s handleLeftMouseDraggedTimestamp:ev.timestamp];
-    }];
     goDarwinPointerEvent(hitWin, MEOW_PTR_DOWN, px, py);
 }
 
-- (void)handleLeftMouseDraggedTimestamp:(NSTimeInterval)ts {
-    if (!_isDragging || _draggingWinID == 0 || (ts > 0 && fabs(ts - _lastDragTimestamp) < 0.00005)) return;
-    _lastDragTimestamp = ts;
+- (void)handleLeftMouseDragged {
+    if (!_isDragging || _draggingWinID == 0) return;
     double px = 0.0, py = 0.0;
     meowMouseTopDown(&px, &py);
     goDarwinPointerEvent(_draggingWinID, MEOW_PTR_DRAG, px, py);
@@ -285,6 +266,7 @@ static MeowAppController *gMeowHost = nil;
 
 - (void)handleRightMouseUpWinID:(uint32_t)winID {
     if (_clickLocked) return;
+    if (_isDragging) [self handleLeftMouseUp];
     double px = 0.0, py = 0.0;
     uint32_t hitWin = [self topHitWinIDAtCocoaPoint:[NSEvent mouseLocation] outPX:&px outPY:&py];
     uint32_t target = (hitWin != 0) ? hitWin : winID;
@@ -295,6 +277,7 @@ static MeowAppController *gMeowHost = nil;
            particles:(const MeowParticleDesc *)particles particleCount:(int)pTotal
               hidden:(BOOL)hidden locked:(BOOL)locked {
     _clickLocked = locked;
+    if (locked && _isDragging) [self cancelDragLockIfNeeded];
     if (hidden) {
         [self cancelDragLockIfNeeded];
         for (MeowWindowSlot *s in _orderedSlots) {
@@ -386,8 +369,8 @@ int meowHostShouldAcceptViewHit(uint32_t winID) {
     return (hitPart != 0) ? 1 : 0;
 }
 
-void meowHostLeftMouseDown(uint32_t winID, double eventTs) { [gMeowHost handleLeftMouseDownWinID:winID timestamp:eventTs]; }
-void meowHostLeftMouseDragged(double eventTs) { [gMeowHost handleLeftMouseDraggedTimestamp:eventTs]; }
+void meowHostLeftMouseDown(uint32_t winID) { [gMeowHost handleLeftMouseDownWinID:winID]; }
+void meowHostLeftMouseDragged(void) { [gMeowHost handleLeftMouseDragged]; }
 void meowHostLeftMouseUp(void) { [gMeowHost handleLeftMouseUp]; }
 void meowHostRightMouseUp(uint32_t winID) { [gMeowHost handleRightMouseUpWinID:winID]; }
 

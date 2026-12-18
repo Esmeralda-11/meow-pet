@@ -93,8 +93,8 @@ void   meowDarwinSetupStatusItem(void);
 void   meowDarwinTeardownStatusItem(void);
 
 int  meowHostShouldAcceptViewHit(uint32_t winID);
-void meowHostLeftMouseDown(uint32_t winID, double eventTs);
-void meowHostLeftMouseDragged(double eventTs);
+void meowHostLeftMouseDown(uint32_t winID);
+void meowHostLeftMouseDragged(void);
 void meowHostLeftMouseUp(void);
 void meowHostRightMouseUp(uint32_t winID);
 

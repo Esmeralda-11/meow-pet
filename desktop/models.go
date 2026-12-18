@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var AppVersion = "2.1.0"
+var AppVersion = "2.1.1"
 
 const (
 	EngineName, TemplatePackID                = "meow-go-native", "dahei"

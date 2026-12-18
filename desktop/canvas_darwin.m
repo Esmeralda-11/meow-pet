@@ -157,9 +157,18 @@ static CALayer *meowMakeSublayer(CALayer *parent, BOOL trilinear) {
     return (self.window && _winID != 0 && meowHostShouldAcceptViewHit(_winID)) ? self : nil;
 }
 
-- (void)mouseDown:(NSEvent *)ev { meowHostLeftMouseDown(_winID, ev ? ev.timestamp : 0.0); }
-- (void)mouseDragged:(NSEvent *)ev { meowHostLeftMouseDragged(ev ? ev.timestamp : 0.0); }
-- (void)mouseUp:(NSEvent *)ev { (void)ev; }
+- (void)mouseDown:(NSEvent *)ev {
+    (void)ev;
+    meowHostLeftMouseDown(_winID);
+}
+- (void)mouseDragged:(NSEvent *)ev {
+    (void)ev;
+    meowHostLeftMouseDragged();
+}
+- (void)mouseUp:(NSEvent *)ev {
+    (void)ev;
+    meowHostLeftMouseUp();
+}
 - (void)rightMouseUp:(NSEvent *)ev {
     (void)ev;
     meowHostRightMouseUp(_winID);

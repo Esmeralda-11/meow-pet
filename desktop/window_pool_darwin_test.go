@@ -4,6 +4,9 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -262,5 +265,178 @@ func TestDarwinActivateHostDoesNotHangWhenAppLoopStopped(t *testing.T) {
 		}
 	case <-time.After(1500 * time.Millisecond):
 		t.Fatalf("meowDarwinActivateHostWindow hung waiting on inactive main queue")
+	}
+}
+
+func TestDarwinDragReleaseAndNativeContracts(t *testing.T) {
+	// 1. 根因 1 契约：MeowCanvasView 必须完整转发 mouseDown/mouseDragged/mouseUp，
+	//    且 window_pool_darwin.m 已删除无效的 globalDragMonitor 并在右键/切换应用/MouseMoved 做好原生收口。
+	canvasSrcBytes, err := os.ReadFile("canvas_darwin.m")
+	if err != nil {
+		t.Fatalf("read canvas_darwin.m: %v", err)
+	}
+	canvasSrc := string(canvasSrcBytes)
+	for _, want := range []struct {
+		method string
+		call   string
+	}{
+		{"mouseDown", "meowHostLeftMouseDown"},
+		{"mouseDragged", "meowHostLeftMouseDragged"},
+		{"mouseUp", "meowHostLeftMouseUp()"},
+	} {
+		re := regexp.MustCompile(`-\s*\(void\)` + want.method + `:\(NSEvent \*\)ev\s*\{([^}]*)\}`)
+		m := re.FindStringSubmatch(canvasSrc)
+		if len(m) < 2 || !strings.Contains(m[1], want.call) {
+			t.Fatalf("canvas_darwin.m %s: must invoke %s, got %q", want.method, want.call, m)
+		}
+	}
+
+	poolSrcBytes, err := os.ReadFile("window_pool_darwin.m")
+	if err != nil {
+		t.Fatalf("read window_pool_darwin.m: %v", err)
+	}
+	poolSrc := string(poolSrcBytes)
+	if strings.Contains(poolSrc, "globalDragMonitor") {
+		t.Fatalf("window_pool_darwin.m must not reintroduce dead globalDragMonitor")
+	}
+	if !strings.Contains(poolSrc, "NSEventMaskMouseMoved") || !strings.Contains(poolSrc, "pressedMouseButtons") {
+		t.Fatalf("window_pool_darwin.m must keep zero-polling MouseMoved/FrontApp drag recovery")
+	}
+	rightRe := regexp.MustCompile(`-\s*\(void\)handleRightMouseUpWinID:\(uint32_t\)winID\s*\{([^}]*)\}`)
+	if rm := rightRe.FindStringSubmatch(poolSrc); len(rm) < 2 || !strings.Contains(rm[1], "[self handleLeftMouseUp]") {
+		t.Fatalf("handleRightMouseUpWinID: must release active left drag before context menu")
+	}
+
+	// 2. 根因 2 契约：screen_menu_darwin.m 必须先过滤 kCGWindowAlpha，并在校验 targetPID / workT+48 前先标记 seen[sIdx]=1 封锁屏幕首窗。
+	screenSrcBytes, err := os.ReadFile("screen_menu_darwin.m")
+	if err != nil {
+		t.Fatalf("read screen_menu_darwin.m: %v", err)
+	}
+	screenSrc := string(screenSrcBytes)
+	idxAlpha := strings.Index(screenSrc, "kCGWindowAlpha")
+	idxSeen := strings.Index(screenSrc, "seen[sIdx] = 1;")
+	idxTargetCheck := strings.Index(screenSrc, "ownerPID != (int)targetPID")
+	if idxAlpha < 0 || idxSeen < 0 || idxTargetCheck < 0 || !(idxAlpha < idxSeen && idxSeen < idxTargetCheck) {
+		t.Fatalf("screen_menu_darwin.m Z-order top-bar filtering order broken: alpha=%d seen=%d target=%d",
+			idxAlpha, idxSeen, idxTargetCheck)
+	}
+
+	// 3. 端到端拖拽 -> 半空松手 -> 自由落体落地闭环（MEOW_PTR_DOWN=1, DRAG=2, UP=3）
+	t.Setenv("MEOW_PET_HOME", t.TempDir())
+	ctrl := NewAppController(17994, true)
+	defer ctrl.QuitApplication()
+
+	o := NewOverlayHost(ctrl)
+	primary := DisplayRect{ID: "disp-1", Left: 0, Top: 25, Right: 1440, Bottom: 900, Primary: true}
+	o.displays = []DisplayRect{primary}
+	o.displayFrames = map[string]darwinRect{"disp-1": {Left: 0, Top: 0, Right: 1440, Bottom: 900}}
+
+	st := ctrl.RenderState().Settings
+	st.ActiveCats = []ActiveCatPlacement{
+		{PackID: "dahei", VariantID: "dahei", Primary: true, DisplayID: "disp-1", AnchorX: 0.70, AnchorY: 1.0},
+	}
+	o.reconcileFleet(st, "IDLE", true)
+	cat := o.fleet.Member("dahei/dahei")
+	if cat == nil || cat.Actor == nil {
+		t.Fatalf("expected reconciled primary cat")
+	}
+	wid := o.keyToWin["dahei/dahei"]
+	t0 := time.Now()
+	startX, startY := cat.Actor.X, cat.Actor.Y-40
+
+	o.handlePointerEvent(wid, 1, startX, startY, t0)
+	o.handlePointerEvent(wid, 2, startX-120, 320, t0.Add(20*time.Millisecond))
+	o.handlePointerEvent(wid, 2, startX-120, 320, t0.Add(60*time.Millisecond))
+	if o.draggingWinID != wid || cat.Actor.State != StateHeld {
+		t.Fatalf("expected cat held mid-drag, got draggingWinID=%d state=%v", o.draggingWinID, cat.Actor.State)
+	}
+
+	o.handlePointerEvent(wid, 3, startX-120, 320, t0.Add(100*time.Millisecond))
+	if o.draggingWinID != 0 || cat.Actor.Pressing || cat.Actor.State != StateAirborne {
+		t.Fatalf("expected mid-air release to enter StateAirborne, got wid=%d pressing=%v state=%v",
+			o.draggingWinID, cat.Actor.Pressing, cat.Actor.State)
+	}
+	nowSec := float64(t0.Add(100*time.Millisecond).UnixNano()) / 1e9
+	for i := 0; i < 180 && cat.Actor.State == StateAirborne; i++ {
+		nowSec += 0.016
+		cat.Actor.Step(0.016, nowSec, "free", "daily")
+	}
+	if cat.Actor.State == StateAirborne || cat.Actor.State == StateHeld || cat.Actor.Y != cat.Actor.FloorY {
+		t.Fatalf("expected released cat landed at FloorY=%.1f, got state=%v y=%.1f",
+			cat.Actor.FloorY, cat.Actor.State, cat.Actor.Y)
+	}
+}
+
+func TestDarwinDragInterruptedByLockHiddenAndLateRelease(t *testing.T) {
+	t.Setenv("MEOW_PET_HOME", t.TempDir())
+	ctrl := NewAppController(17995, true)
+	defer ctrl.QuitApplication()
+
+	o := NewOverlayHost(ctrl)
+	primary := DisplayRect{ID: "disp-1", Left: 0, Top: 25, Right: 1440, Bottom: 900, Primary: true}
+	o.displays = []DisplayRect{primary}
+	o.displayFrames = map[string]darwinRect{"disp-1": {Left: 0, Top: 0, Right: 1440, Bottom: 900}}
+	o.syncFromController(true)
+
+	cat := o.fleet.Member("dahei/dahei")
+	if cat == nil || cat.Actor == nil {
+		t.Fatalf("expected primary cat")
+	}
+	wid := o.keyToWin["dahei/dahei"]
+
+	dragToMidAir := func(base time.Time) {
+		o.handlePointerEvent(wid, 1, cat.Actor.X, cat.Actor.Y-40, base)
+		o.handlePointerEvent(wid, 2, 520, 300, base.Add(20*time.Millisecond))
+		o.handlePointerEvent(wid, 2, 520, 300, base.Add(50*time.Millisecond))
+		if o.draggingWinID != wid || cat.Actor.State != StateHeld {
+			t.Fatalf("failed to enter StateHeld, wid=%d state=%v", o.draggingWinID, cat.Actor.State)
+		}
+	}
+
+	// 场景 A：拖拽中切换穿透锁定 -> syncFromController 自动释放，迟到 MEOW_PTR_UP 不误触发单击
+	t0 := time.Now()
+	dragToMidAir(t0)
+	locked := true
+	_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &locked})
+	o.syncFromController(false)
+	if o.draggingWinID != 0 || cat.Actor.Pressing || cat.Actor.State != StateAirborne {
+		t.Fatalf("lock mid-drag must release to StateAirborne, got wid=%d pressing=%v state=%v",
+			o.draggingWinID, cat.Actor.Pressing, cat.Actor.State)
+	}
+	o.handlePointerEvent(wid, 3, 520, 300, t0.Add(90*time.Millisecond))
+	if cat.Actor.ClickCount != 0 {
+		t.Fatalf("late MEOW_PTR_UP after lock abort must not trigger click, got ClickCount=%d", cat.Actor.ClickCount)
+	}
+	locked = false
+	_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{ClickThroughLocked: &locked})
+	o.syncFromController(false)
+	cat.Actor.ResetToBottomRight()
+
+	// 场景 B：拖拽中隐藏再恢复 -> 隐藏瞬间复位地面稳态，恢复显示后绝不悬空卡在 StateHeld
+	t1 := t0.Add(time.Second)
+	dragToMidAir(t1)
+	hidden := true
+	_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &hidden})
+	o.syncFromController(false)
+	if o.draggingWinID != 0 || cat.Actor.Pressing || cat.Actor.State == StateHeld {
+		t.Fatalf("hide mid-drag must abort StateHeld, got wid=%d pressing=%v state=%v",
+			o.draggingWinID, cat.Actor.Pressing, cat.Actor.State)
+	}
+	hidden = false
+	_, _ = ctrl.ApplySettingsPatch(PetSettingsPatch{PetHidden: &hidden})
+	o.syncFromController(false)
+	if cat.Actor.State == StateHeld || cat.Actor.Y != cat.Actor.FloorY {
+		t.Fatalf("restored cat after hidden mid-drag must sit on floor, got state=%v y=%.1f floor=%.1f",
+			cat.Actor.State, cat.Actor.Y, cat.Actor.FloorY)
+	}
+
+	// 场景 C：lockedAtomic 先于 sync 置位时，活跃拖拽的 MEOW_PTR_UP 仍必须穿透拦截完成释放
+	t2 := t1.Add(time.Second)
+	dragToMidAir(t2)
+	o.lockedAtomic.Store(true)
+	o.handlePointerEvent(wid, 3, 520, 300, t2.Add(80*time.Millisecond))
+	if o.draggingWinID != 0 || cat.Actor.Pressing || cat.Actor.State != StateAirborne {
+		t.Fatalf("active drag MEOW_PTR_UP must bypass lockedAtomic guard, got wid=%d pressing=%v state=%v",
+			o.draggingWinID, cat.Actor.Pressing, cat.Actor.State)
 	}
 }

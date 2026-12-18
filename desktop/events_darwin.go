@@ -9,6 +9,7 @@ import "C"
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"time"
 	"unsafe"
@@ -82,13 +83,37 @@ func (o *OverlayHost) activeDragMember(wid uint32) *FleetMember {
 	return o.memberByWinID(wid)
 }
 
+func (o *OverlayHost) abortActiveDrag(nowT time.Time, snapFloor bool) {
+	if o == nil || o.draggingWinID == 0 {
+		return
+	}
+	m := o.activeDragMember(o.draggingWinID)
+	o.draggingWinID = 0
+	C.meowDarwinCancelDragLock()
+	if m == nil || m.Actor == nil {
+		return
+	}
+	if m.Actor.State != StateHeld {
+		m.Actor.Pressing = false
+		return
+	}
+	nowSec := float64(nowT.UnixNano()) / 1e9
+	if snapFloor {
+		m.Actor.PointerUp(math.NaN(), math.NaN(), nowSec)
+		return
+	}
+	m.Actor.PointerUp(m.Actor.HoldX, m.Actor.HoldY, nowSec)
+	o.RecordManualDrop(m, 76.0, 20.0, nowSec, nowT)
+}
+
 func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, nowT time.Time) {
 	if kind == int(C.MEOW_PTR_TRAY) {
 		o.menuTargetWinID, o.menuTargetKey = 0, ""
 		o.popupMenu(true)
 		return
 	}
-	if o.hiddenAtomic.Load() || o.lockedAtomic.Load() || !isFiniteFloat(x) || !isFiniteFloat(y) {
+	blocked := o.hiddenAtomic.Load() || o.lockedAtomic.Load()
+	if !isFiniteFloat(x) || !isFiniteFloat(y) || (blocked && (kind != int(C.MEOW_PTR_UP) || o.draggingWinID == 0)) {
 		return
 	}
 	nowSec := float64(nowT.UnixNano()) / 1e9

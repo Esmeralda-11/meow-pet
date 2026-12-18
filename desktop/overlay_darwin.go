@@ -215,6 +215,9 @@ func (o *OverlayHost) syncFromController(forceMoveAll bool) {
 	o.hiddenAtomic.Store(st.PetHidden)
 	o.lockedAtomic.Store(st.ClickThroughLocked)
 	o.perchAtomic.Store(st.PerchOnWindows)
+	if o.draggingWinID != 0 && (o.isHidden || o.isLocked) {
+		o.abortActiveDrag(time.Now(), o.isHidden)
+	}
 
 	if o.fleetNeedsReconcile(st, displaysSignatureDarwin(o.displays), forceMoveAll) {
 		o.reconcileFleet(st, snap.Status, forceMoveAll)

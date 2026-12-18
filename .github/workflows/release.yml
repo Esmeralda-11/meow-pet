@@ -13,7 +13,7 @@ on:
       release_tag:
         description: '发布草稿版本号（仅在勾选创建草稿时生效）'
         type: string
-        default: 'v2.1.0'
+        default: 'v2.1.1'
 
 permissions:
   contents: read
@@ -53,7 +53,7 @@ jobs:
           INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          RAW_VER="2.1.0"
+          RAW_VER="2.1.1"
           STRICT_TAG=0
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RAW_VER="${GITHUB_REF_NAME}"
@@ -69,7 +69,7 @@ jobs:
               echo "非法发布版本号: ${RAW_VER}（须形如 v2.1.0 或 v2.1.0-beta.1）" >&2
               exit 1
             fi
-            APP_VER="2.1.0"
+            APP_VER="2.1.1"
           fi
           echo "Building macOS MeowPet v${APP_VER}"
           MEOW_APP_VERSION="${APP_VER}" bash scripts/package-macos.sh dist/macos
@@ -124,7 +124,7 @@ jobs:
           INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          $rawVer = "2.1.0"
+          $rawVer = "2.1.1"
           $strictTag = $false
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $rawVer = $env:GITHUB_REF_NAME
@@ -138,7 +138,7 @@ jobs:
             if ($strictTag) {
               throw "非法发布版本号: $rawVer（须形如 v2.1.0 或 v2.1.0-beta.1）"
             }
-            $APP_VER = "2.1.0"
+            $APP_VER = "2.1.1"
           }
           "MEOW_APP_VERSION=$APP_VER" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $env:MEOW_APP_VERSION = $APP_VER

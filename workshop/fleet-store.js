@@ -7,7 +7,7 @@ export function createFleetStore() {
   return {
     packs: [],
     settings: {},
-    version: '2.1.0',
+    version: '2.1.1',
     update: null,
     checkingUpdate: false,
     syncSeq: 0,
@@ -53,7 +53,7 @@ export function createFleetStore() {
     reset() {
       this.closeMenu();
       Object.assign(this, {
-        packs: [], settings: {}, version: '2.1.0', update: null, checkingUpdate: false, syncSeq: 0,
+        packs: [], settings: {}, version: '2.1.1', update: null, checkingUpdate: false, syncSeq: 0,
         agentsLoaded: false, agentsLoading: false, agentUniversalSnippet: '', testingAttention: false,
       });
     },
