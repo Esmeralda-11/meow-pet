@@ -63,6 +63,11 @@ func (o *OverlayHost) presentHUD(rs RenderSnapshot, prim *FleetMember, mp PetPos
 	C.meowDarwinPresentHUD(&hud)
 }
 
+func (o *OverlayHost) kickRender(force bool) {
+	o.ensureTimer(16)
+	o.renderFleet(force)
+}
+
 func (o *OverlayHost) resetAllToCorners() {
 	if o == nil || len(o.fleet.Members) == 0 {
 		return
@@ -72,8 +77,7 @@ func (o *OverlayHost) resetAllToCorners() {
 	C.meowDarwinCancelDragLock()
 	o.fleet.ResetAllToCorners(o.displays)
 	o.fleet.MarkAnchorDirty(time.Now())
-	o.ensureTimer(16)
-	o.renderFleet(true)
+	o.kickRender(true)
 }
 
 func (o *OverlayHost) activeDragMember(wid uint32) *FleetMember {
@@ -122,8 +126,7 @@ func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, now
 		if m := o.memberByWinID(wid); m != nil && m.Actor != nil {
 			o.draggingWinID, o.menuTargetWinID, o.menuTargetKey = wid, wid, m.Key
 			m.Actor.PointerDown(x, y, nowSec)
-			o.ensureTimer(16)
-			o.renderFleet(false)
+			o.kickRender(false)
 		}
 	case int(C.MEOW_PTR_DRAG):
 		if m := o.activeDragMember(wid); m != nil && m.Actor != nil {
@@ -134,8 +137,7 @@ func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, now
 			}
 			m.Actor.UpdateDragWorkArea(disp.Left, disp.Top, disp.Right, disp.Bottom)
 			m.Actor.PointerMove(x, y, nowSec)
-			o.ensureTimer(16)
-			o.renderFleet(false)
+			o.kickRender(false)
 		}
 	case int(C.MEOW_PTR_UP):
 		m := o.activeDragMember(wid)
@@ -159,8 +161,7 @@ func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, now
 		} else if prevDisp != disp.ID {
 			o.fleet.MarkAnchorDirty(nowT)
 		}
-		o.ensureTimer(16)
-		o.renderFleet(false)
+		o.kickRender(false)
 	case int(C.MEOW_PTR_RIGHT_UP):
 		o.menuTargetWinID, o.menuTargetKey = 0, ""
 		if m := o.memberByWinID(wid); m != nil {
@@ -174,10 +175,11 @@ func (o *OverlayHost) handlePointerEvent(wid uint32, kind int, x, y float64, now
 }
 
 func (o *OverlayHost) activateHostOrFallback(rev uint64) {
-	o.HandleHUDAction(o.ctrl, 1, rev, func(t HostActivationTargets) bool {
-		cCSV := C.CString(strings.Join(t.DarwinBundleIDs, ","))
-		defer C.free(unsafe.Pointer(cCSV))
-		return C.meowDarwinActivateHostWindow(C.int(t.TargetPID), cCSV) != 0
+	o.HandleHUDAction(o.ctrl, 1, rev, func(t HostActivationTargets) (ok bool) {
+		withCString(strings.Join(t.DarwinBundleIDs, ","), func(cCSV *C.char) {
+			ok = C.meowDarwinActivateHostWindow(C.int(t.TargetPID), cCSV) != 0
+		})
+		return ok
 	}, o.RequestSync)
 }
 
@@ -202,15 +204,12 @@ func (o *OverlayHost) resetSingleCatToCorner(targetKey string) {
 	m.Actor.SetWorkArea(disp.Left, disp.Top, disp.Right, disp.Bottom)
 	m.Actor.ResetToBottomRight()
 	o.fleet.MarkAnchorDirty(time.Now())
-	o.ensureTimer(16)
-	o.renderFleet(true)
+	o.kickRender(true)
 }
 
 func (o *OverlayHost) executeMenuAction(act string) {
 	DispatchCommonMenuAction(o.ctrl, act, o.menuTargetKey, o.resetSingleCatToCorner, func(rawURL string) {
-		u := C.CString(rawURL)
-		C.meowDarwinOpenURL(u)
-		C.free(unsafe.Pointer(u))
+		withCString(rawURL, func(u *C.char) { C.meowDarwinOpenURL(u) })
 	})
 }
 
@@ -221,7 +220,5 @@ func (o *OverlayHost) popupMenu(fromStatusItem bool) {
 		items = BuildCatContextMenuItems(snap, o.menuTargetKey)
 	}
 	jb, _ := json.Marshal(items)
-	cs := C.CString(string(jb))
-	C.meowDarwinShowContextMenu(cs, boolToCInt(fromStatusItem))
-	C.free(unsafe.Pointer(cs))
+	withCString(string(jb), func(cs *C.char) { C.meowDarwinShowContextMenu(cs, boolToCInt(fromStatusItem)) })
 }

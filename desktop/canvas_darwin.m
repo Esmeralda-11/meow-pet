@@ -176,23 +176,30 @@ static CALayer *meowMakeSublayer(CALayer *parent, BOOL trilinear) {
 
 @end
 
-void *meowCreateOverlayPanel(uint32_t winID, double x, double y, double w, double h, void **outCanvasView) {
+void *meowAllocTransparentPanel(double x, double y, double w, double h, int isHUD) {
     NSRect rect = NSMakeRect((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)h);
     NSWindowStyleMask mask = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
     MeowOverlayPanel *panel = [[MeowOverlayPanel alloc] initWithContentRect:rect styleMask:mask backing:NSBackingStoreBuffered defer:NO];
     panel.opaque = NO;
     panel.backgroundColor = [NSColor clearColor];
     panel.hasShadow = NO;
-    panel.level = NSFloatingWindowLevel;
+    panel.level = isHUD ? (NSFloatingWindowLevel + 1) : NSFloatingWindowLevel;
     panel.hidesOnDeactivate = NO;
     panel.releasedWhenClosed = NO;
     panel.ignoresMouseEvents = YES;
-    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
-                               NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
-    MeowCanvasView *cv = [[MeowCanvasView alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, rect.size.height) winID:winID];
+    NSWindowCollectionBehavior beh = NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+    panel.collectionBehavior = isHUD ? beh : (beh | NSWindowCollectionBehaviorStationary);
+    return (__bridge_retained void *)panel;
+}
+
+void *meowCreateOverlayPanel(uint32_t winID, double x, double y, double w, double h, void **outCanvasView) {
+    void *raw = meowAllocTransparentPanel(x, y, w, h, 0);
+    NSPanel *panel = (__bridge NSPanel *)raw;
+    MeowCanvasView *cv = [[MeowCanvasView alloc] initWithFrame:NSMakeRect(0, 0, (CGFloat)w, (CGFloat)h) winID:winID];
     panel.contentView = cv;
     if (outCanvasView) *outCanvasView = (__bridge_retained void *)cv;
-    return (__bridge_retained void *)panel;
+    return raw;
 }
 
 void meowUpdateCanvasView(void *canvasViewPtr, const MeowActorLayerDesc *actor, const MeowParticleDesc *particles, int particleCount, double backingScale) {

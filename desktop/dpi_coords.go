@@ -1,9 +1,6 @@
 package main
 
-import (
-	"math"
-	"strings"
-)
+import "math"
 
 func sanitizeDPIScale(dpi float64) float64 {
 	if !isFiniteFloat(dpi) || dpi <= 0 {
@@ -86,7 +83,7 @@ var excludedPerchWindowClasses = map[string]bool{
 }
 
 func isExcludedPerchWindowClass(cls string) bool {
-	return excludedPerchWindowClasses[strings.ToLower(trimStr(cls))]
+	return excludedPerchWindowClasses[lowerTrim(cls)]
 }
 
 func computeLogicalWindowTopBar(winL, winT, winR, winB, monL, monT, monR, monB int32, dpi float64) ActiveWindowTopBar {

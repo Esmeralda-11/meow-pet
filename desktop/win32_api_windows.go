@@ -18,16 +18,19 @@ import (
 )
 
 var (
-	user32, gdi32, kernel32 = windows.NewLazySystemDLL("user32.dll"), windows.NewLazySystemDLL("gdi32.dll"), windows.NewLazySystemDLL("kernel32.dll")
-	shell32, shcore         = windows.NewLazySystemDLL("shell32.dll"), windows.NewLazySystemDLL("shcore.dll")
-	advapi32, dwmapi        = windows.NewLazySystemDLL("advapi32.dll"), windows.NewLazySystemDLL("dwmapi.dll")
+	user32   = windows.NewLazySystemDLL("user32.dll")
+	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
+	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	shell32  = windows.NewLazySystemDLL("shell32.dll")
+	shcore   = windows.NewLazySystemDLL("shcore.dll")
+	advapi32 = windows.NewLazySystemDLL("advapi32.dll")
+	dwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
+)
 
+var (
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
 	procGetDpiForSystem               = user32.NewProc("GetDpiForSystem")
-	procSetProcessDpiAwareness        = shcore.NewProc("SetProcessDpiAwareness")
-	procGetDpiForMonitor              = shcore.NewProc("GetDpiForMonitor")
-	procGetDeviceCaps                 = gdi32.NewProc("GetDeviceCaps")
 	procRegisterClassExW              = user32.NewProc("RegisterClassExW")
 	procRegisterWindowMessageW        = user32.NewProc("RegisterWindowMessageW")
 	procCreateWindowExW               = user32.NewProc("CreateWindowExW")
@@ -75,20 +78,29 @@ var (
 	procGetDC                         = user32.NewProc("GetDC")
 	procReleaseDC                     = user32.NewProc("ReleaseDC")
 	procDrawTextW                     = user32.NewProc("DrawTextW")
-	procCreateCompatibleDC            = gdi32.NewProc("CreateCompatibleDC")
-	procDeleteDC                      = gdi32.NewProc("DeleteDC")
-	procCreateDIBSection              = gdi32.NewProc("CreateDIBSection")
-	procSelectObject                  = gdi32.NewProc("SelectObject")
-	procDeleteObject                  = gdi32.NewProc("DeleteObject")
-	procCreateFontW                   = gdi32.NewProc("CreateFontW")
-	procGetTextFaceW                  = gdi32.NewProc("GetTextFaceW")
-	procSetBkMode                     = gdi32.NewProc("SetBkMode")
-	procSetTextColor                  = gdi32.NewProc("SetTextColor")
-	procGetModuleHandleW              = kernel32.NewProc("GetModuleHandleW")
-	procShellNotifyIconW              = shell32.NewProc("Shell_NotifyIconW")
-	procShellExecuteW                 = shell32.NewProc("ShellExecuteW")
-	procRegGetValueW                  = advapi32.NewProc("RegGetValueW")
-	procDwmGetWindowAttribute         = dwmapi.NewProc("DwmGetWindowAttribute")
+)
+
+var (
+	procGetDeviceCaps      = gdi32.NewProc("GetDeviceCaps")
+	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
+	procDeleteDC           = gdi32.NewProc("DeleteDC")
+	procCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
+	procSelectObject       = gdi32.NewProc("SelectObject")
+	procDeleteObject       = gdi32.NewProc("DeleteObject")
+	procCreateFontW        = gdi32.NewProc("CreateFontW")
+	procGetTextFaceW       = gdi32.NewProc("GetTextFaceW")
+	procSetBkMode          = gdi32.NewProc("SetBkMode")
+	procSetTextColor       = gdi32.NewProc("SetTextColor")
+)
+
+var (
+	procSetProcessDpiAwareness = shcore.NewProc("SetProcessDpiAwareness")
+	procGetDpiForMonitor       = shcore.NewProc("GetDpiForMonitor")
+	procGetModuleHandleW       = kernel32.NewProc("GetModuleHandleW")
+	procShellNotifyIconW       = shell32.NewProc("Shell_NotifyIconW")
+	procShellExecuteW          = shell32.NewProc("ShellExecuteW")
+	procRegGetValueW           = advapi32.NewProc("RegGetValueW")
+	procDwmGetWindowAttribute  = dwmapi.NewProc("DwmGetWindowAttribute")
 )
 
 const (
@@ -213,13 +225,18 @@ func createOverlayPopupWindow(
 	return hwnd, err
 }
 
-func newDIBSurface(w, h int) *dibSurface {
-	w, h = clampInt(w, 1, maxOverlayCanvasSide), clampInt(h, 1, maxOverlayCanvasSide)
+func createScreenMemDC() uintptr {
 	screenDC, _, _ := procGetDC.Call(0)
 	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
 	if screenDC != 0 {
 		procReleaseDC.Call(0, screenDC)
 	}
+	return memDC
+}
+
+func newDIBSurface(w, h int) *dibSurface {
+	w, h = clampInt(w, 1, maxOverlayCanvasSide), clampInt(h, 1, maxOverlayCanvasSide)
+	memDC := createScreenMemDC()
 	if memDC == 0 {
 		return nil
 	}
@@ -326,11 +343,7 @@ func createUIFont(heightPx, weight int) uintptr {
 		if procGetTextFaceW.Find() != nil {
 			return hFont
 		}
-		screenDC, _, _ := procGetDC.Call(0)
-		memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
-		if screenDC != 0 {
-			procReleaseDC.Call(0, screenDC)
-		}
+		memDC := createScreenMemDC()
 		if memDC == 0 {
 			return hFont
 		}
@@ -375,6 +388,43 @@ func getCursorScreenPos() (winPoint, bool) {
 	ret, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	runtime.KeepAlive(&pt)
 	return pt, ret != 0
+}
+
+func defWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return ret
+}
+
+func getActiveOverlay() *OverlayHost {
+	activeOverlayMu.Lock()
+	o := activeOverlay
+	activeOverlayMu.Unlock()
+	return o
+}
+
+func setWinClickThrough(hwnd uintptr, ct bool) {
+	ex, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+	if ct {
+		ex |= wsExTransparent
+	} else {
+		ex &^= wsExTransparent
+	}
+	procSetWindowLongPtrW.Call(hwnd, gwlExStyle, ex)
+}
+
+func isWinPerchExcluded(hwnd uintptr) bool {
+	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+	return (exStyle&wsExToolWindow) != 0 || isExcludedPerchWindowClass(getWindowClassName(hwnd))
+}
+
+func getWindowPID(hwnd uintptr) uint32 {
+	if hwnd == 0 || procGetWindowThreadProcessId.Find() != nil {
+		return 0
+	}
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	runtime.KeepAlive(&pid)
+	return pid
 }
 
 func nowSeconds() float64 { return float64(time.Now().UnixNano()) / 1e9 }

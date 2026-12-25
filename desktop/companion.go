@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -32,13 +33,13 @@ const (
 )
 
 type AgentSessionSlot struct {
-	SourceKey, ClientID, RawSource, HostBundleID, TermProgram        string
-	Status, AlertLevel, Badge, SpeechTitle, SpeechText, ThinkingText string
-	HostPID                                                          int
-	Priority                                                         CompanionPriority
-	EnteredAt, UpdatedAt, ExpiresAt                                  time.Time
-	EventSeq                                                         uint64
-	Dismissed                                                        bool
+	SourceKey, ClientID, RawSource, HostBundleID, TermProgram                     string
+	Status, AlertLevel, Badge, SpeechTitle, SpeechText, ThinkingText, AttnToolKey string
+	HostPID                                                                       int
+	Priority                                                                      CompanionPriority
+	EnteredAt, UpdatedAt, ExpiresAt                                               time.Time
+	EventSeq                                                                      uint64
+	Dismissed                                                                     bool
 }
 
 type AttentionCardState struct {
@@ -69,9 +70,11 @@ type CompanionSnapshot struct {
 }
 
 type pendingRiskyGate struct {
-	ev      PetEvent
-	summary string
-	dueAt   time.Time
+	ev        PetEvent
+	sourceKey string
+	summary   string
+	alertLvl  string
+	dueAt     time.Time
 }
 
 type CompanionHub struct {
@@ -129,7 +132,7 @@ func (h *CompanionHub) changedLocked(now time.Time, soundEnabled bool) (Companio
 
 func resetSlotIdle(s *AgentSessionSlot, dismissed bool) {
 	s.Priority, s.Status, s.Badge, s.AlertLevel = PrioIdle, "IDLE", "待命", "normal"
-	s.SpeechTitle, s.SpeechText, s.ThinkingText = "", "", ""
+	s.SpeechTitle, s.SpeechText, s.ThinkingText, s.AttnToolKey = "", "", "", ""
 	s.Dismissed, s.ExpiresAt = dismissed, time.Time{}
 }
 
@@ -165,19 +168,33 @@ func (h *CompanionHub) IngestEvent(ev PetEvent, companionEnabled, soundEnabled b
 	rawSrc, clientID, sourceKey := resolveEventSource(ev)
 	h.expireLocked(now)
 	h.lastClientSource = firstNonEmpty(rawSrc, h.lastClientSource)
-	evLow := strings.ToLower(trimStr(ev.Event))
+	evLow := lowerTrim(ev.Event)
+	if inTokenSet(evLow, "|pretooluse|posttooluse|beforemcpexecution|aftermcpexecution|") &&
+		strings.Contains(lowerTrim(ev.ToolName), "meow_pet_notify") {
+		return h.unchangedLocked()
+	}
+	args := extractToolArgsMap(ev)
+	toolKey := firstNonEmpty(args["toolId"], lowerTrim(ev.ToolName))
+	isFreshTurn := evLow == "userpromptsubmit" || evLow == "sessionstart" ||
+		(evLow == "preinvocation" && (args["invocationNum"] == "" || args["invocationNum"] == "0"))
+	if sourceKey != clientID && (evLow == "userpromptsubmit" || (evLow == "preinvocation" && args["invocationNum"] == "0")) {
+		if root := h.slots[clientID]; root != nil && root.Priority == PrioAttention {
+			resetSlotIdle(root, false)
+		}
+	}
 	isDoneHook := isCompletionHookEvent(evLow)
-	if isDoneHook {
-		delete(h.pendingRisky, sourceKey)
+	if isFreshTurn || inTokenSet(evLow, "|stop|sessionend|postinvocation|") {
+		h.clearPendingLocked(sourceKey, "")
+	} else if isDoneHook {
+		h.clearPendingLocked(sourceKey, toolKey)
 	}
 	isAttn, alertLvl := classifyProtocolAttention(ev)
-	if !isAttn && (evLow == "beforeshellexecution" || evLow == "beforemcpexecution") {
-		if cmd := extractCommandFromEvent(ev); isHighRiskCommand(cmd) {
-			sum := trimStr(ev.Text)
-			if sum == "" || sum == "在跑命令…" {
-				sum = formatCommandPrompt(cmd)
+	if !isAttn && inTokenSet(evLow, "|beforeshellexecution|beforemcpexecution|pretooluse|") {
+		if lvl, sum := classifyDelayedApprovalGate(evLow, ev, args); lvl != "" {
+			gk := sourceKey + "#" + firstNonEmpty(toolKey, "default")
+			if cur, ok := h.pendingRisky[gk]; !ok || cur.alertLvl != "terracotta" || lvl == "terracotta" {
+				h.pendingRisky[gk] = pendingRiskyGate{ev: ev, sourceKey: sourceKey, summary: sum, alertLvl: lvl, dueAt: now.Add(h.riskyDelay)}
 			}
-			h.pendingRisky[sourceKey] = pendingRiskyGate{ev: ev, summary: sum, dueAt: now.Add(h.riskyDelay)}
 		}
 	}
 	slot := h.ensureSlotLocked(sourceKey, clientID, rawSrc)
@@ -186,8 +203,13 @@ func (h *CompanionHub) IngestEvent(ev PetEvent, companionEnabled, soundEnabled b
 	}
 	slot.HostBundleID, slot.TermProgram = firstNonEmpty(ev.HostBundleID, slot.HostBundleID), firstNonEmpty(ev.TermProgram, slot.TermProgram)
 	if isAttn {
-		delete(h.pendingRisky, sourceKey)
+		h.clearPendingLocked(sourceKey, toolKey)
 		h.applyAttentionLocked(slot, ev, alertLvl, "", now)
+		if evLow == "pretooluse" {
+			slot.AttnToolKey = toolKey
+		} else {
+			slot.AttnToolKey = ""
+		}
 		return h.changedLocked(now, soundEnabled)
 	}
 	hasExplicitSt := trimStr(ev.Status) != ""
@@ -195,13 +217,15 @@ func (h *CompanionHub) IngestEvent(ev PetEvent, companionEnabled, soundEnabled b
 	if hasExplicitSt {
 		normSt = normalizeStatus(ev.Status)
 	}
-	canClearAttn := isDoneHook || (hasExplicitSt && normSt != "ATTENTION") ||
-		evLow == "pretooluse" || evLow == "preinvocation" || evLow == "userpromptsubmit"
+	toolMatch := slot.AttnToolKey == "" || toolKey == "" || toolKey == slot.AttnToolKey
+	canClearAttn := (hasExplicitSt && normSt != "ATTENTION") || isFreshTurn ||
+		inTokenSet(evLow, "|stop|sessionend|postinvocation|") ||
+		(isDoneHook && toolMatch) || (evLow == "pretooluse" && slot.AttnToolKey == "")
 	if slot.Priority == PrioAttention && !slot.Dismissed && !canClearAttn {
 		return h.unchangedLocked()
 	}
 	h.seq++
-	slot.Dismissed, slot.UpdatedAt, slot.EventSeq = false, now, h.seq
+	slot.Dismissed, slot.UpdatedAt, slot.EventSeq, slot.AttnToolKey = false, now, h.seq, ""
 	slot.AlertLevel, slot.SpeechTitle = "normal", ""
 	effText, explicitBadge, th := firstNonEmpty(ev.Text, autoText), trimStr(ev.Badge), trimStr(ev.ThinkingText)
 	if normSt == "IDLE" || normSt == "WAITING" {
@@ -310,7 +334,8 @@ func (h *CompanionHub) Advance(now time.Time, companionEnabled, soundEnabled boo
 			delete(h.pendingRisky, k)
 			if companionEnabled {
 				rawSrc, cid, sk := resolveEventSource(g.ev)
-				h.applyAttentionLocked(h.ensureSlotLocked(sk, cid, firstNonEmpty(rawSrc, cid)), g.ev, "terracotta", g.summary, now)
+				lvl := firstNonEmpty(g.alertLvl, "terracotta")
+				h.applyAttentionLocked(h.ensureSlotLocked(sk, cid, firstNonEmpty(rawSrc, cid)), g.ev, lvl, g.summary, now)
 				promoted = true
 			}
 		}
@@ -324,8 +349,20 @@ func (h *CompanionHub) Advance(now time.Time, companionEnabled, soundEnabled boo
 	return h.changedLocked(now, soundEnabled)
 }
 
+func (h *CompanionHub) clearPendingLocked(sourceKey, toolKey string) {
+	if toolKey != "" {
+		delete(h.pendingRisky, sourceKey+"#"+toolKey)
+		return
+	}
+	for k, g := range h.pendingRisky {
+		if g.sourceKey == sourceKey {
+			delete(h.pendingRisky, k)
+		}
+	}
+}
+
 func (h *CompanionHub) applyAttentionLocked(slot *AgentSessionSlot, ev PetEvent, alertLvl, overrideSum string, now time.Time) {
-	wasActive := slot.Priority == PrioAttention && !slot.Dismissed && slotUnexpired(slot, now)
+	wasActive, args := slot.Priority == PrioAttention && !slot.Dismissed && slotUnexpired(slot, now), extractToolArgsMap(ev)
 	h.seq++
 	if !wasActive {
 		slot.EnteredAt = now
@@ -340,11 +377,15 @@ func (h *CompanionHub) applyAttentionLocked(slot *AgentSessionSlot, ev PetEvent,
 	}
 	slot.UpdatedAt, slot.Dismissed, slot.Status, slot.Priority = now, false, "ATTENTION", PrioAttention
 	slot.Badge, slot.SpeechTitle = firstNonEmpty(ev.Badge, "待确认"), companionClientTitle(slot.ClientID)+" · 待确认"
-	toolHint := ""
-	if tn := trimStr(ev.ToolName); tn != "" {
+	toolHint, argPrompt := "", ""
+	if inTokenSet(ev.ToolName, questionTools) || lowerTrim(ev.NotificationType) == "elicitation_dialog" {
+		toolHint, argPrompt = "等待你回答问题后继续", args["prompt"]
+	} else if isPlanApprovalTool(ev.ToolName, args) {
+		toolHint, argPrompt = "等待你审批方案后继续", args["prompt"]
+	} else if tn := trimStr(ev.ToolName); tn != "" {
 		toolHint = "等待授权工具：" + clipCompanionRunes(tn, 24)
 	}
-	sum := firstNonEmpty(overrideSum, ev.Text, formatCommandPrompt(extractCommandFromEvent(ev)), toolHint, "等待你在终端或编辑器中确认操作")
+	sum := firstNonEmpty(overrideSum, ev.Text, argPrompt, formatCommandPrompt(extractCommandFromArgs(args)), toolHint, "等待你在终端或编辑器中确认操作")
 	slot.SpeechText, slot.ThinkingText, slot.ExpiresAt = clipCompanionRunes(sum, 120), trimStr(ev.ThinkingText), now.Add(ttlAttention)
 }
 
@@ -457,12 +498,17 @@ func containsAnySub(s string, subs ...string) bool {
 	return false
 }
 
+func inTokenSet(raw, set string) bool {
+	s := lowerTrim(raw)
+	return s != "" && strings.Contains(set, "|"+s+"|")
+}
+
 func isCompletionHookEvent(evLow string) bool {
-	return evLow != "" && strings.Contains("|posttooluse|posttoolusefailure|aftershellexecution|aftermcpexecution|postinvocation|stop|sessionend|", "|"+evLow+"|")
+	return inTokenSet(evLow, "|posttooluse|posttoolusefailure|aftershellexecution|aftermcpexecution|postinvocation|stop|sessionend|")
 }
 
 func normalizeCompanionClientID(raw string) string {
-	switch s := strings.ToLower(trimStr(raw)); s {
+	switch s := lowerTrim(raw); s {
 	case "":
 		return "hook"
 	case "claude", "claude_code", "claude code":
@@ -482,22 +528,89 @@ func companionClientTitle(clientID string) string {
 	return "AI 助手"
 }
 
+const (
+	questionTools  = "|ask_question|askuserquestion|ask_user_question|ask_user|request_user_input|"
+	planTools      = "|exitplanmode|exit_plan_mode|"
+	fastWriteTools = "|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|write|edit|notebookedit|"
+)
+
+func isAttentionStatus(st string) bool {
+	return inTokenSet(st, "|attention|waiting_user|approval_required|")
+}
+
+func isPlanApprovalTool(toolName string, args map[string]string) bool {
+	return inTokenSet(toolName, planTools) ||
+		strings.EqualFold(args["requestFeedback"], "true") ||
+		(lowerTrim(toolName) == "notify_user" && strings.EqualFold(args["blockedOnUser"], "true"))
+}
+
 func classifyProtocolAttention(ev PetEvent) (bool, string) {
-	evName, nt, st := trimStr(ev.Event), trimStr(ev.NotificationType), strings.ToUpper(trimStr(ev.Status))
-	if !strings.EqualFold(evName, "PermissionRequest") &&
-		!(strings.EqualFold(evName, "Notification") && strings.EqualFold(nt, "permission_prompt")) &&
-		st != "ATTENTION" && st != "WAITING_USER" && st != "APPROVAL_REQUIRED" {
+	evLow, args := lowerTrim(ev.Event), extractToolArgsMap(ev)
+	isNotif := evLow == "notification" && inTokenSet(ev.NotificationType, "|permission_prompt|elicitation_dialog|")
+	isPre := evLow == "pretooluse" && (inTokenSet(ev.ToolName, questionTools) || isPlanApprovalTool(ev.ToolName, args))
+	if evLow != "permissionrequest" && !isNotif && !isPre && !isAttentionStatus(ev.Status) {
 		return false, ""
 	}
-	if strings.EqualFold(trimStr(ev.AlertLevel), "terracotta") || isHighRiskCommand(extractCommandFromEvent(ev)) {
+	if lowerTrim(ev.AlertLevel) == "terracotta" || isHighRiskCommand(extractCommandFromArgs(args)) {
 		return true, "terracotta"
 	}
 	return true, "amber"
 }
 
-func extractCommandFromEvent(ev PetEvent) string {
+func classifyDelayedApprovalGate(evLow string, ev PetEvent, args map[string]string) (string, string) {
+	cmd := extractCommandFromArgs(args)
+	if isHighRiskCommand(cmd) {
+		sum := trimStr(ev.Text)
+		if sum == "" || sum == "在跑命令…" {
+			sum = formatCommandPrompt(cmd)
+		}
+		return "terracotta", sum
+	}
+	if evLow != "pretooluse" {
+		return "", ""
+	}
+	if inTokenSet(ev.ToolName, fastWriteTools) {
+		if p := trimStr(args["path"]); p != "" {
+			return "amber", "等待批准修改：" + clipCompanionRunes(filepath.Base(p), 22)
+		}
+		return "amber", "等待批准修改文件"
+	}
+	if hasCommandToken(cmd, approvalLikelyCmdTokens) {
+		return "amber", formatCommandPrompt(cmd)
+	}
+	return "", ""
+}
+
+func hasCommandToken(raw string, tokens []string) bool {
+	low := lowerTrim(raw)
+	if low == "" {
+		return false
+	}
+	isSep := func(b byte) bool { return strings.IndexByte(" \t\n;&|(\"'/", b) >= 0 }
+	for _, tok := range tokens {
+		for off := 0; off < len(low); {
+			i := strings.Index(low[off:], tok)
+			if i < 0 {
+				break
+			}
+			pos := off + i
+			end := pos + len(tok)
+			if (pos == 0 || isSep(low[pos-1])) && (tok[len(tok)-1] == ' ' || end == len(low) || isSep(low[end])) {
+				return true
+			}
+			off = pos + 1
+		}
+	}
+	return false
+}
+
+func extractToolArgsMap(ev PetEvent) map[string]string {
 	var m map[string]string
 	_ = json.Unmarshal(ev.ToolArgs, &m)
+	return m
+}
+
+func extractCommandFromArgs(m map[string]string) string {
 	for _, k := range [4]string{"command", "cmd", "commandLine", "CommandLine"} {
 		if v := trimStr(m[k]); v != "" {
 			return v
@@ -513,19 +626,17 @@ func formatCommandPrompt(cmd string) string {
 	return "请求执行：" + clipCompanionRunes(cmd, 32)
 }
 
-var highRiskCmdTokens = []string{
-	"rm -rf", "rm -fr", "rm -r /", "sudo ", "sudo\t",
-	"git push --force", "git push -f", "git reset --hard", "git clean -fd", "git branch -d",
-	"chmod ", "chown ", "mkfs", "dd if=", "del /s", "rmdir /s", "remove-item -recurse",
-	"> /etc/", ">> /etc/", "/system/", "c:\\windows\\",
-}
+var (
+	highRiskCmdTokens       = strings.Split("rm -rf|rm -fr|rm -r /|sudo |sudo\t|git push --force|git push -f|git reset --hard|git clean -fd|git branch -d|chmod |chown |mkfs|dd if=|del /s|rmdir /s|remove-item -recurse|> /etc/|>> /etc/|/system/|c:\\windows\\", "|")
+	approvalLikelyCmdTokens = strings.Split("rm |mv |cp |git push|git reset|git clean|launchctl |osascript |defaults write|kill ", "|")
+)
 
 func isHighRiskCommand(raw string) bool {
-	return containsAnySub(strings.ToLower(trimStr(raw)), highRiskCmdTokens...)
+	return containsAnySub(lowerTrim(raw), highRiskCmdTokens...)
 }
 
 func mapToolAndEventToCompanion(evName, toolName, explicitText string) (string, string) {
-	tn, evLow, txt := strings.ToLower(trimStr(toolName)), strings.ToLower(trimStr(evName)), trimStr(explicitText)
+	tn, evLow, txt := lowerTrim(toolName), lowerTrim(evName), trimStr(explicitText)
 	switch evLow {
 	case "posttoolusefailure":
 		return "ERROR", "工具执行遇到异常"

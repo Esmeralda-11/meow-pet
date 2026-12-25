@@ -8,24 +8,38 @@ import (
 	"math"
 	"net/http"
 	"sort"
-	"strings"
 )
 
 type workshopImageInput struct {
 	ImageBase64, PNGBase64, ImageDataURL, DataURL string
 }
 
-func (in workshopImageInput) decode() (*image.NRGBA, error) {
-	return decodeNRGBAFromBase64(firstNonEmpty(in.ImageBase64, in.PNGBase64, in.ImageDataURL, in.DataURL))
+func (in workshopImageInput) decodeOrWrite(w http.ResponseWriter) (*image.NRGBA, bool) {
+	im, err := decodeNRGBAFromBase64(firstNonEmpty(in.ImageBase64, in.PNGBase64, in.ImageDataURL, in.DataURL))
+	if err != nil {
+		writeWorkshopError(w, err)
+		return nil, false
+	}
+	return im, true
+}
+
+func encodePNGOr500(w http.ResponseWriter, im image.Image) (string, bool) {
+	u, err := encodePNGDataURL(im)
+	if err != nil {
+		writeErr500(w, err)
+		return "", false
+	}
+	return u, true
 }
 
 func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request, p string) bool {
+	ctrl, st := b.controller, b.controller.Store()
 	if r.Method == http.MethodGet && p == "/api/workshop/cat-poses" {
 		q := r.URL.Query()
-		if res, err := b.controller.Store().ReadCatPosesWithAnchors(trimStr(q.Get("packId")), trimStr(q.Get("variantId"))); err != nil {
+		if res, err := st.ReadCatPosesWithAnchors(trimStr(q.Get("packId")), trimStr(q.Get("variantId"))); err != nil {
 			writeWorkshopError(w, err)
 		} else {
-			writeJSON(w, http.StatusOK, res)
+			writeOK(w, res)
 		}
 		return true
 	}
@@ -53,9 +67,8 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		if !b.decodeReq(w, r, &in) {
 			return true
 		}
-		im, err := in.decode()
-		if err != nil {
-			writeWorkshopError(w, err)
+		im, ok := in.decodeOrWrite(w)
+		if !ok {
 			return true
 		}
 		normBatchIdx := NormalizeBatchIndex(in.BatchIndex)
@@ -78,9 +91,8 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		anchors := make(map[string]FootAnchor, len(cells))
 		poseImgs := make(map[string]*image.NRGBA, len(cells))
 		for i, cell := range cells {
-			durl, err := encodePNGDataURL(cell)
-			if err != nil {
-				writeJSONError(w, http.StatusInternalServerError, err.Error())
+			durl, ok := encodePNGOr500(w, cell)
+			if !ok {
 				return true
 			}
 			key, slotName, label := fmt.Sprintf("cell_%d", i), fmt.Sprintf("格%d", i+1), fmt.Sprintf("动作 %d", i+1)
@@ -95,8 +107,8 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			anchors[ck], poseImgs[ck] = anc, cell
 			outCells[i] = BatchSliceCell{Slot: slotName, Key: key, Label: label, PreviewBase64: durl, FootY: anc.FootY, FootL: anc.FootL, FootR: anc.FootR}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "batchIndex": batchIdx, "cols": cols, "rows": rows,
+		writeOKMap(w, jsonMap{
+			"batchIndex": batchIdx, "cols": cols, "rows": rows,
 			"hadAlpha": hadAlpha, "bgStripped": stripped, "dominantColor": domHex,
 			"cells": outCells, "anchors": anchors, "walkWarning": DetectWalkWarningFromMap(poseImgs),
 		})
@@ -133,7 +145,7 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			addPair(key, item.ImageBase64)
 		}
 		if len(orderedKeys) == 0 {
-			writeJSONError(w, http.StatusBadRequest, "请至少传入 1 张动作帧")
+			writeBadReq(w, "请至少传入 1 张动作帧")
 			return true
 		}
 		poseMap := make(map[string]*image.NRGBA, len(orderedKeys))
@@ -151,9 +163,8 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		outAnchors := make(map[string]FootAnchor, len(orderedKeys))
 		canonImgs := make(map[string]*image.NRGBA, len(orderedKeys))
 		for _, key := range orderedKeys {
-			durl, err := encodePNGDataURL(normImgs[key])
-			if err != nil {
-				writeJSONError(w, http.StatusInternalServerError, err.Error())
+			durl, ok := encodePNGOr500(w, normImgs[key])
+			if !ok {
 				return true
 			}
 			sc, anc := math.Round(scales[key]*10000.0)/10000.0, ComputeImageFootAnchor(normImgs[key])
@@ -167,8 +178,8 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 				}
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "frames": outFrames, "scales": outScales,
+		writeOKMap(w, jsonMap{
+			"frames": outFrames, "scales": outScales,
 			"anchors": outAnchors, "walkWarning": DetectWalkWarningFromMap(canonImgs),
 		})
 
@@ -177,9 +188,8 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		if !b.decodeReq(w, r, &in) {
 			return true
 		}
-		im, err := in.decode()
-		if err != nil {
-			writeWorkshopError(w, err)
+		im, ok := in.decodeOrWrite(w)
+		if !ok {
 			return true
 		}
 		aligned, hadAlpha, stripped, domHex, sc, err := prepareSingleCatIdleCell(im, false)
@@ -187,14 +197,13 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			writeWorkshopError(w, err)
 			return true
 		}
-		durl, err := encodePNGDataURL(aligned)
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
+		durl, ok := encodePNGOr500(w, aligned)
+		if !ok {
 			return true
 		}
 		anc := ComputeImageFootAnchor(aligned)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "hadAlpha": hadAlpha, "bgStripped": stripped, "dominantColor": domHex,
+		writeOKMap(w, jsonMap{
+			"hadAlpha": hadAlpha, "bgStripped": stripped, "dominantColor": domHex,
 			"previewUrl": durl, "width": aligned.Bounds().Dx(), "height": aligned.Bounds().Dy(),
 			"scaleApplied": sc, "anchor": anc,
 			"footY": anc.FootY, "footL": anc.FootL, "footR": anc.FootR, "walkWarning": "",
@@ -208,12 +217,12 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		if !b.decodeReq(w, r, &in) {
 			return true
 		}
-		im, err := in.decode()
-		if err != nil {
-			writeWorkshopError(w, err)
+		im, ok := in.decodeOrWrite(w)
+		if !ok {
 			return true
 		}
 		var outImg *image.NRGBA
+		var err error
 		if in.NormalizeCell {
 			if outImg, err = normalizePoseCell192x208(im); err != nil {
 				writeWorkshopError(w, err)
@@ -222,27 +231,24 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 		} else {
 			outImg, _, _, _, _ = StripSolidBackground(im)
 		}
-		durl, err := encodePNGDataURL(outImg)
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
-			return true
+		if durl, ok := encodePNGOr500(w, outImg); ok {
+			writeOKMap(w, jsonMap{"dataUrl": durl, "width": outImg.Bounds().Dx(), "height": outImg.Bounds().Dy()})
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dataUrl": durl, "width": outImg.Bounds().Dx(), "height": outImg.Bounds().Dy()})
 
 	case "/api/workshop/commit-batches":
 		var req CommitBatchesRequest
 		if b.decodeReq(w, r, &req) {
-			b.finishImportResult(w, req.Activate, func() (PetPack, PetVariant, error) { return b.controller.Store().CommitBatchesCat(req) })
+			b.finishImportResult(w, req.Activate, func() (PetPack, PetVariant, error) { return st.CommitBatchesCat(req) })
 		}
 	case "/api/workshop/import-cat":
 		var req ImportSingleCatRequest
 		if b.decodeReq(w, r, &req) {
-			b.finishImportResult(w, req.Activate, func() (PetPack, PetVariant, error) { return b.controller.Store().ImportSingleCat(req) })
+			b.finishImportResult(w, req.Activate, func() (PetPack, PetVariant, error) { return st.ImportSingleCat(req) })
 		}
 	case "/api/workshop/import":
 		var req ImportSpriteRequest
 		if b.decodeReq(w, r, &req) {
-			b.finishImportResult(w, req.Activate, func() (PetPack, PetVariant, error) { return b.controller.Store().ImportSpriteSheet(req) })
+			b.finishImportResult(w, req.Activate, func() (PetPack, PetVariant, error) { return st.ImportSpriteSheet(req) })
 		}
 	case "/api/workshop/pack/rename", "/api/workshop/pack/move", "/api/workshop/pack/delete":
 		var req PackManageRequest
@@ -250,35 +256,34 @@ func (b *BridgeServer) handleWorkshopAPI(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		if p == "/api/workshop/pack/move" {
-			moved, err := b.controller.Store().MoveVariant(req)
-			if err != nil {
-				writeJSONError(w, http.StatusBadRequest, err.Error())
+			if moved, err := st.MoveVariant(req); err != nil {
+				writeBadReq(w, err.Error())
 			} else {
-				b.controller.NotifyPackMoved(moved)
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot(), "moved": moved})
+				ctrl.NotifyPackMoved(moved)
+				writeOKMap(w, jsonMap{"packs": ctrl.PacksSnapshot(), "moved": moved})
 			}
 			return true
 		}
 		var err error
 		if p == "/api/workshop/pack/rename" {
-			err = b.controller.Store().RenamePack(req)
+			err = st.RenamePack(req)
 		} else {
-			err = b.controller.Store().DeleteVariant(req)
+			err = st.DeleteVariant(req)
 		}
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+			writeBadReq(w, err.Error())
 		} else {
 			if p == "/api/workshop/pack/delete" {
-				b.controller.NotifyPackMutated(req.PackID, req.VariantID)
+				ctrl.NotifyPackMutated(req.PackID, req.VariantID)
 			} else {
-				b.controller.NotifyPackMutated("", "")
+				ctrl.NotifyPackMutated("", "")
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot()})
+			writeOKMap(w, jsonMap{"packs": ctrl.PacksSnapshot()})
 		}
 	case "/api/workshop/pack/restore-dahei":
-		packs := b.controller.Store().RestoreDahei()
-		b.controller.NotifyPackMutated("dahei", "dahei")
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": packs})
+		packs := st.RestoreDahei()
+		ctrl.NotifyPackMutated("dahei", "dahei")
+		writeOKMap(w, jsonMap{"packs": packs})
 	default:
 		return false
 	}
@@ -295,7 +300,7 @@ func (b *BridgeServer) decodeReqBody(w http.ResponseWriter, r *http.Request, dst
 		return true
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "参数格式无效: "+err.Error())
+		writeBadReq(w, "参数格式无效: "+err.Error())
 		return false
 	}
 	return true
@@ -325,15 +330,15 @@ func (b *BridgeServer) finishPackMutation(w http.ResponseWriter, pack PetPack, v
 		nextCats := upsertPrimaryCatPlacement(cur.ActiveCats, pack.ID, variant.ID)
 		_, _ = b.controller.ApplySettingsPatch(PetSettingsPatch{ActiveCats: &nextCats, PetHidden: boolPtr(false)})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "packId": pack.ID, "variantId": variant.ID, "layout": variant.Layout,
+	writeOKMap(w, jsonMap{
+		"packId": pack.ID, "variantId": variant.ID, "layout": variant.Layout,
 		"pack": pack, "variant": variant, "packs": b.controller.PacksSnapshot(),
 	})
 }
 
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
-		if s := strings.TrimSpace(v); s != "" {
+		if s := trimStr(v); s != "" {
 			return s
 		}
 	}

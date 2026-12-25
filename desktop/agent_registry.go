@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -28,116 +29,111 @@ type HostActivationTargets struct {
 	DarwinBundleIDs, WindowsExes []string
 }
 
+type ss = []string
+
 var registeredAgents = []AgentSpec{
 	{
 		ID: "antigravity", DisplayName: "Antigravity", Mode: "plugin", WorkshopVisible: true,
-		DarwinApps:      []string{"Antigravity.app"},
-		WindowsRelPaths: []string{"Programs/Antigravity/Antigravity.exe", "Antigravity/Antigravity.exe"},
-		ConfigDirs:      []string{".gemini/config/plugins", ".gemini/antigravity"},
+		DarwinApps:      ss{"Antigravity.app"},
+		WindowsRelPaths: ss{"Programs/Antigravity/Antigravity.exe", "Antigravity/Antigravity.exe"},
+		ConfigDirs:      ss{".gemini/config/plugins", ".gemini/antigravity"},
 		ConfigRelPath:   ".gemini/config/plugins/meow-pet",
-		DarwinBundleIDs: []string{"com.google.antigravity", "com.antigravity.app"},
-		WindowsExes:     []string{"Antigravity.exe"}, HostMatchTokens: []string{"antigravity"},
+		DarwinBundleIDs: ss{"com.google.antigravity", "com.antigravity.app"},
+		WindowsExes:     ss{"Antigravity.exe"}, HostMatchTokens: ss{"antigravity"},
 	},
 	{
 		ID: "claude-code", DisplayName: "Claude Code", Mode: "hook", WorkshopVisible: true, IsCLIAgent: true,
-		DarwinApps:      []string{"Claude.app"},
-		WindowsRelPaths: []string{"Programs/Claude/Claude.exe", "AnthropicClaude/claude.exe"},
-		ConfigDirs:      []string{".claude"}, ConfigRelPath: ".claude/settings.json",
-		DarwinBundleIDs: []string{"com.anthropic.claudefordesktop"},
-		WindowsExes:     []string{"Claude.exe"}, HostMatchTokens: []string{"claudefordesktop"},
+		DarwinApps:      ss{"Claude.app"},
+		WindowsRelPaths: ss{"Programs/Claude/Claude.exe", "AnthropicClaude/claude.exe"},
+		ConfigDirs:      ss{".claude"}, ConfigRelPath: ".claude/settings.json",
+		DarwinBundleIDs: ss{"com.anthropic.claudefordesktop"},
+		WindowsExes:     ss{"Claude.exe"}, HostMatchTokens: ss{"claudefordesktop"},
 	},
 	{
 		ID: "cursor", DisplayName: "Cursor", Mode: "mcp", WorkshopVisible: true,
-		DarwinApps:      []string{"Cursor.app"},
-		WindowsRelPaths: []string{"Programs/cursor/Cursor.exe", "cursor/Cursor.exe"},
-		ConfigDirs:      []string{".cursor"}, ConfigRelPath: ".cursor/mcp.json",
-		DarwinBundleIDs: []string{"com.todesktop.230313mzl4w4u92", "com.cursor.Cursor"},
-		WindowsExes:     []string{"Cursor.exe"}, HostMatchTokens: []string{"cursor", "230313mzl4w4u92"},
+		DarwinApps:      ss{"Cursor.app"},
+		WindowsRelPaths: ss{"Programs/cursor/Cursor.exe", "cursor/Cursor.exe"},
+		ConfigDirs:      ss{".cursor"}, ConfigRelPath: ".cursor/mcp.json",
+		DarwinBundleIDs: ss{"com.todesktop.230313mzl4w4u92", "com.cursor.Cursor"},
+		WindowsExes:     ss{"Cursor.exe"}, HostMatchTokens: ss{"cursor", "230313mzl4w4u92"},
 	},
 	{
 		ID: "opencode", DisplayName: "OpenCode", Mode: "mcp", WorkshopVisible: true, IsCLIAgent: true,
-		DarwinApps:      []string{"OpenCode.app"},
-		WindowsRelPaths: []string{"Programs/OpenCode/OpenCode.exe", "OpenCode/OpenCode.exe"},
-		ConfigDirs:      []string{".config/opencode", ".opencode"}, ConfigRelPath: ".config/opencode/opencode.json",
-		DarwinBundleIDs: []string{"ai.opencode.app"},
-		WindowsExes:     []string{"OpenCode.exe"}, HostMatchTokens: []string{"opencode"},
+		DarwinApps:      ss{"OpenCode.app"},
+		WindowsRelPaths: ss{"Programs/OpenCode/OpenCode.exe", "OpenCode/OpenCode.exe"},
+		ConfigDirs:      ss{".config/opencode", ".opencode"}, ConfigRelPath: ".config/opencode/opencode.json",
+		DarwinBundleIDs: ss{"ai.opencode.app"},
+		WindowsExes:     ss{"OpenCode.exe"}, HostMatchTokens: ss{"opencode"},
 	},
 	{
 		ID: "codex", DisplayName: "Codex", Mode: "mcp", WorkshopVisible: true, IsCLIAgent: true,
-		DarwinApps:      []string{"Codex.app"},
-		WindowsRelPaths: []string{"Programs/Codex/Codex.exe", "Codex/Codex.exe"},
-		ConfigDirs:      []string{".codex"}, ConfigRelPath: ".codex/config.toml",
-		DarwinBundleIDs: []string{"com.openai.codex"},
-		WindowsExes:     []string{"Codex.exe"}, HostMatchTokens: []string{"openai.codex"},
+		DarwinApps:      ss{"Codex.app"},
+		WindowsRelPaths: ss{"Programs/Codex/Codex.exe", "Codex/Codex.exe"},
+		ConfigDirs:      ss{".codex"}, ConfigRelPath: ".codex/config.toml",
+		DarwinBundleIDs: ss{"com.openai.codex"},
+		WindowsExes:     ss{"Codex.exe"}, HostMatchTokens: ss{"openai.codex"},
 	},
 	{
 		ID: "qoder", DisplayName: "Qoder", Mode: "mcp", WorkshopVisible: true,
-		DarwinApps:      []string{"Qoder.app"},
-		WindowsRelPaths: []string{"Programs/Qoder/Qoder.exe", "Qoder/Qoder.exe"},
-		ConfigDirs:      []string{".qoder"}, ConfigRelPath: ".qoder/mcp.json",
-		DarwinBundleIDs: []string{"com.qoder.app", "com.qoder.ide", "com.alibaba.qoder"},
-		WindowsExes:     []string{"Qoder.exe"}, HostMatchTokens: []string{"qoder"},
+		DarwinApps:      ss{"Qoder.app"},
+		WindowsRelPaths: ss{"Programs/Qoder/Qoder.exe", "Qoder/Qoder.exe"},
+		ConfigDirs:      ss{".qoder"}, ConfigRelPath: ".qoder/mcp.json",
+		DarwinBundleIDs: ss{"com.qoder.app", "com.qoder.ide", "com.alibaba.qoder"},
+		WindowsExes:     ss{"Qoder.exe"}, HostMatchTokens: ss{"qoder"},
 	},
 	{
 		ID: "workbuddy", DisplayName: "WorkBuddy", Mode: "mcp", WorkshopVisible: true,
-		DarwinApps:      []string{"WorkBuddy.app", "WorkBuddy AI.app"},
-		WindowsRelPaths: []string{"Programs/WorkBuddy/WorkBuddy.exe", "WorkBuddy/WorkBuddy.exe"},
-		ConfigDirs:      []string{".workbuddy"}, ConfigRelPath: ".workbuddy/mcp.json",
-		DarwinBundleIDs: []string{"com.tencent.workbuddy", "com.workbuddy.app"},
-		WindowsExes:     []string{"WorkBuddy.exe"}, HostMatchTokens: []string{"workbuddy"},
+		DarwinApps:      ss{"WorkBuddy.app", "WorkBuddy AI.app"},
+		WindowsRelPaths: ss{"Programs/WorkBuddy/WorkBuddy.exe", "WorkBuddy/WorkBuddy.exe"},
+		ConfigDirs:      ss{".workbuddy"}, ConfigRelPath: ".workbuddy/mcp.json",
+		DarwinBundleIDs: ss{"com.tencent.workbuddy", "com.workbuddy.app"},
+		WindowsExes:     ss{"WorkBuddy.exe"}, HostMatchTokens: ss{"workbuddy"},
 	},
 	{
 		ID: "doubao", DisplayName: "豆包", Mode: "guide", WorkshopVisible: true,
-		DarwinApps:      []string{"Doubao.app", "豆包.app"},
-		WindowsRelPaths: []string{"Doubao/Doubao.exe", "Doubao/Application/Doubao.exe"},
-		ConfigDirs:      []string{".doubao"},
-		DarwinBundleIDs: []string{"com.bot.pc.doubao", "com.bytedance.doubao"},
-		WindowsExes:     []string{"Doubao.exe"}, HostMatchTokens: []string{"doubao"},
+		DarwinApps:      ss{"Doubao.app", "豆包.app"},
+		WindowsRelPaths: ss{"Doubao/Doubao.exe", "Doubao/Application/Doubao.exe"},
+		ConfigDirs:      ss{".doubao"},
+		DarwinBundleIDs: ss{"com.bot.pc.doubao", "com.bytedance.doubao"},
+		WindowsExes:     ss{"Doubao.exe"}, HostMatchTokens: ss{"doubao"},
 	},
 }
 
 var terminalHostRules = []struct {
 	match           string
-	macIDs, winExes []string
+	macIDs, winExes ss
 }{
-	{"iterm", []string{"com.googlecode.iterm2"}, nil},
-	{"warp", []string{"dev.warp.Warp-Stable", "dev.warp.Warp"}, []string{"warp.exe"}},
-	{"apple_terminal", []string{"com.apple.Terminal"}, nil},
-	{"wezterm", []string{"com.github.wez.wezterm"}, []string{"wezterm-gui.exe"}},
-	{"ghostty", []string{"com.mitchellh.ghostty"}, nil},
-	{"alacritty", []string{"org.alacritty"}, []string{"alacritty.exe"}},
-	{"kitty", []string{"net.kovidgoyal.kitty"}, nil},
-	{"vscode", []string{"com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"}, []string{"Code.exe", "Code - Insiders.exe"}},
-	{"windowsterminal", nil, []string{"WindowsTerminal.exe", "wt.exe", "pwsh.exe", "cmd.exe"}},
-	{"terminal", []string{"com.apple.Terminal"}, nil},
-	{"pwsh", nil, []string{"WindowsTerminal.exe", "pwsh.exe", "powershell.exe", "wt.exe"}},
-	{"powershell", nil, []string{"WindowsTerminal.exe", "powershell.exe", "pwsh.exe", "wt.exe"}},
-	{"cmd", nil, []string{"WindowsTerminal.exe", "cmd.exe", "wt.exe"}},
+	{"iterm", ss{"com.googlecode.iterm2"}, nil},
+	{"warp", ss{"dev.warp.Warp-Stable", "dev.warp.Warp"}, ss{"warp.exe"}},
+	{"apple_terminal", ss{"com.apple.Terminal"}, nil},
+	{"wezterm", ss{"com.github.wez.wezterm"}, ss{"wezterm-gui.exe"}},
+	{"ghostty", ss{"com.mitchellh.ghostty"}, nil},
+	{"alacritty", ss{"org.alacritty"}, ss{"alacritty.exe"}},
+	{"kitty", ss{"net.kovidgoyal.kitty"}, nil},
+	{"vscode", ss{"com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"}, ss{"Code.exe", "Code - Insiders.exe"}},
+	{"windowsterminal", nil, ss{"WindowsTerminal.exe", "wt.exe", "pwsh.exe", "cmd.exe"}},
+	{"terminal", ss{"com.apple.Terminal"}, nil},
+	{"pwsh", nil, ss{"WindowsTerminal.exe", "pwsh.exe", "powershell.exe", "wt.exe"}},
+	{"powershell", nil, ss{"WindowsTerminal.exe", "powershell.exe", "pwsh.exe", "wt.exe"}},
+	{"cmd", nil, ss{"WindowsTerminal.exe", "cmd.exe", "wt.exe"}},
 }
 
-var cliFallbackDarwinBundleIDs = []string{
+var cliFallbackDarwinBundleIDs = ss{
 	"com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
 	"com.github.wez.wezterm", "com.apple.Terminal", "com.microsoft.VSCode",
 	"com.todesktop.230313mzl4w4u92", "com.google.antigravity", "com.qoder.ide",
 }
 
-var cliFallbackWindowsExes = []string{
+var cliFallbackWindowsExes = ss{
 	"WindowsTerminal.exe", "wt.exe", "pwsh.exe", "powershell.exe", "cmd.exe",
 	"Code.exe", "Cursor.exe", "Antigravity.exe", "Qoder.exe",
 }
 
-func cloneStringSlice(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	return append([]string(nil), in...)
-}
-
 func (s AgentSpec) clone() AgentSpec {
 	out := s
-	out.DarwinApps, out.WindowsRelPaths = cloneStringSlice(s.DarwinApps), cloneStringSlice(s.WindowsRelPaths)
-	out.ConfigDirs, out.DarwinBundleIDs = cloneStringSlice(s.ConfigDirs), cloneStringSlice(s.DarwinBundleIDs)
-	out.WindowsExes, out.HostMatchTokens = cloneStringSlice(s.WindowsExes), cloneStringSlice(s.HostMatchTokens)
+	out.DarwinApps, out.WindowsRelPaths = slices.Clone(s.DarwinApps), slices.Clone(s.WindowsRelPaths)
+	out.ConfigDirs, out.DarwinBundleIDs = slices.Clone(s.ConfigDirs), slices.Clone(s.DarwinBundleIDs)
+	out.WindowsExes, out.HostMatchTokens = slices.Clone(s.WindowsExes), slices.Clone(s.HostMatchTokens)
 	return out
 }
 
@@ -150,7 +146,7 @@ func AllAgentSpecs() []AgentSpec {
 }
 
 func LookupAgentSpec(id string) (AgentSpec, bool) {
-	norm := strings.ToLower(trimStr(id))
+	norm := lowerTrim(id)
 	for _, s := range registeredAgents {
 		if norm != "" && s.ID == norm {
 			return s.clone(), true
@@ -164,10 +160,10 @@ func IsRegisteredClientID(id string) bool { _, ok := LookupAgentSpec(id); return
 func HasInstalledClientConfigDir(clientID, homeDir string) bool {
 	spec, ok := LookupAgentSpec(clientID)
 	home := trimStr(homeDir)
-	return ok && home != "" && firstExistingClientPath([]string{home}, spec.ConfigDirs, true) != ""
+	return ok && home != "" && firstExistingClientPath(ss{home}, spec.ConfigDirs, true) != ""
 }
 
-func firstExistingClientPath(roots, relPaths []string, wantDir bool) string {
+func firstExistingClientPath(roots, relPaths ss, wantDir bool) string {
 	for _, root := range roots {
 		if trimStr(root) == "" {
 			continue
@@ -188,10 +184,10 @@ func FindInstalledClientAppPathForOS(clientID, homeDir, goos string) string {
 	if !ok || home == "" {
 		return ""
 	}
-	if firstNonEmpty(strings.ToLower(trimStr(goos)), runtime.GOOS) == "darwin" {
-		return firstExistingClientPath([]string{filepath.Join(home, "Applications")}, spec.DarwinApps, true)
+	if firstNonEmpty(lowerTrim(goos), runtime.GOOS) == "darwin" {
+		return firstExistingClientPath(ss{filepath.Join(home, "Applications")}, spec.DarwinApps, true)
 	}
-	roots := []string{
+	roots := ss{
 		filepath.Join(home, "AppData", "Local"), filepath.Join(home, "Program Files"),
 		filepath.Join(home, "Program Files (x86)"), filepath.Join(home, "AppData", "Roaming"),
 	}
@@ -205,7 +201,7 @@ func FindInstalledClientAppPath(clientID string) string {
 	}
 	home, _ := os.UserHomeDir()
 	if runtime.GOOS == "darwin" {
-		if hit := firstExistingClientPath([]string{"/Applications"}, spec.DarwinApps, true); hit != "" {
+		if hit := firstExistingClientPath(ss{"/Applications"}, spec.DarwinApps, true); hit != "" {
 			return hit
 		}
 		return FindInstalledClientAppPathForOS(spec.ID, home, "darwin")
@@ -214,7 +210,7 @@ func FindInstalledClientAppPath(clientID string) string {
 	if localAppData == "" && home != "" {
 		localAppData = filepath.Join(home, "AppData", "Local")
 	}
-	roots := []string{localAppData, os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("APPDATA")}
+	roots := ss{localAppData, os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("APPDATA")}
 	if hit := firstExistingClientPath(roots, spec.WindowsRelPaths, false); hit != "" {
 		return hit
 	}
@@ -265,7 +261,7 @@ func ResolveHostActivationTargets(att AttentionCardState) HostActivationTargets 
 		add(&out.DarwinBundleIDs, seenMac, bid)
 		matchToken(strings.ToLower(bid), false)
 	}
-	if tp := strings.ToLower(trimStr(att.TermProgram)); tp != "" {
+	if tp := lowerTrim(att.TermProgram); tp != "" {
 		if tp == "wt" || tp == "wt.exe" {
 			add(&out.WindowsExes, seenWin, "WindowsTerminal.exe", "wt.exe", "pwsh.exe", "cmd.exe")
 		} else if tp == "code" {
@@ -274,7 +270,7 @@ func ResolveHostActivationTargets(att AttentionCardState) HostActivationTargets 
 		}
 		matchToken(tp, true)
 	}
-	if cid := strings.ToLower(trimStr(att.ClientID)); cid != "" {
+	if cid := lowerTrim(att.ClientID); cid != "" {
 		if spec, ok := LookupAgentSpec(normalizeCompanionClientID(cid)); ok {
 			add(&out.DarwinBundleIDs, seenMac, spec.DarwinBundleIDs...)
 			add(&out.WindowsExes, seenWin, spec.WindowsExes...)

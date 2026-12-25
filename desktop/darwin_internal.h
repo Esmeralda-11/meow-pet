@@ -98,6 +98,7 @@ void meowHostLeftMouseDragged(void);
 void meowHostLeftMouseUp(void);
 void meowHostRightMouseUp(uint32_t winID);
 
+void *meowAllocTransparentPanel(double x, double y, double w, double h, int isHUD);
 void *meowCreateOverlayPanel(uint32_t winID, double x, double y, double w, double h, void **outCanvasView);
 void  meowUpdateCanvasView(void *cv, const MeowActorLayerDesc *actor, const MeowParticleDesc *p, int pCount, double scale);
 void  meowTeardownOverlayPanel(void *panelPtr, void *canvasViewPtr);

@@ -543,10 +543,8 @@ type TrayMenuItem struct {
 func findVariantName(packs []PetPack, pid, vid string) string {
 	for _, p := range packs {
 		if p.ID == pid {
-			for _, v := range p.Variants {
-				if v.ID == vid && trimStr(v.Name) != "" {
-					return trimStr(v.Name)
-				}
+			if i := findVariantIdx(p.Variants, vid); i >= 0 {
+				return trimStr(p.Variants[i].Name)
 			}
 		}
 	}
@@ -568,4 +566,8 @@ func ResolveActiveCatName(snap AppStateSnapshot) string {
 	return "大黑"
 }
 
+type jsonMap = map[string]any
+
 func trimStr(s string) string { return strings.TrimSpace(s) }
+
+func lowerTrim(s string) string { return strings.ToLower(strings.TrimSpace(s)) }

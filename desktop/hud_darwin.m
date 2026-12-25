@@ -14,8 +14,8 @@ static NSDictionary<NSString *, id> *meowNoAnim(void) {
     dispatch_once(&once, ^{
         NSMutableDictionary *d = [NSMutableDictionary dictionaryWithCapacity:20];
         NSString *ks = @"contents bounds position frame transform opacity hidden sublayers "
-                       @"backgroundColor borderColor borderWidth shadowOpacity shadowRadius "
-                       @"shadowOffset shadowPath path fillColor strokeColor";
+            @"backgroundColor borderColor borderWidth shadowOpacity shadowRadius "
+            @"shadowOffset shadowPath path fillColor strokeColor";
         for (NSString *k in [ks componentsSeparatedByString:@" "]) {
             d[k] = [NSNull null];
         }
@@ -26,6 +26,10 @@ static NSDictionary<NSString *, id> *meowNoAnim(void) {
 
 static NSColor *meowCol(int r, int g, int b, CGFloat a) {
     return [NSColor colorWithSRGBRed:(r / 255.0) green:(g / 255.0) blue:(b / 255.0) alpha:a];
+}
+
+static NSString *meowStr(const char *s) {
+    return s ? [NSString stringWithUTF8String:s] : @"";
 }
 
 static NSTextField *meowLabel(CGFloat sz, NSFontWeight wt, BOOL wrap2) {
@@ -89,20 +93,15 @@ static CGPathRef meowCapsulePath(CGFloat bw, CGFloat bh, CGFloat rad, CGFloat ta
     return p;
 }
 
-@interface MeowHUDPanel : NSPanel
+@interface MeowHUDCardView : NSView
 @end
 
-@implementation MeowHUDPanel
-- (BOOL)canBecomeKeyWindow { return NO; }
-- (BOOL)canBecomeMainWindow { return NO; }
-- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
-    (void)s;
-    return r;
-}
+@implementation MeowHUDCardView
+- (BOOL)isFlipped { return YES; }
 @end
 
 @interface MeowHUDView : NSView {
-    NSView *_card;
+    MeowHUDCardView *_card;
     CAShapeLayer *_shape, *_closeX;
     CALayer *_dot;
     NSTextField *_title, *_body, *_hint;
@@ -119,7 +118,7 @@ static CGPathRef meowCapsulePath(CGFloat bw, CGFloat bh, CGFloat rad, CGFloat ta
 - (instancetype)initWithFrame:(NSRect)f {
     if ((self = [super initWithFrame:f])) {
         self.wantsLayer = YES;
-        _card = [[NSView alloc] initWithFrame:NSMakeRect(kPad, kPad, 180, 48)];
+        _card = [[MeowHUDCardView alloc] initWithFrame:NSMakeRect(kPad, kPad, 180, 48)];
         _card.wantsLayer = YES;
         _card.layer.masksToBounds = NO;
         _card.layer.actions = meowNoAnim();
@@ -201,12 +200,20 @@ static CGPathRef meowCapsulePath(CGFloat bw, CGFloat bh, CGFloat rad, CGFloat ta
     _shape.strokeColor = [stroke CGColor];
     _shape.frame = CGRectMake(0, 0, box.width, box.height + th);
     _shape.path = path;
-    _card.layer.shadowColor = [[NSColor blackColor] CGColor];
-    _card.layer.shadowOpacity = dark ? 0.36f : 0.13f;
-    _card.layer.shadowRadius = dark ? 9.0 : 7.0;
-    _card.layer.shadowOffset = CGSizeMake(0.0, dark ? 3.0 : 2.0);
-    _card.layer.shadowPath = path;
+    CALayer *cl = _card.layer;
+    cl.shadowColor = [[NSColor blackColor] CGColor];
+    cl.shadowOpacity = dark ? 0.36f : 0.13f;
+    cl.shadowRadius = dark ? 9.0 : 7.0;
+    cl.shadowOffset = CGSizeMake(0.0, dark ? 3.0 : 2.0);
+    cl.shadowPath = path;
     CGPathRelease(path);
+}
+
+- (void)resetHidden {
+    _interactive = NO;
+    _showClose = NO;
+    _downZone = 0;
+    [_card.layer removeAnimationForKey:@"meowOnceBounce"];
 }
 
 - (NSSize)applyPill:(NSString *)lbl h:(CGFloat)ph minW:(CGFloat)minW maxW:(CGFloat)maxW
@@ -230,14 +237,18 @@ static CGPathRef meowCapsulePath(CGFloat bw, CGFloat bh, CGFloat rad, CGFloat ta
 - (void)present:(const MeowHUDState *)hud onPanel:(NSPanel *)panel {
     BOOL dark = (meowDarwinIsDarkMode() != 0), showDot = (hud->showBubbleDot != 0);
     BOOL ignoreMouse = YES, wantTail = NO;
-    NSString *primary = hud->text ? [NSString stringWithUTF8String:hud->text] : @"";
+    NSString *primary = meowStr(hud->text);
     NSColor *dotCol = meowCol(hud->dotR, hud->dotG, hud->dotB, 1.0);
     NSColor *gFill = dark ? meowCol(28, 29, 27, 0.90) : meowCol(252, 251, 248, 0.92);
     NSColor *gStroke = dark ? meowCol(255, 255, 255, 0.15) : meowCol(28, 28, 30, 0.12);
     NSColor *gTxt = dark ? meowCol(245, 246, 243, 1.0) : meowCol(28, 28, 30, 1.0);
     NSSize boxSz = NSZeroSize, bubTextSz = NSZeroSize;
+    uint64_t prevRev = _revision;
     int isAttn = 0;
+    CGFloat sc = (panel && panel.backingScaleFactor > 0.5) ? panel.backingScaleFactor : 2.0;
 
+    _shape.contentsScale = sc;
+    _closeX.contentsScale = sc;
     _interactive = NO;
     _showClose = NO;
 
@@ -262,8 +273,8 @@ static CGPathRef meowCapsulePath(CGFloat bw, CGFloat bh, CGFloat rad, CGFloat ta
         _showClose = (!locked && !collapsed);
         _revision = hud->revision;
 
-        NSString *body = hud->body ? [NSString stringWithUTF8String:hud->body] : @"";
-        NSString *hint = hud->unlockHint ? [NSString stringWithUTF8String:hud->unlockHint] : @"";
+        NSString *body = meowStr(hud->body);
+        NSString *hint = meowStr(hud->unlockHint);
         NSColor *bgCol = meowCol(hud->bgR, hud->bgG, hud->bgB, 0.97);
         NSColor *bdCol = meowCol(hud->borderR, hud->borderG, hud->borderB, 1.0);
         NSColor *txtCol = meowCol(hud->textR, hud->textG, hud->textB, 1.0);
@@ -315,10 +326,14 @@ static CGPathRef meowCapsulePath(CGFloat bw, CGFloat bh, CGFloat rad, CGFloat ta
         break;
     }
     default:
+        [self resetHidden];
         if (panel.isVisible) {
             [panel orderOut:nil];
         }
         return;
+    }
+    if (!_interactive || _revision != prevRev) {
+        _downZone = 0;
     }
 
     double outX = 0.0, outY = 0.0, outTailX = 0.0;
@@ -368,18 +383,18 @@ static CGPathRef meowCapsulePath(CGFloat bw, CGFloat bh, CGFloat rad, CGFloat ta
         CASpringAnimation *sp = [CASpringAnimation animationWithKeyPath:@"transform.translation.y"];
         sp.fromValue = @(6.0);
         sp.toValue = @(0.0);
-        sp.mass = 1.0;
         sp.stiffness = 185.0;
         sp.damping = 17.0;
         sp.duration = 0.8;
-        sp.removedOnCompletion = YES;
         [_card.layer addAnimation:sp forKey:@"meowOnceBounce"];
+    } else if (!isAttn) {
+        [_card.layer removeAnimationForKey:@"meowOnceBounce"];
     }
 }
 
 @end
 
-static MeowHUDPanel *gHUDPanel = nil;
+static NSPanel *gHUDPanel = nil;
 static MeowHUDView *gHUDView = nil;
 
 void meowDarwinDestroyHUD(void) {
@@ -395,29 +410,19 @@ void meowDarwinRefreshHUDTheme(void) { goDarwinOnSync(); }
 void meowDarwinPresentHUD(const MeowHUDState *hud) {
     if (!hud || hud->hidden != 0 || hud->variant == MEOW_HUD_VARIANT_HIDDEN ||
         (hud->variant != MEOW_HUD_VARIANT_ATTENTION && (!hud->text || hud->text[0] == '\0'))) {
+        if (gHUDView) {
+            [gHUDView resetHidden];
+        }
         if (gHUDPanel && gHUDPanel.isVisible) {
             [gHUDPanel orderOut:nil];
         }
         return;
     }
     if (!gHUDPanel) {
-        NSWindowStyleMask mask = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
-        gHUDPanel = [[MeowHUDPanel alloc] initWithContentRect:NSMakeRect(0, 0, 260, 140)
-                                                    styleMask:mask
-                                                      backing:NSBackingStoreBuffered
-                                                        defer:NO];
-        gHUDPanel.opaque = NO;
-        gHUDPanel.backgroundColor = [NSColor clearColor];
-        gHUDPanel.hasShadow = NO;
-        gHUDPanel.level = NSFloatingWindowLevel + 1;
-        gHUDPanel.hidesOnDeactivate = NO;
-        gHUDPanel.releasedWhenClosed = NO;
-        gHUDPanel.ignoresMouseEvents = YES;
-        gHUDPanel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                                       NSWindowCollectionBehaviorFullScreenAuxiliary |
-                                       NSWindowCollectionBehaviorIgnoresCycle;
+        NSPanel *p = (__bridge_transfer NSPanel *)meowAllocTransparentPanel(0, 0, 260, 140, 1);
         gHUDView = [[MeowHUDView alloc] initWithFrame:NSMakeRect(0, 0, 260, 140)];
-        gHUDPanel.contentView = gHUDView;
+        p.contentView = gHUDView;
+        gHUDPanel = p;
     }
     [gHUDView present:hud onPanel:gHUDPanel];
 }
@@ -454,7 +459,7 @@ int meowDarwinActivateHostWindow(int pid, const char *bundleIDsCSV) {
     if (!meowDarwinIsAppRunning()) {
         return 0;
     }
-    NSString *csv = bundleIDsCSV ? [NSString stringWithUTF8String:bundleIDsCSV] : @"";
+    NSString *csv = meowStr(bundleIDsCSV);
     if ([NSThread isMainThread]) {
         return meowActivateHostOnMain(pid, csv);
     }

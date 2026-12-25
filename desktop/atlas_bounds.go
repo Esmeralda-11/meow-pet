@@ -579,11 +579,6 @@ func (a *SpriteAtlas) computeBounds() {
 	if a.sheet == nil {
 		return
 	}
-	a.HasHoldSwayLeft, a.HasHoldSwayRight, a.HasBlink, a.HasWalk, a.HasWave = false, false, false, false, false
-	a.HasHopCell, a.HasFullJump, a.HasCustomHold, a.HasTilt, a.HasSleep = false, false, false, false, false
-	a.HasYarnRow, a.HasRead, a.HasGazeRows, a.HasDirectionalJump, a.HasFrontJump = false, false, false, false, false
-	a.IsSingleImage, a.hasDedicatedHop, a.hasValidFallback = false, false, false
-
 	if a.Variant.Layout == "sparse-v3" || a.Variant.Layout == "single-image" || (a.PhysCols == 1 && a.PhysRows == 1 && a.Rows == 11) {
 		a.computeSparseBounds()
 		return

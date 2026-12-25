@@ -201,8 +201,8 @@ func buildCodexBlock(exePath string, port int) string {
 	)
 }
 
-func buildStandardMCPEntry(clientID, exePath string, port int) map[string]any {
-	return map[string]any{
+func buildStandardMCPEntry(clientID, exePath string, port int) jsonMap {
+	return jsonMap{
 		"command": exePath,
 		"args":    []string{"mcp"},
 		"env": map[string]string{
@@ -213,13 +213,7 @@ func buildStandardMCPEntry(clientID, exePath string, port int) map[string]any {
 }
 
 func buildJSONSnippet(clientID, exePath string, port int) string {
-	payload := map[string]any{
-		"mcpServers": map[string]any{
-			"meowpet": buildStandardMCPEntry(clientID, exePath, port),
-		},
-	}
-	b, _ := json.MarshalIndent(payload, "", "  ")
-	return string(b)
+	return jsonIndentStr(jsonMap{"mcpServers": jsonMap{"meowpet": buildStandardMCPEntry(clientID, exePath, port)}})
 }
 
 func isValidMCPCommandTargetForOS(cmd, exePath, configDir, goos string) bool {
@@ -249,7 +243,7 @@ func inspectCodexTOMLWithDirForOS(raw, exePath, configDir, goos string) (connect
 		if tr == codexAnchorBegin || tr == codexAnchorEnd {
 			inAnchor, inSub, connected = tr == codexAnchorBegin, false, connected || tr == codexAnchorBegin
 		} else if strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
-			inTable, inSub = isMeowTOMLSec(strings.ToLower(trimStr(tr[1 : len(tr)-1])))
+			inTable, inSub = isMeowTOMLSec(lowerTrim(tr[1 : len(tr)-1]))
 			connected = connected || inTable
 		} else if (inTable || (inAnchor && !inSub)) && strings.Contains(tr, "=") {
 			k, v, _ := strings.Cut(tr, "=")
@@ -276,7 +270,7 @@ func stripMeowFromCodexTOML(raw string) string {
 		if tr == codexAnchorBegin || tr == codexAnchorEnd {
 			inAnchor = tr == codexAnchorBegin
 		} else if !inAnchor && strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
-			ex, sub := isMeowTOMLSec(strings.ToLower(trimStr(tr[1 : len(tr)-1])))
+			ex, sub := isMeowTOMLSec(lowerTrim(tr[1 : len(tr)-1]))
 			isMeow := ex || sub
 			if inTable && !isMeow && len(pending) > 0 {
 				out = append(out, pending...)
@@ -298,11 +292,11 @@ func stripMeowFromCodexTOML(raw string) string {
 	return strings.TrimRight(strings.Join(append(out, pending...), "\n"), "\n")
 }
 
-func lookupMeowEntry(m map[string]any) (map[string]any, bool) {
-	if entry, ok := m["meowpet"].(map[string]any); ok {
+func lookupMeowEntry(m jsonMap) (jsonMap, bool) {
+	if entry, ok := m["meowpet"].(jsonMap); ok {
 		return entry, true
 	}
-	entry, ok := m["meow-pet"].(map[string]any)
+	entry, ok := m["meow-pet"].(jsonMap)
 	return entry, ok
 }
 
@@ -401,7 +395,7 @@ func (e AgentEnv) createAgentBackup(clientID, targetPath string) (string, error)
 }
 
 func (e AgentEnv) findTarget(clientID string) (string, *AgentClientStatus) {
-	cid := strings.ToLower(strings.TrimSpace(clientID))
+	cid := lowerTrim(clientID)
 	for _, c := range e.Status().Clients {
 		if c.ID == cid {
 			return cid, &c
@@ -435,7 +429,7 @@ func (env AgentEnv) Connect(clientID string, force bool) (string, string, error)
 	case "codex":
 		return e.connectCodex(target.ConfigPath)
 	case "qoder", "workbuddy":
-		bak, _, err := e.editJSONConfig(cid, target.ConfigPath, false, func(root map[string]any) {
+		bak, _, err := e.editJSONConfig(cid, target.ConfigPath, false, func(root jsonMap) {
 			upsertStandardMCPServer(root, cid, e.ExecutablePath, e.Port)
 		})
 		return bak, fmt.Sprintf("已无损接入 %s 配置", target.Name), err
@@ -470,7 +464,7 @@ func (env AgentEnv) Disconnect(clientID string) (string, string, error) {
 	case "qoder", "workbuddy":
 		bak, existed, err := e.editJSONConfig(cid, target.ConfigPath, true, removeStandardMCPServer)
 		if !existed {
-			return "", "配置文件不存在，无需清理", nil
+			return "", msgNoConfigCleanup, nil
 		}
 		return bak, fmt.Sprintf("已从 %s 配置移除 MeowPet", target.Name), err
 	}

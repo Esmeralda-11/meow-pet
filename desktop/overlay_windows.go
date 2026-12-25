@@ -173,11 +173,7 @@ func (o *OverlayHost) pollActiveWindowLoop() {
 				continue
 			}
 			fg, _, _ := procGetForegroundWindow.Call()
-			transient := fg == 0 || fg == o.ctrlHwndAtomic.Load() || isOwnProcessWindow(fg, selfPID)
-			if !transient {
-				exStyle, _, _ := procGetWindowLongPtrW.Call(fg, gwlExStyle)
-				transient = (exStyle&wsExToolWindow) != 0 || isExcludedPerchWindowClass(getWindowClassName(fg))
-			}
+			transient := fg == 0 || fg == o.ctrlHwndAtomic.Load() || isOwnProcessWindow(fg, selfPID) || isWinPerchExcluded(fg)
 			o.topBarMu.RLock()
 			prevCopy := maps.Clone(o.lastPerchedByDisplay)
 			o.topBarMu.RUnlock()
@@ -357,12 +353,9 @@ func (o *OverlayHost) Stop() {
 }
 
 func ctrlWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
-	activeOverlayMu.Lock()
-	o := activeOverlay
-	activeOverlayMu.Unlock()
+	o := getActiveOverlay()
 	if o == nil {
-		ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
-		return ret
+		return defWndProc(hwnd, msg, wParam, lParam)
 	}
 	if o.wmTaskbarCreated != 0 && uint32(msg) == o.wmTaskbarCreated {
 		o.recreateTrayIcon()
@@ -411,8 +404,7 @@ func ctrlWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		procPostQuitMessage.Call(0)
 		return 0
 	}
-	ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
-	return ret
+	return defWndProc(hwnd, msg, wParam, lParam)
 }
 
 func (o *OverlayHost) onDisplayOrDpiChanged() {

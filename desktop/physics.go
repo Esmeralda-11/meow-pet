@@ -399,6 +399,10 @@ func (b *CatActor) BoundsRect() (float64, float64, float64, float64) {
 	return b.X - w*0.5, dt - 3.0, b.X + w*0.5, math.Max(b.Y+tuck+2.0, dt+h*seat)
 }
 
+func (b *CatActor) validPtr(px, py, now float64) bool {
+	return b != nil && isFiniteFloat(px) && isFiniteFloat(py) && isFiniteFloat(now)
+}
+
 func (b *CatActor) HitTest(px, py float64) bool {
 	if b == nil || !isFiniteFloat(px) || !isFiniteFloat(py) {
 		return false
@@ -408,7 +412,7 @@ func (b *CatActor) HitTest(px, py float64) bool {
 }
 
 func (b *CatActor) snapSteadyAtFloor(x float64) {
-	b.OnWindowPerch = false
+	b.OnWindowPerch, b.HasInitHeadY = false, false
 	b.X, b.Y, b.VX, b.VY, b.Facing, b.Pressing = x, b.FloorY, 0, 0, -1, false
 	b.resetIdle()
 	b.transition(StateResting)
@@ -546,7 +550,7 @@ func (b *CatActor) idleTiltOrBlink() {
 }
 
 func (b *CatActor) UpdateCursor(px, py, now float64) {
-	if b == nil || !isFiniteFloat(px) || !isFiniteFloat(py) || !isFiniteFloat(now) {
+	if !b.validPtr(px, py, now) {
 		return
 	}
 	c := b.caps()
@@ -668,7 +672,7 @@ func (b *CatActor) engageHold(px, py, now float64) {
 }
 
 func (b *CatActor) PointerDown(px, py, now float64) {
-	if b == nil || !isFiniteFloat(px) || !isFiniteFloat(py) || !isFiniteFloat(now) {
+	if !b.validPtr(px, py, now) {
 		return
 	}
 	b.Pressing, b.PressX, b.PressY, b.LastInteractAt = true, px, py, now
@@ -681,7 +685,7 @@ func (b *CatActor) PointerDown(px, py, now float64) {
 }
 
 func (b *CatActor) PointerMove(px, py, now float64) {
-	if b == nil || !isFiniteFloat(px) || !isFiniteFloat(py) || !isFiniteFloat(now) {
+	if !b.validPtr(px, py, now) {
 		return
 	}
 	if !b.Pressing {
@@ -1340,10 +1344,19 @@ func (b *CatActor) CurrentPoseMode(now float64, temp string, swFrame bool) PetPo
 		lift = math.Max(0, floor-pawY)
 	}
 	headY := dt + float64(dh)*b.Atlas.TopYRatio(row, col)
-	if !b.HasInitHeadY {
+	if !b.HasInitHeadY || b.State == StateHeld || b.State == StateAirborne || math.Abs(headY-b.SmoothedHeadY) > bh*0.45 {
 		b.SmoothedHeadY, b.HasInitHeadY = headY, true
 	} else {
-		b.SmoothedHeadY += (headY - b.SmoothedHeadY) * 0.28
+		alpha := 0.35
+		if headY < b.SmoothedHeadY {
+			alpha = 0.65
+		}
+		b.SmoothedHeadY += (headY - b.SmoothedHeadY) * alpha
+		if math.Abs(headY-b.SmoothedHeadY) > math.Max(1.8, bh*0.015) {
+			b.MarkDirty()
+		} else {
+			b.SmoothedHeadY = headY
+		}
 	}
 
 	shX := dl + float64(dw)*(fl+fr)*0.5
@@ -1642,21 +1655,23 @@ func defaultBadgeForStatus(st string) string {
 	return "待命"
 }
 
-var statusThemeRGB = map[string][2][3]uint8{
-	"THINKING": {{0x6B, 0x8E, 0xAD}, {0x7F, 0xA2, 0xC2}}, "READING": {{0x6B, 0x8E, 0xAD}, {0x7F, 0xA2, 0xC2}},
-	"CODING": {{0x6F, 0x9E, 0x84}, {0x82, 0xB2, 0x97}}, "WORKING": {{0x6F, 0x9E, 0x84}, {0x82, 0xB2, 0x97}},
-	"DONE": {{0x9C, 0xA8, 0x8E}, {0xAE, 0xB9, 0xA0}}, "ATTENTION": {{0xD9, 0x8A, 0x36}, {0xE5, 0xA9, 0x5C}},
-	"ERROR": {{0xC8, 0x5A, 0x4A}, {0xE0, 0x89, 0x80}},
-}
-
 func statusDotRGBForTheme(st, alert string, dark bool) (uint8, uint8, uint8) {
 	norm := normalizeStatus(st)
-	if norm == "ATTENTION" && strings.EqualFold(trimStr(alert), "terracotta") {
+	if norm == "ATTENTION" && lowerTrim(alert) == "terracotta" {
 		norm = "ERROR"
 	}
-	pr, ok := statusThemeRGB[norm]
-	if !ok {
-		pr = [2][3]uint8{{0x8A, 0x96, 0x88}, {0x9B, 0xA7, 0x99}}
+	pr := [2][3]uint8{{0x8A, 0x96, 0x88}, {0x9B, 0xA7, 0x99}}
+	switch norm {
+	case "THINKING", "READING":
+		pr = [2][3]uint8{{0x6B, 0x8E, 0xAD}, {0x7F, 0xA2, 0xC2}}
+	case "CODING", "WORKING":
+		pr = [2][3]uint8{{0x6F, 0x9E, 0x84}, {0x82, 0xB2, 0x97}}
+	case "DONE":
+		pr = [2][3]uint8{{0x9C, 0xA8, 0x8E}, {0xAE, 0xB9, 0xA0}}
+	case "ATTENTION":
+		pr = [2][3]uint8{{0xD9, 0x8A, 0x36}, {0xE5, 0xA9, 0x5C}}
+	case "ERROR":
+		pr = [2][3]uint8{{0xC8, 0x5A, 0x4A}, {0xE0, 0x89, 0x80}}
 	}
 	if dark {
 		return pr[1][0], pr[1][1], pr[1][2]

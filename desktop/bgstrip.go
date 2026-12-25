@@ -289,16 +289,18 @@ func stripCornerWatermarkComponents(src *image.NRGBA, bgMask []bool, cols, rows 
 		c.cellIdx = clampInt((((c.minY+c.maxY)/2)*effRows)/h, 0, effRows-1)*effCols + clampInt((((c.minX+c.maxX)/2)*effCols)/w, 0, effCols-1)
 		maxCellArea[c.cellIdx] = max(maxCellArea[c.cellIdx], c.area)
 	}
+	inCorner := func(dx, dy int) bool { return (dx < hCW && dy < hCH) || (dx < vCW && dy < vCH) }
 	var cands []fgComp
 	for _, c := range comps {
+		lx, rx, ty, by := c.maxX, w-1-c.minX, c.maxY, h-1-c.minY
 		switch {
-		case (c.maxX < hCW && c.maxY < hCH) || (c.maxX < vCW && c.maxY < vCH):
+		case inCorner(lx, ty):
 			c.cid = 0
-		case (c.minX >= w-hCW && c.maxY < hCH) || (c.minX >= w-vCW && c.maxY < vCH):
+		case inCorner(rx, ty):
 			c.cid = 1
-		case (c.maxX < hCW && c.minY >= h-hCH) || (c.maxX < vCW && c.minY >= h-vCH):
+		case inCorner(lx, by):
 			c.cid = 2
-		case (c.minX >= w-hCW && c.minY >= h-hCH) || (c.minX >= w-vCW && c.minY >= h-vCH):
+		case inCorner(rx, by):
 			c.cid = 3
 		default:
 			continue

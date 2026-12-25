@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -31,7 +30,7 @@ func configureBackgroundCmd(cmd *exec.Cmd) {
 
 func notifyStartupError(title, msg string) {
 	fmt.Fprintf(os.Stderr, "%s: %s\n", title, msg)
-	if strings.TrimSpace(os.Getenv("MEOW_HEADLESS")) == "1" {
+	if trimStr(os.Getenv("MEOW_HEADLESS")) == "1" {
 		return
 	}
 	tPtr, err1 := syscall.UTF16PtrFromString(title)

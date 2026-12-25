@@ -279,9 +279,8 @@ func (f *CatFleet) ResetAllToCorners(displays []DisplayRect) {
 		m.EffectiveDisplayID, m.ManualWindowPerch = primaryDisp.ID, false
 		m.Actor.SetWorkArea(primaryDisp.Left, primaryDisp.Top, primaryDisp.Right, primaryDisp.Bottom)
 		w, _ := m.Actor.DisplaySize()
-		minX := primaryDisp.Left + w*0.5 + 14.0
-		maxX := math.Max(minX, primaryDisp.Right-w*0.5-14.0)
-		goldenX := clampFloat(primaryDisp.Right-w*0.5-64.0, minX, maxX)
+		hw, minX, maxX := displaySafeXRange(primaryDisp, m.Actor.Scale, m.Actor.Atlas)
+		goldenX := clampFloat(primaryDisp.Right-hw-64.0, minX, maxX)
 		x := resolveNonOverlappingX(computeCornerSlotX(i, n, w, minX, maxX, goldenX), minX, maxX, i, n, placedX)
 		placedX = append(placedX, x)
 		m.Actor.snapSteadyAtFloor(x)

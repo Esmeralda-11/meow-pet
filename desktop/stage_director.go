@@ -63,7 +63,8 @@ func (s *StageDirector) initStage() {
 	}
 }
 
-func (s *StageDirector) ensureCondLocked() {
+func (s *StageDirector) lockPlacementSave() {
+	s.placementSaveMu.Lock()
 	if s.placementSaveCond == nil {
 		s.placementSaveCond = sync.NewCond(&s.placementSaveMu)
 	}
@@ -76,8 +77,7 @@ func (s *StageDirector) EnqueuePlacementSave(pls []ActiveCatPlacement) {
 	cp := append([]ActiveCatPlacement(nil), pls...)
 	s.lastReconciledCats = append(s.lastReconciledCats[:0], cp...)
 
-	s.placementSaveMu.Lock()
-	s.ensureCondLocked()
+	s.lockPlacementSave()
 	s.placementSaveSeq++
 	s.pendingSaveCats = append(s.pendingSaveCats[:0], cp...)
 	s.placementQueuedCats, s.placementQueuedSeq = cp, s.placementSaveSeq
@@ -91,8 +91,7 @@ func (s *StageDirector) EnqueuePlacementSave(pls []ActiveCatPlacement) {
 
 func (s *StageDirector) runPlacementSaveWorker() {
 	for {
-		s.placementSaveMu.Lock()
-		s.ensureCondLocked()
+		s.lockPlacementSave()
 		if len(s.placementQueuedCats) == 0 {
 			s.placementWorkerRun = false
 			s.placementSaveCond.Broadcast()
@@ -107,8 +106,7 @@ func (s *StageDirector) runPlacementSaveWorker() {
 			_ = fn(batch)
 		}
 
-		s.placementSaveMu.Lock()
-		s.ensureCondLocked()
+		s.lockPlacementSave()
 		if seq > s.placementAckSeq {
 			s.placementAckSeq = seq
 		}
@@ -129,12 +127,23 @@ func (s *StageDirector) CancelPendingPlacementOverlay() {
 	if s == nil {
 		return
 	}
-	s.placementSaveMu.Lock()
-	s.ensureCondLocked()
+	s.lockPlacementSave()
 	s.placementSaveSeq++
 	s.placementAckSeq = s.placementSaveSeq
 	s.pendingSaveCats, s.placementQueuedCats = nil, nil
 	s.placementSaveMu.Unlock()
+}
+
+func overlayPlacementCoords(dst, src []ActiveCatPlacement) {
+	byKey := make(map[string]ActiveCatPlacement, len(src))
+	for _, p := range src {
+		byKey[CatKey(p.PackID, p.VariantID)] = p
+	}
+	for i := range dst {
+		if upd, ok := byKey[CatKey(dst[i].PackID, dst[i].VariantID)]; ok {
+			dst[i].DisplayID, dst[i].AnchorX, dst[i].AnchorY = trimStr(upd.DisplayID), upd.AnchorX, upd.AnchorY
+		}
+	}
 }
 
 func (s *StageDirector) ApplyPendingPlacementOverlay(cats []ActiveCatPlacement) []ActiveCatPlacement {
@@ -146,18 +155,11 @@ func (s *StageDirector) ApplyPendingPlacementOverlay(cats []ActiveCatPlacement) 
 		s.placementSaveMu.Unlock()
 		return cats
 	}
-	byKey := make(map[string]ActiveCatPlacement, len(s.pendingSaveCats))
-	for _, p := range s.pendingSaveCats {
-		byKey[CatKey(p.PackID, p.VariantID)] = p
-	}
+	pending := slices.Clone(s.pendingSaveCats)
 	s.placementSaveMu.Unlock()
 
-	merged := append([]ActiveCatPlacement(nil), cats...)
-	for i := range merged {
-		if upd, ok := byKey[CatKey(merged[i].PackID, merged[i].VariantID)]; ok {
-			merged[i].DisplayID, merged[i].AnchorX, merged[i].AnchorY = upd.DisplayID, upd.AnchorX, upd.AnchorY
-		}
-	}
+	merged := slices.Clone(cats)
+	overlayPlacementCoords(merged, pending)
 	return merged
 }
 
@@ -170,8 +172,7 @@ func (s *StageDirector) FlushPendingPlacementsImmediate() {
 			s.EnqueuePlacementSave(pls)
 		}
 	}
-	s.placementSaveMu.Lock()
-	s.ensureCondLocked()
+	s.lockPlacementSave()
 	for s.placementWorkerRun {
 		s.placementSaveCond.Wait()
 	}
@@ -381,7 +382,7 @@ func DispatchCommonMenuAction(
 			openURL(fmt.Sprintf("http://127.0.0.1:%d/workshop", ctrl.ListenPort()))
 		}
 	case "open_update":
-		if openURL != nil && strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) != "1" {
+		if openURL != nil && trimStr(os.Getenv("MEOW_PET_NO_OPEN")) != "1" {
 			go openURL(ctrl.SafeUpdateDownloadURL())
 		}
 	case "quit":

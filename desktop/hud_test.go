@@ -167,15 +167,34 @@ func TestHUDRenderVariantSwitchMatrix(t *testing.T) {
 }
 
 func TestHUDPlacementHeadAnchorAndTopEdgeShift(t *testing.T) {
+	// 模拟精灵图顶部存在大量透明留白（CatTop=540 远高于真实猫耳顶 HeadTopY=600）：
+	// 气泡必须紧贴真实猫耳顶 HeadTopY - 6，而不是悬在透明画布顶边上方。
 	normal := ComputeHUDPlacement(HUDPlacementInput{
-		HeadX: 800, HeadTopY: 600, CatLeft: 740, CatTop: 590, CatRight: 860, CatBottom: 740,
+		HeadX: 800, HeadTopY: 600, CatLeft: 740, CatTop: 540, CatRight: 860, CatBottom: 740,
 		WorkLeft: 0, WorkTop: 25, WorkRight: 1440, WorkBottom: 860, Width: 180, Height: 40, IsAttention: false,
 	})
 	if normal.Side != HUDPlaceAbove || normal.HeadroomBaselinePt != HUDNormalHeadroomPt || !normal.ShowTail {
 		t.Fatalf("expected normal HUD above head with tail, got %+v", normal)
 	}
-	if normal.Y < 25 || normal.Y+normal.Height > 590 {
-		t.Fatalf("unexpected above Y=%v", normal.Y)
+	if normal.Y != 554 || normal.Y+normal.Height != 594 {
+		t.Fatalf("expected normal bubble anchored 6pt above real HeadTopY(600) -> Y=554, got %+v", normal)
+	}
+
+	attn := ComputeHUDPlacement(HUDPlacementInput{
+		HeadX: 800, HeadTopY: 600, CatLeft: 740, CatTop: 540, CatRight: 860, CatBottom: 740,
+		WorkLeft: 0, WorkTop: 25, WorkRight: 1440, WorkBottom: 860, Width: 210, Height: 76, IsAttention: true,
+	})
+	if attn.Side != HUDPlaceAbove || attn.ShowTail || attn.Y != 516 {
+		t.Fatalf("expected attention card anchored 8pt above real HeadTopY(600) -> Y=516, got %+v", attn)
+	}
+
+	// HeadTopY 异常越界（如未初始化的 0）时自动回退到 CatTop
+	fallback := ComputeHUDPlacement(HUDPlacementInput{
+		HeadX: 800, HeadTopY: 0, CatLeft: 740, CatTop: 590, CatRight: 860, CatBottom: 740,
+		WorkLeft: 0, WorkTop: 25, WorkRight: 1440, WorkBottom: 860, Width: 180, Height: 40, IsAttention: false,
+	})
+	if fallback.Side != HUDPlaceAbove || fallback.Y != 544 {
+		t.Fatalf("out-of-range HeadTopY must fall back to CatTop(590) -> Y=544, got %+v", fallback)
 	}
 
 	topClamped := ComputeHUDPlacement(HUDPlacementInput{
@@ -265,4 +284,89 @@ func containsString(items []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestSmoothedHeadYPhysicalSnapAndLieDownConvergence(t *testing.T) {
+	at := &SpriteAtlas{
+		Cols: 8, Rows: 11, PhysCols: 8, PhysRows: 11, CellW: 192, CellH: 208,
+		HasRead: true, HasSleep: true, HasHopCell: true, HasCustomHold: true,
+		topYRatios: make([]float64, 88), bottomYRatios: make([]float64, 88),
+		footYRatios: make([]float64, 88), footLeftRatios: make([]float64, 88),
+		footRightRatios: make([]float64, 88), cellPhys: make([]int, 88),
+		cellFlip: make([]bool, 88), cellNonEmpty: make([]bool, 88),
+		rowValidCols: make([][]int, 11),
+	}
+	for i := range 88 {
+		at.topYRatios[i], at.bottomYRatios[i], at.footYRatios[i] = 0.14, 0.94, 0.94
+		at.footLeftRatios[i], at.footRightRatios[i], at.cellPhys[i], at.cellNonEmpty[i] = 0.25, 0.75, i, true
+	}
+	// Row 6 (sleep) & Row 8 (read) lie much lower in the cell (topYRatio = 0.45)
+	for c := range 8 {
+		at.topYRatios[6*8+c] = 0.45
+		at.topYRatios[8*8+c] = 0.45
+	}
+	act := NewCatActor("test", at, 0, 0, 1440, 860, 1.0, 900, false)
+	p0 := act.CurrentPoseMode(1.0, "daily", false)
+	raw0 := p0.DrawTop + float64(p0.DrawH)*0.14
+	if p0.HeadTopY != raw0 {
+		t.Fatalf("initial pose must snap to raw headY %.2f, got %.2f", raw0, p0.HeadTopY)
+	}
+
+	// 1. Physical motion (StateHeld / StateAirborne) must track immediately with zero lag
+	act.State = StateHeld
+	act.HoldX, act.HoldY = 900, 320
+	pHeld := act.CurrentPoseMode(1.1, "daily", false)
+	wantHeld := pHeld.DrawTop + float64(pHeld.DrawH)*0.14
+	if pHeld.HeadTopY != wantHeld {
+		t.Fatalf("StateHeld must snap immediately without lag: want %.2f, got %.2f", wantHeld, pHeld.HeadTopY)
+	}
+	act.State = StateAirborne
+	act.Y = 580
+	pAir := act.CurrentPoseMode(1.2, "daily", false)
+	wantAir := pAir.DrawTop + float64(pAir.DrawH)*0.14
+	if pAir.HeadTopY != wantAir {
+		t.Fatalf("StateAirborne must snap immediately without lag: want %.2f, got %.2f", wantAir, pAir.HeadTopY)
+	}
+
+	// 2. snapSteadyAtFloor resets HasInitHeadY so teleport back to floor never rebounds
+	act.snapSteadyAtFloor(900)
+	if act.HasInitHeadY {
+		t.Fatalf("snapSteadyAtFloor must clear HasInitHeadY")
+	}
+	pFloor := act.CurrentPoseMode(1.3, "daily", false)
+	wantFloor := pFloor.DrawTop + float64(pFloor.DrawH)*0.14
+	if pFloor.HeadTopY != wantFloor {
+		t.Fatalf("after snapSteadyAtFloor must snap cleanly: want %.2f, got %.2f", wantFloor, pFloor.HeadTopY)
+	}
+
+	// 3. Sitting -> Napping (41pt drop) must stay dirty until converged instead of freezing after 3 frames
+	act.State = StateNapping
+	act.MarkDirty()
+	var lastPose PetPose
+	for i := 0; i < 15; i++ {
+		act.Step(1.0/60.0, 2.0+float64(i)/60.0, "off", "quiet")
+		if act.IsVisuallyDirty() {
+			lastPose = act.CurrentPoseMode(2.0+float64(i)/60.0, "quiet", false)
+		}
+	}
+	wantNap := lastPose.DrawTop + float64(lastPose.DrawH)*0.45
+	if diff := lastPose.HeadTopY - wantNap; diff < -2.0 || diff > 2.0 {
+		t.Fatalf("sitting->napping must converge smoothly to %.2f, stuck at %.2f (diff %.2f)", wantNap, lastPose.HeadTopY, diff)
+	}
+
+	// 4. Once converged on floor, idle breathing must allow settledFrames to clear dirtyFlag
+	settled := false
+	for i := 0; i < 12; i++ {
+		now := 5.0 + float64(i)/60.0
+		act.Step(1.0/60.0, now, "off", "quiet")
+		if act.IsVisuallyDirty() {
+			_ = act.CurrentPoseMode(now, "quiet", false)
+		} else {
+			settled = true
+			break
+		}
+	}
+	if !settled {
+		t.Fatalf("idle breathing after headY convergence must settle cleanly (not stay permanently dirty)")
+	}
 }

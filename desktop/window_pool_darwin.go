@@ -49,6 +49,12 @@ func (o *OverlayHost) pollActiveWindowLoop() {
 	}
 }
 
+func withCString(s string, fn func(*C.char)) {
+	cs := C.CString(s)
+	defer C.free(unsafe.Pointer(cs))
+	fn(cs)
+}
+
 func (o *OverlayHost) refreshTrayIconIfNeeded(snap AppStateSnapshot, atlas *SpriteAtlas) {
 	st := snap.Settings
 	tooltip := "MeowPet · " + ResolveActiveCatName(snap)
@@ -60,9 +66,9 @@ func (o *OverlayHost) refreshTrayIconIfNeeded(snap AppStateSnapshot, atlas *Spri
 	if len(rgba) > 0 {
 		ptr = unsafe.Pointer(&rgba[0])
 	}
-	ctip := C.CString(tooltip)
-	C.meowDarwinSetTrayIcon(ptr, C.int(w), C.int(h), ctip, boolToCInt(st.TrayHidden))
-	C.free(unsafe.Pointer(ctip))
+	withCString(tooltip, func(ctip *C.char) {
+		C.meowDarwinSetTrayIcon(ptr, C.int(w), C.int(h), ctip, boolToCInt(st.TrayHidden))
+	})
 	o.trayAtlas, o.trayTooltip, o.trayHidden, o.traySynced = atlas, tooltip, st.TrayHidden, true
 }
 
@@ -256,8 +262,7 @@ func darwinAtlasCellExists(atlasID uint64, row, col int) (cols, rows, cellW, cel
 	return int(c), int(r), int(cw), int(ch), img != nil
 }
 
-func darwinActivateHostWhenStopped(pid int, bundleCSV string) int {
-	cCSV := C.CString(bundleCSV)
-	defer C.free(unsafe.Pointer(cCSV))
-	return int(C.meowDarwinActivateHostWindow(C.int(pid), cCSV))
+func darwinActivateHostWhenStopped(pid int, bundleCSV string) (ret int) {
+	withCString(bundleCSV, func(cCSV *C.char) { ret = int(C.meowDarwinActivateHostWindow(C.int(pid), cCSV)) })
+	return ret
 }

@@ -84,7 +84,7 @@ func queryMonitorDpiScale(hMon uintptr) float64 {
 }
 
 func cleanWinDeviceID(raw string) string {
-	return strings.ReplaceAll(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), `\\.\`)), `\`, "/")
+	return strings.ReplaceAll(trimStr(strings.TrimPrefix(trimStr(raw), `\\.\`)), `\`, "/")
 }
 
 func enumMonitorCallback(hMon, _, _, _ uintptr) uintptr {
@@ -154,7 +154,7 @@ func normalizeWinMonitors(raw []winMonitor) []winMonitor {
 	})
 	seen := make(map[string]int, len(out))
 	for i := range out {
-		base := strings.TrimSpace(out[i].ID)
+		base := trimStr(out[i].ID)
 		if base == "" {
 			base = fmt.Sprintf("display-%d", i+1)
 			if out[i].Primary {
@@ -184,7 +184,7 @@ func enumerateWinMonitors() []winMonitor {
 }
 
 func findMonitorByID(mons []winMonitor, id string) (winMonitor, bool) {
-	want := strings.TrimSpace(id)
+	want := trimStr(id)
 	if want == "" {
 		return primaryWinMonitor(mons), len(mons) > 0
 	}
@@ -244,10 +244,7 @@ func monitorsToDisplayRects(mons []winMonitor) []DisplayRect {
 }
 
 func getMonitorWorkAreaForPoint(x, y int32) winRect {
-	activeOverlayMu.Lock()
-	o := activeOverlay
-	activeOverlayMu.Unlock()
-	if o != nil {
+	if o := getActiveOverlay(); o != nil {
 		if mons := o.getMonitorsSnapshot(); len(mons) > 0 {
 			return findMonitorForPhysPoint(mons, x, y).Work
 		}
@@ -300,12 +297,7 @@ func reconcileTopBarsByDisplay(
 }
 
 func isOwnProcessWindow(hwnd uintptr, selfPID uint32) bool {
-	if hwnd == 0 || procGetWindowThreadProcessId.Find() != nil {
-		return false
-	}
-	var pid uint32
-	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-	runtime.KeepAlive(&pid)
+	pid := getWindowPID(hwnd)
 	return pid != 0 && pid == selfPID
 }
 
@@ -319,11 +311,7 @@ func winBoolQuery(proc *windows.LazyProc, hwnd uintptr, fallback bool) bool {
 
 func inspectPerchWindowOnMonitor(hwnd uintptr, rc winRect, mon winMonitor) (ActiveWindowTopBar, bool) {
 	if hwnd == 0 || !winBoolQuery(procIsWindow, hwnd, true) || !winBoolQuery(procIsWindowVisible, hwnd, false) ||
-		winBoolQuery(procIsIconic, hwnd, false) || winBoolQuery(procIsZoomed, hwnd, false) || isWindowCloaked(hwnd) {
-		return ActiveWindowTopBar{}, false
-	}
-	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
-	if (exStyle&wsExToolWindow) != 0 || isExcludedPerchWindowClass(getWindowClassName(hwnd)) {
+		winBoolQuery(procIsIconic, hwnd, false) || winBoolQuery(procIsZoomed, hwnd, false) || isWindowCloaked(hwnd) || isWinPerchExcluded(hwnd) {
 		return ActiveWindowTopBar{}, false
 	}
 	bar := computeLogicalWindowTopBar(rc.Left, rc.Top, rc.Right, rc.Bottom, mon.Work.Left, mon.Work.Top, mon.Work.Right, mon.Work.Bottom, mon.DPIScale)

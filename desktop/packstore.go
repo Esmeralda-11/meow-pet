@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -93,7 +92,7 @@ func IsValidIdentifier(id string) bool { return validIDRe.MatchString(id) }
 func MakeSafeSlug(raw, fb string) string {
 	var b strings.Builder
 	dash := false
-	for _, r := range strings.ToLower(trimStr(raw)) {
+	for _, r := range lowerTrim(raw) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
 			b.WriteRune(r)
 			dash = false
@@ -191,6 +190,21 @@ func atomicWriteJSON(dst string, v any) error {
 	return atomicWriteFile(dst, append(b, '\n'))
 }
 
+func (ps *PackStore) packDir(id string) string { return filepath.Join(ps.PacksDir, id) }
+func packJSONPath(dir string) string           { return filepath.Join(dir, "pack.json") }
+
+func findVariantIdx(list []PetVariant, id string) int {
+	return slices.IndexFunc(list, func(v PetVariant) bool { return v.ID == id })
+}
+
+func wrapInvalidImageErr(err error, msg string) error {
+	var wsErr *WorkshopHTTPStatusError
+	if errors.As(err, &wsErr) {
+		return wsErr
+	}
+	return newWorkshopErr(400, "invalid_image", msg)
+}
+
 func readPackJSON(pjson string) (PetPack, bool) {
 	var p PetPack
 	b, err := os.ReadFile(pjson)
@@ -205,7 +219,7 @@ func writeOrRemovePackDir(dir string, p PetPack) error {
 	if !containsVariant(p.Variants, p.DefaultVariant) {
 		p.DefaultVariant = p.Variants[0].ID
 	}
-	return atomicWriteJSON(filepath.Join(dir, "pack.json"), p.StrippedForDisk())
+	return atomicWriteJSON(packJSONPath(dir), p.StrippedForDisk())
 }
 
 func (ps *PackStore) LoadSettings() PetSettings {
@@ -322,8 +336,8 @@ func (ps *PackStore) ensureInitialDaheiSeededUnlocked(force bool) {
 	_, _ = h.Write(sb)
 	hash := hex.EncodeToString(h.Sum(nil))
 
-	marker, dstDir := filepath.Join(ps.HomeDir, ".dahei-seeded"), filepath.Join(ps.PacksDir, "dahei")
-	dstJSON := filepath.Join(dstDir, "pack.json")
+	marker, dstDir := filepath.Join(ps.HomeDir, ".dahei-seeded"), ps.packDir("dahei")
+	dstJSON := packJSONPath(dstDir)
 	if !force {
 		if mb, err := os.ReadFile(marker); err == nil {
 			if trimStr(string(mb)) == hash {
@@ -370,8 +384,8 @@ func (ps *PackStore) scanLocalPacksUnlocked() []PetPack {
 		if !ent.IsDir() || !IsValidIdentifier(pid) {
 			continue
 		}
-		dir := filepath.Join(ps.PacksDir, pid)
-		p, ok := readPackJSON(filepath.Join(dir, "pack.json"))
+		dir := ps.packDir(pid)
+		p, ok := readPackJSON(packJSONPath(dir))
 		if !ok || len(p.Variants) == 0 {
 			continue
 		}
@@ -436,28 +450,28 @@ func (ps *PackStore) Packs() []PetPack {
 	return ps.copyPacksUnlocked()
 }
 
-func (ps *PackStore) ResolveVariant(packID, variantID string) (PetPack, PetVariant, []byte) {
+func (ps *PackStore) ResolveVariant(packID, variantID string) (resP PetPack, resV PetVariant, raw []byte) {
 	packs := ps.Packs()
 	if len(packs) == 0 {
-		return PetPack{}, PetVariant{}, nil
+		return
 	}
 	cp := packs[0]
 	if i := slices.IndexFunc(packs, func(p PetPack) bool { return p.ID == packID }); i >= 0 {
 		cp = packs[i]
 	}
 	if len(cp.Variants) == 0 {
-		return PetPack{}, PetVariant{}, nil
+		return
 	}
 	cv := cp.Variants[0]
-	if i := slices.IndexFunc(cp.Variants, func(v PetVariant) bool { return v.ID == variantID }); i >= 0 {
+	if i := findVariantIdx(cp.Variants, variantID); i >= 0 {
 		cv = cp.Variants[i]
 	}
 	if cp.IsTemplate {
-		b, _ := ps.ReadTemplateBytes(cp.ID, cv.Asset)
-		return cp, cv, b
+		raw, _ = ps.ReadTemplateBytes(cp.ID, cv.Asset)
+	} else {
+		raw, _ = readSafeChildBytes(ps.packDir(cp.ID), cv.Asset)
 	}
-	b, _ := readSafeChildBytes(filepath.Join(ps.PacksDir, cp.ID), cv.Asset)
-	return cp, cv, b
+	return cp, cv, raw
 }
 
 func writeVariantThumb(packDir, varID, thumbB64 string, sheetBytes []byte, cols, rows int) string {
@@ -469,8 +483,8 @@ func writeVariantThumb(packDir, varID, thumbB64 string, sheetBytes []byte, cols,
 			}
 		}
 	}
-	img, _, err := image.Decode(bytes.NewReader(sheetBytes))
-	if err != nil {
+	img := decodeNRGBABytes(sheetBytes)
+	if img == nil {
 		return ""
 	}
 	b := img.Bounds()
@@ -489,12 +503,13 @@ func writeVariantThumb(packDir, varID, thumbB64 string, sheetBytes []byte, cols,
 }
 
 func (ps *PackStore) saveUpsertedVariantUnlocked(packID, rawPID, packName string, nv PetVariant, keepJump bool) (PetPack, PetVariant, error) {
-	dir, pjson := filepath.Join(ps.PacksDir, packID), filepath.Join(ps.PacksDir, packID, "pack.json")
+	dir := ps.packDir(packID)
+	pjson := packJSONPath(dir)
 	assetDst, _ := ResolveSafeChild(dir, nv.Asset)
 	pack, ok := readPackJSON(pjson)
 	if ok {
 		pack.ID = packID
-		if idx := slices.IndexFunc(pack.Variants, func(v PetVariant) bool { return v.ID == nv.ID }); idx >= 0 {
+		if idx := findVariantIdx(pack.Variants, nv.ID); idx >= 0 {
 			old := pack.Variants[idx].Asset
 			if keepJump && !nv.SingleImage && !nv.DirectionalJump && !nv.FrontJump {
 				nv.DirectionalJump, nv.FrontJump = pack.Variants[idx].DirectionalJump, pack.Variants[idx].FrontJump
@@ -521,33 +536,38 @@ func (ps *PackStore) saveUpsertedVariantUnlocked(packID, rawPID, packName string
 	ps.reloadPacksUnlocked()
 	en := pack.EnrichedForAPI()
 	out := nv
-	if i := slices.IndexFunc(en.Variants, func(v PetVariant) bool { return v.ID == nv.ID }); i >= 0 {
+	if i := findVariantIdx(en.Variants, nv.ID); i >= 0 {
 		out = en.Variants[i]
 	}
 	return en, out, nil
 }
 
+func removePosesDir(packDir, varID string) {
+	if pDir, ok := ResolveSafeChild(packDir, path.Join("poses", varID)); ok {
+		_ = os.RemoveAll(pDir)
+	}
+}
+
 func (ps *PackStore) writeSparseVariantUnlocked(
 	packID, rawPID, packName, varID, varName, colHex, thumbB64 string,
 	poses map[string]*image.NRGBA, dropPoses bool,
-) (PetPack, PetVariant, error) {
+) (resP PetPack, resV PetVariant, err error) {
 	sheet, cols, rows, fIdx, fAnch := composeSparseV3Sheet(poses)
 	pngBytes, err := encodePNGBytes(sheet)
 	if err != nil {
-		return PetPack{}, PetVariant{}, err
+		return
 	}
-	dir, assetRel := filepath.Join(ps.PacksDir, packID), varID+"/spritesheet.png"
+	dir, assetRel := ps.packDir(packID), varID+"/spritesheet.png"
 	assetDst, ok := ResolveSafeChild(dir, assetRel)
 	if !ok {
-		return PetPack{}, PetVariant{}, errors.New("目标资源路径无效")
+		err = errors.New("目标资源路径无效")
+		return
 	}
-	if err := atomicWriteFile(assetDst, pngBytes); err != nil {
-		return PetPack{}, PetVariant{}, err
+	if err = atomicWriteFile(assetDst, pngBytes); err != nil {
+		return
 	}
 	if dropPoses {
-		if pDir, ok := ResolveSafeChild(dir, path.Join("poses", varID)); ok {
-			_ = os.RemoveAll(pDir)
-		}
+		removePosesDir(dir, varID)
 	}
 	prov, set := make([]string, 0, len(fIdx)), make(map[string]bool, len(fIdx))
 	for k := range fIdx {
@@ -591,18 +611,14 @@ func prepareSingleCatIdleCell(im *image.NRGBA, skipIfStd bool) (aligned *image.N
 	return aligned, hadAlpha, stripped, domHex, math.Round(scales["idle_open"]*10000.0) / 10000.0, nil
 }
 
-func (ps *PackStore) ImportSingleCat(req ImportSingleCatRequest) (PetPack, PetVariant, error) {
+func (ps *PackStore) ImportSingleCat(req ImportSingleCatRequest) (resP PetPack, resV PetVariant, err error) {
 	im, err := decodeNRGBAFromBase64(req.ImageBase64)
 	if err != nil {
-		var wsErr *WorkshopHTTPStatusError
-		if errors.As(err, &wsErr) {
-			return PetPack{}, PetVariant{}, wsErr
-		}
-		return PetPack{}, PetVariant{}, newWorkshopErr(400, "invalid_image", err.Error())
+		return resP, resV, wrapInvalidImageErr(err, err.Error())
 	}
 	cell, _, _, domHex, _, err := prepareSingleCatIdleCell(im, true)
 	if err != nil {
-		return PetPack{}, PetVariant{}, err
+		return
 	}
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
@@ -611,25 +627,26 @@ func (ps *PackStore) ImportSingleCat(req ImportSingleCatRequest) (PetPack, PetVa
 	return ps.writeSparseVariantUnlocked(pid, rawPID, req.PackName, vid, vName, firstNonEmpty(req.Color, domHex), "", map[string]*image.NRGBA{"idle_open": cell}, true)
 }
 
-func (ps *PackStore) ImportSpriteSheet(req ImportSpriteRequest) (PetPack, PetVariant, error) {
+func (ps *PackStore) ImportSpriteSheet(req ImportSpriteRequest) (resP PetPack, resV PetVariant, err error) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	imgBytes, ext, err := decodeBase64Payload(firstNonEmpty(req.SpritesheetBase64, req.PNGBase64, req.ImageBase64))
 	if err != nil {
-		return PetPack{}, PetVariant{}, err
+		return
 	}
-	if _, err := validateImageDimensionsFromBytes(imgBytes); err != nil {
-		return PetPack{}, PetVariant{}, err
+	if _, err = validateImageDimensionsFromBytes(imgBytes); err != nil {
+		return
 	}
 	vName, rawPID := firstNonEmpty(req.VariantName, req.Name, "新猫咪"), trimStr(req.PackID)
 	pid, vid := resolvePackAndVarSlug(rawPID, req.PackName, "", req.VariantID, vName)
 	layout := firstNonEmpty(req.Layout, "codex-v2-8x11")
 	if layout == "single-image" || (req.Cols == 1 && req.Rows == 1) {
-		im, _, derr := image.Decode(bytes.NewReader(imgBytes))
-		if derr != nil {
-			return PetPack{}, PetVariant{}, fmt.Errorf("无法解析图片: %w", derr)
+		cell := decodeNRGBABytes(imgBytes)
+		if cell == nil {
+			err = errors.New("无法解析图片")
+			return
 		}
-		cell, domHex := toNRGBA(im), ""
+		domHex := ""
 		if aligned, _, _, dh, _, nerr := prepareSingleCatIdleCell(cell, true); nerr == nil && aligned != nil {
 			cell, domHex = aligned, dh
 		}
@@ -643,23 +660,22 @@ func (ps *PackStore) ImportSpriteSheet(req ImportSpriteRequest) (PetPack, PetVar
 	fw, fh := req.FrameWidth, req.FrameHeight
 	if fw <= 0 || fh <= 0 {
 		fw, fh = StandardCellW, StandardCellH
-		if im, _, derr := image.Decode(bytes.NewReader(imgBytes)); derr == nil {
+		if im := decodeNRGBABytes(imgBytes); im != nil {
 			fw, fh = max(1, im.Bounds().Dx()/cols), max(1, im.Bounds().Dy()/rows)
 		}
 	}
 
-	dir, assetRel := filepath.Join(ps.PacksDir, pid), vid+"/spritesheet"+ext
+	dir, assetRel := ps.packDir(pid), vid+"/spritesheet"+ext
 	assetDst, ok := ResolveSafeChild(dir, assetRel)
 	if !ok {
-		return PetPack{}, PetVariant{}, errors.New("目标资源路径无效")
+		err = errors.New("目标资源路径无效")
+		return
 	}
-	if err := atomicWriteFile(assetDst, imgBytes); err != nil {
-		return PetPack{}, PetVariant{}, err
+	if err = atomicWriteFile(assetDst, imgBytes); err != nil {
+		return
 	}
 	if req.SingleImage {
-		if pDir, ok := ResolveSafeChild(dir, path.Join("poses", vid)); ok {
-			_ = os.RemoveAll(pDir)
-		}
+		removePosesDir(dir, vid)
 	}
 	outLayout := "codex-v2-8x11"
 	if layout == "sparse-v3" {
@@ -680,7 +696,7 @@ func (ps *PackStore) RenamePack(req PackManageRequest) error {
 	if !IsValidIdentifier(req.PackID) {
 		return errors.New("分组标识无效")
 	}
-	pjson := filepath.Join(ps.PacksDir, req.PackID, "pack.json")
+	pjson := packJSONPath(ps.packDir(req.PackID))
 	pack, ok := readPackJSON(pjson)
 	if !ok {
 		return errors.New("猫包不存在或清单格式无效")
@@ -691,7 +707,7 @@ func (ps *PackStore) RenamePack(req PackManageRequest) error {
 	}
 	if req.VariantID == "" {
 		pack.Name = next
-	} else if idx := slices.IndexFunc(pack.Variants, func(v PetVariant) bool { return v.ID == req.VariantID }); idx >= 0 {
+	} else if idx := findVariantIdx(pack.Variants, req.VariantID); idx >= 0 {
 		pack.Variants[idx].Name = next
 	} else {
 		return errors.New("未找到待改名角色")
@@ -723,9 +739,7 @@ func removeVariantFiles(packDir, varID string, v PetVariant, emptyParentOnly boo
 			_ = os.Remove(t)
 		}
 	}
-	if pDir, ok := ResolveSafeChild(packDir, path.Join("poses", varID)); ok {
-		_ = os.RemoveAll(pDir)
-	}
+	removePosesDir(packDir, varID)
 }
 
 func (ps *PackStore) MoveVariant(req PackManageRequest) (MoveResult, error) {
@@ -742,16 +756,16 @@ func (ps *PackStore) MoveVariant(req PackManageRequest) (MoveResult, error) {
 		return MoveResult{FromPackID: req.PackID, FromVariantID: req.VariantID, ToPackID: dstID, ToVariantID: req.VariantID}, nil
 	}
 
-	srcDir, dstDir := filepath.Join(ps.PacksDir, req.PackID), filepath.Join(ps.PacksDir, dstID)
-	srcPack, ok := readPackJSON(filepath.Join(srcDir, "pack.json"))
+	srcDir, dstDir := ps.packDir(req.PackID), ps.packDir(dstID)
+	srcPack, ok := readPackJSON(packJSONPath(srcDir))
 	if !ok {
 		return MoveResult{}, errors.New("源猫包不存在")
 	}
-	idx := slices.IndexFunc(srcPack.Variants, func(v PetVariant) bool { return v.ID == req.VariantID })
+	idx := findVariantIdx(srcPack.Variants, req.VariantID)
 	if idx < 0 {
 		return MoveResult{}, errors.New("未找到待移动角色")
 	}
-	dstPack, hasDst := readPackJSON(filepath.Join(dstDir, "pack.json"))
+	dstPack, hasDst := readPackJSON(packJSONPath(dstDir))
 	if hasDst {
 		dstPack.ID = dstID
 	} else {
@@ -842,7 +856,7 @@ func (ps *PackStore) MoveVariant(req PackManageRequest) (MoveResult, error) {
 }
 
 func containsVariant(list []PetVariant, id string) bool {
-	return id != "" && slices.ContainsFunc(list, func(v PetVariant) bool { return v.ID == id })
+	return id != "" && findVariantIdx(list, id) >= 0
 }
 
 func (ps *PackStore) DeleteVariant(req PackManageRequest) error {
@@ -874,13 +888,13 @@ func (ps *PackStore) DeleteVariant(req PackManageRequest) error {
 		return errors.New("桌面至少需保留 1 只猫咪，请先添加其他猫咪后再删除最后一只")
 	}
 
-	dir := filepath.Join(ps.PacksDir, req.PackID)
+	dir := ps.packDir(req.PackID)
 	if req.VariantID == "" {
 		_ = os.RemoveAll(dir)
 		ps.reloadPacksUnlocked()
 		return nil
 	}
-	pack, ok := readPackJSON(filepath.Join(dir, "pack.json"))
+	pack, ok := readPackJSON(packJSONPath(dir))
 	if !ok {
 		return errors.New("猫包不存在")
 	}

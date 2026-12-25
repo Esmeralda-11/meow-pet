@@ -78,13 +78,18 @@ func makeFallbackSparseVariant(v PetVariant) (PetVariant, *image.NRGBA) {
 	return v, makeFallbackCatImage()
 }
 
-func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
-	var src *image.NRGBA
-	if len(raw) > 0 {
-		if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
-			src = toNRGBA(img)
-		}
+func decodeNRGBABytes(raw []byte) *image.NRGBA {
+	if len(raw) == 0 {
+		return nil
 	}
+	if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+		return toNRGBA(img)
+	}
+	return nil
+}
+
+func NewSpriteAtlas(v PetVariant, raw []byte) *SpriteAtlas {
+	src := decodeNRGBABytes(raw)
 	if src == nil {
 		v, src = makeFallbackSparseVariant(v)
 	}
@@ -107,8 +112,10 @@ func (a *SpriteAtlas) HasAnyNonEmptyCell() bool {
 	return ok && a.IsCellNonEmpty(a.fallbackRow, a.fallbackCol)
 }
 
+func newStdCell() *image.NRGBA { return image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH)) }
+
 func makeFallbackCatImage() *image.NRGBA {
-	img := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+	img := newStdCell()
 	body, eye := color.NRGBA{32, 32, 38, 255}, color.NRGBA{242, 184, 75, 255}
 	for y := 0; y < StandardCellH; y++ {
 		for x := 0; x < StandardCellW; x++ {

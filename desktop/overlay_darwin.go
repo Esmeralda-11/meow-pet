@@ -372,57 +372,43 @@ func goDarwinHitTestWindows(winIDs *C.MeowConstU32, count C.int, px, py C.double
 	}
 }
 
+func withDarwinHost(fn func(*OverlayHost)) {
+	if o := currentDarwinHost(); o != nil {
+		fn(o)
+	}
+}
+
 //export goDarwinOnReady
 func goDarwinOnReady() {
-	if o := currentDarwinHost(); o != nil {
-		o.startBackgroundTopBarPoller()
-		o.refreshScreens()
-		o.syncFromController(true)
-	}
+	withDarwinHost(func(o *OverlayHost) { o.startBackgroundTopBarPoller(); o.refreshScreens(); o.syncFromController(true) })
 }
 
 //export goDarwinOnSync
 func goDarwinOnSync() {
-	if o := currentDarwinHost(); o != nil {
-		o.refreshScreens()
-		o.syncFromController(false)
-	}
+	withDarwinHost(func(o *OverlayHost) { o.refreshScreens(); o.syncFromController(false) })
 }
 
 //export goDarwinOnScreenChanged
 func goDarwinOnScreenChanged() {
-	if o := currentDarwinHost(); o != nil {
-		o.refreshScreens()
-		o.syncFromController(true)
-	}
+	withDarwinHost(func(o *OverlayHost) { o.refreshScreens(); o.syncFromController(true) })
 }
 
 //export goDarwinOnTick
-func goDarwinOnTick() {
-	if o := currentDarwinHost(); o != nil {
-		o.onTick()
-	}
-}
+func goDarwinOnTick() { withDarwinHost(func(o *OverlayHost) { o.onTick() }) }
 
 //export goDarwinOnResetPos
-func goDarwinOnResetPos() {
-	if o := currentDarwinHost(); o != nil {
-		o.resetAllToCorners()
-	}
-}
+func goDarwinOnResetPos() { withDarwinHost(func(o *OverlayHost) { o.resetAllToCorners() }) }
 
 //export goDarwinOnToggleClickThrough
 func goDarwinOnToggleClickThrough() {
-	if o := currentDarwinHost(); o != nil {
-		o.toggleClickThroughLock()
-	}
+	withDarwinHost(func(o *OverlayHost) { o.toggleClickThroughLock() })
 }
 
 //export goDarwinPointerEvent
 func goDarwinPointerEvent(winID C.uint32_t, kind C.int, px, py C.double) {
-	if o := currentDarwinHost(); o != nil {
+	withDarwinHost(func(o *OverlayHost) {
 		o.handlePointerEvent(uint32(winID), int(kind), float64(px), float64(py), time.Now())
-	}
+	})
 }
 
 //export goDarwinPlaceHUD

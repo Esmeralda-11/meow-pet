@@ -87,7 +87,24 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]any{"ok": false, "error": msg})
+	writeJSON(w, status, jsonMap{"ok": false, "error": msg})
+}
+
+func writeOK(w http.ResponseWriter, v any) { writeJSON(w, http.StatusOK, v) }
+func writeOKFlag(w http.ResponseWriter)    { writeOK(w, jsonMap{"ok": true}) }
+func writeOKMap(w http.ResponseWriter, m jsonMap) {
+	m["ok"] = true
+	writeOK(w, m)
+}
+
+func writeBadReq(w http.ResponseWriter, msg string) { writeJSONError(w, http.StatusBadRequest, msg) }
+
+func writeForbidden(w http.ResponseWriter, msg string) { writeJSONError(w, http.StatusForbidden, msg) }
+
+func writeNotFound(w http.ResponseWriter, msg string) { writeJSONError(w, http.StatusNotFound, msg) }
+
+func writeErr500(w http.ResponseWriter, err error) {
+	writeJSONError(w, http.StatusInternalServerError, err.Error())
 }
 
 func writeWorkshopError(w http.ResponseWriter, err error) {
@@ -100,7 +117,7 @@ func writeWorkshopError(w http.ResponseWriter, err error) {
 		if st < 400 || st >= 600 {
 			st = http.StatusBadRequest
 		}
-		writeJSON(w, st, map[string]any{"ok": false, "code": wsErr.Code, "error": wsErr.Msg})
+		writeJSON(w, st, jsonMap{"ok": false, "code": wsErr.Code, "error": wsErr.Msg})
 		return
 	}
 	writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -127,7 +144,7 @@ func contentTypeForPath(p string) string {
 }
 
 func isLoopbackHostname(host string) bool {
-	h := strings.ToLower(trimStr(host))
+	h := lowerTrim(host)
 	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
@@ -173,11 +190,11 @@ func isAllowedLoopbackHost(rawHost, remoteAddr string) bool {
 func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if !isAllowedLoopbackHost(r.Host, r.RemoteAddr) {
-		writeJSONError(w, http.StatusForbidden, "拒绝非本机回环 Host 请求")
+		writeForbidden(w, "拒绝非本机回环 Host 请求")
 		return
 	}
-	if strings.EqualFold(trimStr(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
-		writeJSONError(w, http.StatusForbidden, "拒绝跨站浏览器请求：Sec-Fetch-Site=cross-site")
+	if lowerTrim(r.Header.Get("Sec-Fetch-Site")) == "cross-site" {
+		writeForbidden(w, "拒绝跨站浏览器请求：Sec-Fetch-Site=cross-site")
 		return
 	}
 	orig := trimStr(r.Header.Get("Origin"))
@@ -193,7 +210,7 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && !isAllowedLocalOrigin(orig) {
-		writeJSONError(w, http.StatusForbidden, "拒绝跨站写请求：不受信任的 Origin")
+		writeForbidden(w, "拒绝跨站写请求：不受信任的 Origin")
 		return
 	}
 
@@ -203,103 +220,104 @@ func (b *BridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctrl := b.controller
 	switch {
 	case r.Method == http.MethodGet && (p == "/health" || p == "/api/health"):
-		writeJSON(w, http.StatusOK, b.controller.HealthSnapshot())
+		writeOK(w, ctrl.HealthSnapshot())
 	case r.Method == http.MethodGet && p == "/api/state":
-		writeJSON(w, http.StatusOK, b.controller.StateSnapshot())
+		writeOK(w, ctrl.StateSnapshot())
 	case r.Method == http.MethodPost && p == "/api/update/check":
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": b.controller.CheckForUpdates(r.Context(), true)})
+		writeOKMap(w, jsonMap{"update": ctrl.CheckForUpdates(r.Context(), true)})
 	case r.Method == http.MethodPost && p == "/api/update/dismiss":
 		var req struct{ Version string }
 		if b.decodeOptionalReq(w, r, &req) {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": b.controller.DismissUpdate(req.Version)})
+			writeOKMap(w, jsonMap{"update": ctrl.DismissUpdate(req.Version)})
 		}
 	case r.Method == http.MethodPost && p == "/api/update/open":
-		u, ok := b.controller.OpenUpdateDownload()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": u, "opened": ok})
+		u, ok := ctrl.OpenUpdateDownload()
+		writeOKMap(w, jsonMap{"url": u, "opened": ok})
 	case r.Method == http.MethodGet && p == "/api/packs":
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "packs": b.controller.PacksSnapshot()})
+		writeOKMap(w, jsonMap{"packs": ctrl.PacksSnapshot()})
 	case r.Method == http.MethodPost && p == "/api/packs/open-dir":
-		b.controller.OpenPacksDirectory()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		ctrl.OpenPacksDirectory()
+		writeOKFlag(w)
 	case r.Method == http.MethodPost && p == "/api/settings":
 		var patch PetSettingsPatch
 		if b.decodeOptionalReq(w, r, &patch) {
-			if updated, err := b.controller.ApplySettingsPatch(patch); err != nil {
-				writeJSONError(w, http.StatusBadRequest, err.Error())
+			if updated, err := ctrl.ApplySettingsPatch(patch); err != nil {
+				writeBadReq(w, err.Error())
 			} else {
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": updated})
+				writeOKMap(w, jsonMap{"settings": updated})
 			}
 		}
 	case r.Method == http.MethodPost && p == "/api/event":
 		var ev PetEvent
 		if b.decodeReq(w, r, &ev) {
-			b.controller.ReceiveEvent(ev)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			ctrl.ReceiveEvent(ev)
+			writeOKFlag(w)
 		}
 	case r.Method == http.MethodPost && p == "/api/companion/dismiss":
 		var req struct{ Revision uint64 }
 		if b.decodeOptionalReq(w, r, &req) {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "companion": b.controller.DismissCompanionAttention(req.Revision)})
+			writeOKMap(w, jsonMap{"companion": ctrl.DismissCompanionAttention(req.Revision)})
 		}
 	case r.Method == http.MethodPost && p == "/api/companion/test-attention":
 		var req struct{ Client, AlertLevel, Text string }
 		if b.decodeOptionalReq(w, r, &req) {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "companion": b.controller.TriggerTestAttention(req.Client, req.AlertLevel, req.Text)})
+			writeOKMap(w, jsonMap{"companion": ctrl.TriggerTestAttention(req.Client, req.AlertLevel, req.Text)})
 		}
 	case r.Method == http.MethodPost && p == "/api/reset-position":
-		b.controller.ResetCornerPosition()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		ctrl.ResetCornerPosition()
+		writeOKFlag(w)
 	case r.Method == http.MethodPost && p == "/api/quit":
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		go func() { time.Sleep(120 * time.Millisecond); b.controller.QuitApplication() }()
+		writeOKFlag(w)
+		go func() { time.Sleep(120 * time.Millisecond); ctrl.QuitApplication() }()
 	case r.Method == http.MethodGet && (p == "/" || p == "/workshop" || strings.HasPrefix(p, "/workshop/")):
 		rel := "index.html"
 		if strings.HasPrefix(p, "/workshop/") && p != "/workshop/" {
 			rel = strings.TrimPrefix(p, "/workshop/")
 		}
-		if data, ok := b.controller.Store().ReadWorkshopBytes(rel); ok {
+		if data, ok := ctrl.Store().ReadWorkshopBytes(rel); ok {
 			writeBytes(w, http.StatusOK, contentTypeForPath(rel), data)
 		} else {
-			writeJSONError(w, http.StatusNotFound, "工坊资源不存在")
+			writeNotFound(w, "工坊资源不存在")
 		}
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/templates/"):
 		b.servePackAsset(w, strings.TrimPrefix(p, "/templates/"), true)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/local-packs/"):
 		b.servePackAsset(w, strings.TrimPrefix(p, "/local-packs/"), false)
 	default:
-		writeJSONError(w, http.StatusNotFound, "接口不存在")
+		writeNotFound(w, "接口不存在")
 	}
 }
 
 func (b *BridgeServer) servePackAsset(w http.ResponseWriter, rest string, isTemplate bool) {
 	packID, rel, ok := strings.Cut(rest, "/")
 	if !ok || packID == "" {
-		writeJSONError(w, http.StatusBadRequest, "非法资源路径")
+		writeBadReq(w, "非法资源路径")
 		return
 	}
 	if !IsValidIdentifier(packID) || !isSafeRelSubpath(rel) {
-		writeJSONError(w, http.StatusForbidden, "非法分组或文件路径")
+		writeForbidden(w, "非法分组或文件路径")
 		return
 	}
 	if isTemplate {
 		if d, ok := b.controller.Store().ReadTemplateBytes(packID, rel); ok {
 			writeBytes(w, http.StatusOK, contentTypeForPath(rel), d)
 		} else {
-			writeJSONError(w, http.StatusNotFound, "模板资源不存在")
+			writeNotFound(w, "模板资源不存在")
 		}
 		return
 	}
 	p, ok := ResolveSafeChild(filepath.Join(b.controller.Store().PacksDir, packID), rel)
 	if !ok {
-		writeJSONError(w, http.StatusForbidden, "非法文件路径")
+		writeForbidden(w, "非法文件路径")
 		return
 	}
 	if d, err := os.ReadFile(p); err == nil {
 		writeBytes(w, http.StatusOK, contentTypeForPath(rel), d)
 	} else {
-		writeJSONError(w, http.StatusNotFound, "猫包资源不存在")
+		writeNotFound(w, "猫包资源不存在")
 	}
 }
 
@@ -395,7 +413,7 @@ func (b *BridgeServer) handleAgentsAPI(w http.ResponseWriter, r *http.Request, p
 		env = DefaultAgentEnv(b.controller.Store().HomeDir, b.port)
 	}
 	if r.Method == http.MethodGet && p == "/api/agents/status" {
-		writeJSON(w, http.StatusOK, env.Status())
+		writeOK(w, env.Status())
 		return true
 	}
 	if r.Method != http.MethodPost || (p != "/api/agents/connect" && p != "/api/agents/disconnect") {
@@ -416,16 +434,14 @@ func (b *BridgeServer) handleAgentsAPI(w http.ResponseWriter, r *http.Request, p
 	}
 	if err != nil {
 		if conflict, ok := err.(*AgentConflictError); ok {
-			writeJSON(w, http.StatusConflict, map[string]any{
+			writeJSON(w, http.StatusConflict, jsonMap{
 				"ok": false, "code": "MAGPIE_MANAGED", "error": conflict.Msg, "snippet": conflict.Snippet, "client": conflict.Client,
 			})
 		} else {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+			writeBadReq(w, err.Error())
 		}
 		return true
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "client": strings.ToLower(trimStr(req.Client)), "backupPath": bak, "message": msg,
-	})
+	writeOKMap(w, jsonMap{"client": lowerTrim(req.Client), "backupPath": bak, "message": msg})
 	return true
 }

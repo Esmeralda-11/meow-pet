@@ -440,3 +440,31 @@ func TestDarwinDragInterruptedByLockHiddenAndLateRelease(t *testing.T) {
 			o.draggingWinID, cat.Actor.Pressing, cat.Actor.State)
 	}
 }
+
+func TestDarwinHUDCardViewFlippedGeometryAndDownwardShadow(t *testing.T) {
+	hudSrcBytes, err := os.ReadFile("hud_darwin.m")
+	if err != nil {
+		t.Fatalf("read hud_darwin.m: %v", err)
+	}
+	hudSrc := string(hudSrcBytes)
+
+	cardImplRe := regexp.MustCompile(`@implementation\s+MeowHUDCardView[\s\S]*?-\s*\(BOOL\)isFlipped\s*\{\s*return\s+YES;\s*\}[\s\S]*?@end`)
+	if !cardImplRe.MatchString(hudSrc) {
+		t.Fatalf("hud_darwin.m must define flipped MeowHUDCardView so bubble tail and attention card layout stay top-down")
+	}
+	if !strings.Contains(hudSrc, "_card = [[MeowHUDCardView alloc] initWithFrame:") {
+		t.Fatalf("hud_darwin.m must instantiate _card as MeowHUDCardView instead of unflipped NSView")
+	}
+	if strings.Contains(hudSrc, "_card = [[NSView alloc] initWithFrame:") {
+		t.Fatalf("hud_darwin.m must not regress _card to unflipped NSView")
+	}
+	if !strings.Contains(hudSrc, "shadowOffset = CGSizeMake(0.0, dark ? 3.0 : 2.0);") {
+		t.Fatalf("hud_darwin.m shadowOffset must cast downward (+3/+2) inside flipped root view")
+	}
+	if !strings.Contains(hudSrc, "_shape.contentsScale = sc;") || !strings.Contains(hudSrc, "_closeX.contentsScale = sc;") {
+		t.Fatalf("hud_darwin.m must set Retina contentsScale on _shape and _closeX layers")
+	}
+	if !strings.Contains(hudSrc, "- (void)resetHidden") || !strings.Contains(hudSrc, "_revision != prevRev") {
+		t.Fatalf("hud_darwin.m must reset _downZone and bounce animation on hide or revision change")
+	}
+}

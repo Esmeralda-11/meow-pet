@@ -225,13 +225,13 @@ func SanitizeUpdateURL(raw string) string {
 func SelectPlatformDownloadURL(goos string, assets []githubReleaseAsset, fallbackHTMLURL string) string {
 	pickZip := func(match func(low string) bool) string {
 		for _, a := range assets {
-			if low := strings.ToLower(trimStr(a.Name)); strings.HasSuffix(low, ".zip") && match(low) && IsAllowedUpdateURL(a.BrowserDownloadURL) {
+			if low := lowerTrim(a.Name); strings.HasSuffix(low, ".zip") && match(low) && IsAllowedUpdateURL(a.BrowserDownloadURL) {
 				return trimStr(a.BrowserDownloadURL)
 			}
 		}
 		return ""
 	}
-	switch strings.ToLower(trimStr(goos)) {
+	switch lowerTrim(goos) {
 	case "windows":
 		if u := firstNonEmpty(
 			pickZip(func(low string) bool { return strings.Contains(low, "windows") }),
@@ -447,23 +447,26 @@ func (m *UpdateManager) recordManualOutcomeLocked(status, errMsg string, now tim
 	return res
 }
 
-func fetchLatestReleasePayload(ctx context.Context, client *http.Client, endpoint, curVer string) (*githubReleasePayload, bool, string, string) {
+func fetchLatestReleasePayload(ctx context.Context, client *http.Client, endpoint, curVer string) (rel *githubReleasePayload, canceled bool, failSt, failMsg string) {
 	reqCtx, cancel := context.WithTimeout(ctx, UpdateCheckTimeout)
 	defer cancel()
+	failSt, failMsg = "error", errUpdateConnectMsg
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, false, "error", errUpdateConnectMsg
+		return
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "MeowPet/"+curVer)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, ctx.Err() == context.Canceled, "error", errUpdateConnectMsg
+		canceled = ctx.Err() == context.Canceled
+		return
 	}
 	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	_ = resp.Body.Close()
 	if rerr != nil {
-		return nil, ctx.Err() == context.Canceled, "error", errUpdateConnectMsg
+		canceled = ctx.Err() == context.Canceled
+		return
 	}
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
@@ -471,13 +474,13 @@ func fetchLatestReleasePayload(ctx context.Context, client *http.Client, endpoin
 	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
 		return nil, false, "error", errUpdateRateLimitMsg
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return nil, false, "error", errUpdateConnectMsg
+		return
 	}
-	var rel githubReleasePayload
-	if json.Unmarshal(body, &rel) != nil {
-		return nil, false, "error", errUpdateConnectMsg
+	var out githubReleasePayload
+	if json.Unmarshal(body, &out) != nil {
+		return
 	}
-	return &rel, false, "", ""
+	return &out, false, "", ""
 }
 
 func (m *UpdateManager) Check(ctx context.Context, manual bool) (UpdateInfo, string) {
@@ -535,11 +538,9 @@ func (m *UpdateManager) Check(ctx context.Context, manual bool) (UpdateInfo, str
 	if CompareSemver(latestVer, curVer) > 0 {
 		if manual {
 			m.persisted.DismissedVersion, m.persisted.NotifiedVersion = "", latestVer
-		} else {
-			if !sameSemver(m.persisted.DismissedVersion, latestVer) {
-				m.persisted.DismissedVersion = ""
-			}
-			if !sameSemver(m.persisted.DismissedVersion, latestVer) && !sameSemver(m.persisted.NotifiedVersion, latestVer) {
+		} else if !sameSemver(m.persisted.DismissedVersion, latestVer) {
+			m.persisted.DismissedVersion = ""
+			if !sameSemver(m.persisted.NotifiedVersion, latestVer) {
 				m.persisted.NotifiedVersion, notifyVer = latestVer, latestVer
 			}
 		}

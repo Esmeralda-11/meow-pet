@@ -41,16 +41,17 @@ type HUDAttentionPalette struct {
 }
 
 func MorandiAttentionPalette(alertLevel string, isDark bool) HUDAttentionPalette {
-	terra := strings.EqualFold(strings.TrimSpace(alertLevel), "terracotta")
+	rgb := func(r, g, b uint8) HUDColorRGB { return HUDColorRGB{r, g, b} }
+	terra := lowerTrim(alertLevel) == "terracotta"
 	switch {
 	case terra && isDark:
-		return HUDAttentionPalette{true, "terracotta", HUDColorRGB{0x2D, 0x1E, 0x1D}, HUDColorRGB{0xD4, 0x7A, 0x72}, HUDColorRGB{0xE0, 0x89, 0x80}, HUDColorRGB{0xF5, 0xE8, 0xE7}}
+		return HUDAttentionPalette{true, "terracotta", rgb(0x2D, 0x1E, 0x1D), rgb(0xD4, 0x7A, 0x72), rgb(0xE0, 0x89, 0x80), rgb(0xF5, 0xE8, 0xE7)}
 	case terra:
-		return HUDAttentionPalette{false, "terracotta", HUDColorRGB{0xFC, 0xF3, 0xF2}, HUDColorRGB{0xA6, 0x52, 0x52}, HUDColorRGB{0xC8, 0x5A, 0x4A}, HUDColorRGB{0x33, 0x1B, 0x1A}}
+		return HUDAttentionPalette{false, "terracotta", rgb(0xFC, 0xF3, 0xF2), rgb(0xA6, 0x52, 0x52), rgb(0xC8, 0x5A, 0x4A), rgb(0x33, 0x1B, 0x1A)}
 	case isDark:
-		return HUDAttentionPalette{true, "amber", HUDColorRGB{0x2B, 0x22, 0x18}, HUDColorRGB{0xD9, 0x9B, 0x52}, HUDColorRGB{0xE5, 0xA9, 0x5C}, HUDColorRGB{0xF4, 0xEC, 0xE2}}
+		return HUDAttentionPalette{true, "amber", rgb(0x2B, 0x22, 0x18), rgb(0xD9, 0x9B, 0x52), rgb(0xE5, 0xA9, 0x5C), rgb(0xF4, 0xEC, 0xE2)}
 	default:
-		return HUDAttentionPalette{false, "amber", HUDColorRGB{0xFD, 0xF7, 0xEF}, HUDColorRGB{0xB8, 0x73, 0x2E}, HUDColorRGB{0xD9, 0x8A, 0x36}, HUDColorRGB{0x2E, 0x24, 0x19}}
+		return HUDAttentionPalette{false, "amber", rgb(0xFD, 0xF7, 0xEF), rgb(0xB8, 0x73, 0x2E), rgb(0xD9, 0x8A, 0x36), rgb(0x2E, 0x24, 0x19)}
 	}
 }
 
@@ -80,16 +81,16 @@ func (vm HUDViewModel) ShowsCloseButton() bool {
 }
 
 func unlockHintForPlatform(platform string) string {
-	if firstNonEmpty(strings.ToLower(strings.TrimSpace(platform)), runtime.GOOS) == "windows" {
+	if firstNonEmpty(lowerTrim(platform), runtime.GOOS) == "windows" {
 		return HUDUnlockHintWindows
 	}
 	return HUDUnlockHintDarwin
 }
 
-func collapseSpaces(s string) string { return strings.Join(strings.Fields(strings.TrimSpace(s)), " ") }
+func collapseSpaces(s string) string { return strings.Join(strings.Fields(trimStr(s)), " ") }
 
 func formatAttentionTitle(att AttentionCardState) string {
-	base := strings.TrimSpace(att.Title)
+	base := trimStr(att.Title)
 	if base == "" {
 		base = companionClientTitle(normalizeCompanionClientID(att.ClientID)) + " · 待确认"
 	} else if !strings.Contains(base, "待确认") {
@@ -148,7 +149,7 @@ func BuildHUDViewModel(rs RenderSnapshot, opts HUDBuildOptions) HUDViewModel {
 	hasWorkStatus := isActiveWork(normSt) || normSt == "DONE" || normSt == "ERROR"
 	if st.ShowSpeechBubble {
 		raw := collapseSpaces(rs.SpeechText)
-		if raw == "" && strings.TrimSpace(rs.ThinkingText) != "" && isActiveWork(normSt) {
+		if raw == "" && trimStr(rs.ThinkingText) != "" && isActiveWork(normSt) {
 			raw = "思考：" + collapseSpaces(rs.ThinkingText)
 		}
 		if bubbleText := clipCompanionRunes(raw, 64); bubbleText != "" {
@@ -159,7 +160,7 @@ func BuildHUDViewModel(rs RenderSnapshot, opts HUDBuildOptions) HUDViewModel {
 		}
 	}
 	if st.ShowStatusPill || hasWorkStatus {
-		if pillText := clipCompanionRunes(firstNonEmpty(strings.TrimSpace(rs.Badge), defaultBadgeForStatus(normSt)), 18); pillText != "" {
+		if pillText := clipCompanionRunes(firstNonEmpty(trimStr(rs.Badge), defaultBadgeForStatus(normSt)), 18); pillText != "" {
 			return HUDViewModel{Variant: HUDVariantPill, ClickThrough: true, PillText: pillText, PillDot: pillDot}
 		}
 	}
@@ -284,9 +285,9 @@ type HUDPlacement struct {
 }
 
 func ComputeHUDPlacement(in HUDPlacementInput) HUDPlacement {
-	baseline, defW, defH := HUDNormalHeadroomPt, 160.0, 38.0
+	baseline, defW, defH, gapAbove := HUDNormalHeadroomPt, 160.0, 38.0, 6.0
 	if in.IsAttention {
-		baseline, defW, defH = HUDAttentionHeadroomPt, 210.0, 76.0
+		baseline, defW, defH, gapAbove = HUDAttentionHeadroomPt, 210.0, 76.0, 8.0
 	}
 	w, h := in.Width, in.Height
 	if w <= 0 {
@@ -310,8 +311,11 @@ func ComputeHUDPlacement(in HUDPlacementInput) HUDPlacement {
 	if catB <= catT {
 		catT, catB = in.HeadTopY, in.HeadTopY+120.0
 	}
-	anchorTop := math.Min(in.HeadTopY, catT)
-	const edgePad, gapAbove, gapSide = 8.0, 8.0, 10.0
+	anchorTop := in.HeadTopY
+	if !isFiniteFloat(anchorTop) || (catB > catT && (anchorTop < catT-math.Max(16.0, (catB-catT)*0.25) || anchorTop > catB)) {
+		anchorTop = catT
+	}
+	const edgePad, gapSide = 8.0, 10.0
 	minX, maxX := wl+edgePad, math.Max(wl+edgePad, wr-edgePad-w)
 	minY, maxY := wt+edgePad, math.Max(wt+edgePad, wb-edgePad-h)
 

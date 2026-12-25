@@ -89,11 +89,7 @@ func decodeNRGBAFromBase64(raw string) (*image.NRGBA, error) {
 func decodeAndNormalizePoseSlot(key, rawImg string) (*image.NRGBA, error) {
 	im, err := decodeNRGBAFromBase64(rawImg)
 	if err != nil {
-		var wsErr *WorkshopHTTPStatusError
-		if errors.As(err, &wsErr) {
-			return nil, wsErr
-		}
-		return nil, newWorkshopErr(400, "invalid_image", fmt.Sprintf("动作槽位 %s 图片无效: %v", key, err))
+		return nil, wrapInvalidImageErr(err, fmt.Sprintf("动作槽位 %s 图片无效: %v", key, err))
 	}
 	return normalizePoseCell192x208(im)
 }
@@ -227,7 +223,7 @@ func SliceBatchGrid(img *image.NRGBA, cols, rows int, preserveLift bool) ([]*ima
 	}
 	cells := make([]*image.NRGBA, cols*rows)
 	for i := range cells {
-		cells[i] = image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+		cells[i] = newStdCell()
 	}
 	if img == nil || img.Bounds().Dx() < cols*2 || img.Bounds().Dy() < rows*2 {
 		return cells, false, false, false, "#3c6117"
@@ -304,7 +300,7 @@ func SliceBatchGrid(img *image.NRGBA, cols, rows int, preserveLift bool) ([]*ima
 
 func cloneNRGBACell(src *image.NRGBA) *image.NRGBA {
 	if src == nil {
-		return image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+		return newStdCell()
 	}
 	b := src.Bounds()
 	dst := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
@@ -318,8 +314,14 @@ func mirrorNRGBACell(src *image.NRGBA) *image.NRGBA {
 	return cp
 }
 
+func drawOpaqueFitToCell(dst, src *image.NRGBA, bb image.Rectangle, fit float64) {
+	dw, dh := clampInt(int(math.Round(float64(bb.Dx())*fit)), 1, StandardCellW), clampInt(int(math.Round(float64(bb.Dy())*fit)), 1, FootBaselineY)
+	ox, oy := (StandardCellW-dw)/2, FootBaselineY-dh
+	xdraw.CatmullRom.Scale(dst, image.Rect(ox, oy, ox+dw, oy+dh), src, bb, xdraw.Over, nil)
+}
+
 func fitOpaqueToStandardCell(work *image.NRGBA) *image.NRGBA {
-	dst := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+	dst := newStdCell()
 	if work == nil {
 		return dst
 	}
@@ -331,9 +333,7 @@ func fitOpaqueToStandardCell(work *image.NRGBA) *image.NRGBA {
 	if work.Bounds().Dx() != StandardCellW || work.Bounds().Dy() != StandardCellH || bb.Dx() > 184 || bb.Dy() > 200 {
 		fit = math.Min(172.0/float64(bb.Dx()), 188.0/float64(bb.Dy()))
 	}
-	dw, dh := clampInt(int(math.Round(float64(bb.Dx())*fit)), 1, StandardCellW), clampInt(int(math.Round(float64(bb.Dy())*fit)), 1, FootBaselineY)
-	ox, oy := (StandardCellW-dw)/2, FootBaselineY-dh
-	xdraw.CatmullRom.Scale(dst, image.Rect(ox, oy, ox+dw, oy+dh), work, bb, xdraw.Over, nil)
+	drawOpaqueFitToCell(dst, work, bb, fit)
 	return dst
 }
 
@@ -453,17 +453,17 @@ func scanAllDiskPoseFiles(fn func(diskKey, canonKey string)) {
 	}
 }
 
-func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVariant, error) {
+func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (resP PetPack, resV PetVariant, err error) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
 	rawPID, rawVID := trimStr(req.PackID), trimStr(req.VariantID)
 	pid, _ := resolvePackAndVarSlug(rawPID, req.PackName, "my-cats", "", "")
-	dir := filepath.Join(ps.PacksDir, pid)
-	exPack, hasEx := readPackJSON(filepath.Join(dir, "pack.json"))
+	dir := ps.packDir(pid)
+	exPack, hasEx := readPackJSON(packJSONPath(dir))
 	var exVar *PetVariant
 	if hasEx && IsValidIdentifier(rawVID) {
-		if i := slices.IndexFunc(exPack.Variants, func(v PetVariant) bool { return v.ID == rawVID }); i >= 0 {
+		if i := findVariantIdx(exPack.Variants, rawVID); i >= 0 {
 			cp := exPack.Variants[i].Clone()
 			exVar = &cp
 		}
@@ -481,8 +481,8 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 		loadDisk := func(dk, dst string) {
 			if disk[dst] == nil {
 				if raw, ok := readSafeChildBytes(dir, path.Join("poses", vid, dk+".png")); ok {
-					if im, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
-						if norm, nerr := normalizePoseCell192x208(toNRGBA(im)); nerr == nil && countCellOpaquePixels(norm) >= 20 {
+					if im := decodeNRGBABytes(raw); im != nil {
+						if norm, nerr := normalizePoseCell192x208(im); nerr == nil && countCellOpaquePixels(norm) >= 20 {
 							disk[dst] = norm
 						}
 					}
@@ -493,8 +493,8 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 		loadDisk("jump_hop", "jump_hop")
 		if len(disk) == 0 && exVar != nil {
 			if raw, ok := readSafeChildBytes(dir, exVar.Asset); ok {
-				if im, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
-					disk = extractPosesFromSheet(toNRGBA(im), *exVar)
+				if im := decodeNRGBABytes(raw); im != nil {
+					disk = extractPosesFromSheet(im, *exVar)
 				}
 			}
 		}
@@ -547,9 +547,10 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 		if !IsKnownPoseKey(key) || trimStr(b64) == "" {
 			continue
 		}
-		norm, err := decodeAndNormalizePoseSlot(key, b64)
-		if err != nil {
-			return PetPack{}, PetVariant{}, err
+		norm, nerr := decodeAndNormalizePoseSlot(key, b64)
+		if nerr != nil {
+			err = nerr
+			return
 		}
 		if countCellOpaquePixels(norm) < 20 {
 			delete(merged, key)
@@ -577,19 +578,21 @@ func (ps *PackStore) CommitBatchesCat(req CommitBatchesRequest) (PetPack, PetVar
 		}
 	}
 	if len(merged) == 0 {
-		return PetPack{}, PetVariant{}, newWorkshopErr(400, "missing_frames", "请至少保留 1 张有效动作帧")
+		err = newWorkshopErr(400, "missing_frames", "请至少保留 1 张有效动作帧")
+		return
 	}
 	for key, im := range merged {
 		dst, ok := ResolveSafeChild(dir, path.Join("poses", vid, key+".png"))
 		if !ok {
-			return PetPack{}, PetVariant{}, errors.New("动作帧备份路径无效")
+			err = errors.New("动作帧备份路径无效")
+			return
 		}
-		b, err := encodePNGBytes(im)
-		if err != nil {
-			return PetPack{}, PetVariant{}, err
+		var b []byte
+		if b, err = encodePNGBytes(im); err != nil {
+			return
 		}
-		if err := atomicWriteFile(dst, b); err != nil {
-			return PetPack{}, PetVariant{}, err
+		if err = atomicWriteFile(dst, b); err != nil {
+			return
 		}
 	}
 	if pDir, ok := ResolveSafeChild(dir, path.Join("poses", vid)); ok {
@@ -626,7 +629,7 @@ func countCellOpaquePixels(im *image.NRGBA) int {
 }
 
 func extractNormalizedSheetCell(sheet *image.NRGBA, cols, rows, row, col int, flipX bool) *image.NRGBA {
-	dst := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+	dst := newStdCell()
 	if sheet == nil {
 		return dst
 	}
@@ -638,10 +641,7 @@ func extractNormalizedSheetCell(sheet *image.NRGBA, cols, rows, row, col int, fl
 	if sr.Dx() == StandardCellW && sr.Dy() == StandardCellH {
 		xdraw.Draw(dst, dst.Bounds(), sheet, sr.Min, xdraw.Src)
 	} else if bb, ok := findOpaqueBoundsInRect(sheet, sr, 16); ok {
-		sc := math.Min(172.0/float64(bb.Dx()), 188.0/float64(bb.Dy()))
-		dw, dh := clampInt(int(math.Round(float64(bb.Dx())*sc)), 1, StandardCellW), clampInt(int(math.Round(float64(bb.Dy())*sc)), 1, FootBaselineY)
-		ox, oy := (StandardCellW-dw)/2, FootBaselineY-dh
-		xdraw.CatmullRom.Scale(dst, image.Rect(ox, oy, ox+dw, oy+dh), sheet, bb, xdraw.Over, nil)
+		drawOpaqueFitToCell(dst, sheet, bb, math.Min(172.0/float64(bb.Dx()), 188.0/float64(bb.Dy())))
 	}
 	if flipX {
 		flipHorizontalNRGBA(dst)
@@ -765,21 +765,19 @@ func (ps *PackStore) ReadCatPoses(packID, variantID string) (CatPosesResponse, e
 		return CatPosesResponse{}, newWorkshopErr(404, "cat_not_found", "未找到可用猫咪")
 	}
 	wantVID := firstNonEmpty(reqVID, cp.DefaultVariant, cp.Variants[0].ID)
-	vIdx := slices.IndexFunc(cp.Variants, func(v PetVariant) bool { return v.ID == wantVID })
+	vIdx := findVariantIdx(cp.Variants, wantVID)
 	if vIdx < 0 {
 		return CatPosesResponse{}, newWorkshopErr(404, "variant_not_found", "未找到指定猫咪角色")
 	}
-	cv, dir := &cp.Variants[vIdx], filepath.Join(ps.PacksDir, cp.ID)
+	cv, dir := &cp.Variants[vIdx], ps.packDir(cp.ID)
 	vLayout := trimStr(cv.Layout)
 	loadSheet := func() *image.NRGBA {
 		raw, _ := readSafeChildBytes(dir, cv.Asset)
 		if cp.IsTemplate {
 			raw, _ = ps.ReadTemplateBytes(cp.ID, cv.Asset)
 		}
-		if len(raw) > 0 {
-			if im, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
-				return toNRGBA(im)
-			}
+		if im := decodeNRGBABytes(raw); im != nil {
+			return im
 		}
 		return makeFallbackCatImage()
 	}
@@ -863,7 +861,7 @@ func (ps *PackStore) ReadCatPoses(packID, variantID string) (CatPosesResponse, e
 				}
 				c := ext[sp.Key]
 				if i < len(AllBatchPoseSpecs) && c == nil {
-					c = image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+					c = newStdCell()
 				}
 				if c != nil {
 					u, err := encodePNGDataURL(c)

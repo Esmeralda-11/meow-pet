@@ -132,10 +132,13 @@ func commonToggleMenuItems(st PetSettings) []TrayMenuItem {
 	}
 }
 
+func menuActiveSummary(snap AppStateSnapshot) (PetSettings, []ActiveCatPlacement, int, string) {
+	list := effectiveActiveCatPlacementsForSnapshot(snap)
+	return snap.Settings, list, len(list), primaryKeyOf(list)
+}
+
 func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
-	st := snap.Settings
-	activeList := effectiveActiveCatPlacementsForSnapshot(snap)
-	activeCount, primaryKey := len(activeList), primaryKeyOf(activeList)
+	st, activeList, activeCount, primaryKey := menuActiveSummary(snap)
 	onDeskMap := make(map[string]bool, activeCount)
 	for _, ac := range activeList {
 		onDeskMap[CatKey(ac.PackID, ac.VariantID)] = true
@@ -165,9 +168,7 @@ func BuildTrayMenuItems(snap AppStateSnapshot) []TrayMenuItem {
 }
 
 func BuildCatContextMenuItems(snap AppStateSnapshot, targetKey string) []TrayMenuItem {
-	st := snap.Settings
-	activeList := effectiveActiveCatPlacementsForSnapshot(snap)
-	activeCount, primaryKey := len(activeList), primaryKeyOf(activeList)
+	st, _, activeCount, primaryKey := menuActiveSummary(snap)
 	tk := firstNonEmpty(normalizeCatKey(targetKey), primaryKey)
 	items := []TrayMenuItem{{Title: ResolveCatNameByKey(snap, tk), Disabled: true}}
 	if activeCount > 1 && tk != "" && tk != primaryKey {

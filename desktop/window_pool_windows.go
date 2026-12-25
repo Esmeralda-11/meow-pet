@@ -230,17 +230,10 @@ func (p *winCatPool) destroyAll() {
 }
 
 func (w *winCatWindow) setClickThrough(ct bool) {
-	if w == nil || w.hwnd == 0 || w.clickThrough == ct {
-		return
+	if w != nil && w.hwnd != 0 && w.clickThrough != ct {
+		w.clickThrough = ct
+		setWinClickThrough(w.hwnd, ct)
 	}
-	w.clickThrough = ct
-	ex, _, _ := procGetWindowLongPtrW.Call(w.hwnd, gwlExStyle)
-	if ct {
-		ex |= wsExTransparent
-	} else {
-		ex &^= wsExTransparent
-	}
-	procSetWindowLongPtrW.Call(w.hwnd, gwlExStyle, ex)
 }
 
 func (w *winCatWindow) releaseResources() {
@@ -371,16 +364,13 @@ func (w *winCatWindow) render(nowSec float64, temperament string, vr winRect, fo
 }
 
 func catWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
-	activeOverlayMu.Lock()
-	o := activeOverlay
-	activeOverlayMu.Unlock()
+	o := getActiveOverlay()
 	var w *winCatWindow
 	if o != nil && o.pool != nil {
 		w = o.pool.byHWND[hwnd]
 	}
 	if w == nil {
-		ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
-		return ret
+		return defWndProc(hwnd, msg, wParam, lParam)
 	}
 	switch msg {
 	case wmNcHitTest:
@@ -420,6 +410,5 @@ func catWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		w.releaseResources()
 		return 0
 	}
-	ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
-	return ret
+	return defWndProc(hwnd, msg, wParam, lParam)
 }

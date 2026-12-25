@@ -7,7 +7,6 @@ import (
 	"os/signal"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -55,11 +54,7 @@ func pruneMissingActiveCats(st *PetSettings, packs []PetPack) (bool, []string) {
 	exists := func(pid, vid string) bool {
 		for _, p := range packs {
 			if p.ID == pid {
-				for _, v := range p.Variants {
-					if v.ID == vid {
-						return true
-					}
-				}
+				return containsVariant(p.Variants, vid)
 			}
 		}
 		return false
@@ -110,7 +105,7 @@ func NewAppController(port int, headless bool) *AppController {
 		ctrl.overlay = NewOverlayHost(ctrl)
 	}
 	go ctrl.runCareReminderLoop()
-	if !headless && strings.TrimSpace(os.Getenv("MEOW_DISABLE_UPDATE_CHECK")) != "1" {
+	if !headless && trimStr(os.Getenv("MEOW_DISABLE_UPDATE_CHECK")) != "1" {
 		go ctrl.runAutoUpdateLoop()
 	}
 	return ctrl
@@ -156,6 +151,19 @@ func (c *AppController) finishCompanionAdvance(gen uint64, nextAt time.Time, cha
 	}
 }
 
+func (c *AppController) bumpWatchdogLocked() uint64 {
+	c.watchdogGen++
+	return c.watchdogGen
+}
+
+func (c *AppController) commitSettingsUnlocked(st PetSettings, save bool) {
+	c.atlases.SetPinned(pinnedKeysForSettings(st))
+	if save {
+		_ = c.store.SaveSettings(st)
+	}
+	c.syncOverlay()
+}
+
 func (c *AppController) onWatchdogTick(gen uint64) {
 	select {
 	case <-c.quitCh:
@@ -168,8 +176,7 @@ func (c *AppController) onWatchdogTick(gen uint64) {
 		return
 	}
 	_, nextAt, changed := c.companion.Advance(time.Time{}, c.settings.GeekCompanionEnabled, c.settings.SoundOn)
-	c.watchdogGen++
-	nextGen := c.watchdogGen
+	nextGen := c.bumpWatchdogLocked()
 	c.mu.Unlock()
 	c.finishCompanionAdvance(nextGen, nextAt, changed)
 }
@@ -190,8 +197,7 @@ func (c *AppController) CheckCareReminders(now time.Time) string {
 		return ""
 	}
 	_, nextAt, changed := c.companion.PushCare(msg, c.settings.ShowSpeechBubble)
-	c.watchdogGen++
-	gen := c.watchdogGen
+	gen := c.bumpWatchdogLocked()
 	c.mu.Unlock()
 	c.finishCompanionAdvance(gen, nextAt, changed)
 	return msg
@@ -257,8 +263,7 @@ func (c *AppController) CheckForUpdates(ctx context.Context, manual bool) Update
 			"喵～发现 MeowPet v"+notifyVer+" 新版本啦，在工坊设置里可一键下载",
 			c.settings.ShowSpeechBubble,
 		)
-		c.watchdogGen++
-		gen := c.watchdogGen
+		gen := c.bumpWatchdogLocked()
 		c.mu.Unlock()
 		c.armWatchdogOutsideLock(gen, nextAt)
 	}
@@ -284,7 +289,7 @@ func (c *AppController) SafeUpdateDownloadURL() string {
 
 func (c *AppController) OpenUpdateDownload() (string, bool) {
 	target := c.SafeUpdateDownloadURL()
-	if strings.TrimSpace(os.Getenv("MEOW_PET_NO_OPEN")) == "1" {
+	if trimStr(os.Getenv("MEOW_PET_NO_OPEN")) == "1" {
 		return target, true
 	}
 	return target, openURLInBrowser(target)
@@ -321,16 +326,11 @@ func (c *AppController) ReloadPacksFromDisk() []PetPack {
 	c.mu.Lock()
 	changed, removed := pruneMissingActiveCats(&c.settings, packs)
 	st := c.settings.Clone()
-	pinned := pinnedKeysForSettings(st)
 	c.mu.Unlock()
 	for i := 0; i+1 < len(removed); i += 2 {
 		c.atlases.InvalidateKey(removed[i], removed[i+1])
 	}
-	c.atlases.SetPinned(pinned)
-	if changed {
-		_ = c.store.SaveSettings(st)
-	}
-	c.syncOverlay()
+	c.commitSettingsUnlocked(st, changed)
 	return packs
 }
 
@@ -361,8 +361,7 @@ func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings,
 	var gen uint64
 	if prev.GeekCompanionEnabled && !next.GeekCompanionEnabled {
 		_, nextAt = c.companion.MuteExternal(next.SoundOn)
-		c.watchdogGen++
-		gen, muted = c.watchdogGen, true
+		gen, muted = c.bumpWatchdogLocked(), true
 	}
 	c.mu.Unlock()
 
@@ -380,18 +379,7 @@ func (c *AppController) ApplySettingsPatch(patch PetSettingsPatch) (PetSettings,
 func (c *AppController) SavePlacementsSilently(placements []ActiveCatPlacement) error {
 	c.mu.Lock()
 	if len(placements) > 0 {
-		byKey := make(map[string]ActiveCatPlacement, len(placements))
-		for _, p := range placements {
-			byKey[CatKey(p.PackID, p.VariantID)] = p
-		}
-		for i := range c.settings.ActiveCats {
-			k := CatKey(c.settings.ActiveCats[i].PackID, c.settings.ActiveCats[i].VariantID)
-			if upd, ok := byKey[k]; ok {
-				c.settings.ActiveCats[i].DisplayID = trimStr(upd.DisplayID)
-				c.settings.ActiveCats[i].AnchorX = upd.AnchorX
-				c.settings.ActiveCats[i].AnchorY = upd.AnchorY
-			}
-		}
+		overlayPlacementCoords(c.settings.ActiveCats, placements)
 		c.settings.Sanitize()
 	}
 	st := c.settings.Clone()
@@ -401,41 +389,36 @@ func (c *AppController) SavePlacementsSilently(placements []ActiveCatPlacement) 
 	return c.store.SaveSettings(st)
 }
 
-func (c *AppController) ReceiveEvent(ev PetEvent) {
+func (c *AppController) runCompanionStep(fn func(PetSettings) (CompanionSnapshot, time.Time, bool)) CompanionSnapshot {
 	c.mu.Lock()
-	_, nextAt, changed := c.companion.IngestEvent(ev, c.settings.GeekCompanionEnabled, c.settings.SoundOn)
-	c.watchdogGen++
-	gen := c.watchdogGen
+	snap, nextAt, changed := fn(c.settings)
+	gen := c.bumpWatchdogLocked()
 	c.mu.Unlock()
 	c.finishCompanionAdvance(gen, nextAt, changed)
+	return snap
+}
+
+func (c *AppController) ReceiveEvent(ev PetEvent) {
+	c.runCompanionStep(func(st PetSettings) (CompanionSnapshot, time.Time, bool) {
+		return c.companion.IngestEvent(ev, st.GeekCompanionEnabled, st.SoundOn)
+	})
 }
 
 func (c *AppController) DismissCompanionAttention(revision uint64) CompanionSnapshot {
-	c.mu.Lock()
-	snap, nextAt, changed := c.companion.DismissAttention(revision, c.settings.SoundOn)
-	c.watchdogGen++
-	gen := c.watchdogGen
-	c.mu.Unlock()
-	c.finishCompanionAdvance(gen, nextAt, changed)
-	return snap
+	return c.runCompanionStep(func(st PetSettings) (CompanionSnapshot, time.Time, bool) {
+		return c.companion.DismissAttention(revision, st.SoundOn)
+	})
 }
 
 func (c *AppController) TriggerTestAttention(clientID, alertLevel, summary string) CompanionSnapshot {
-	c.mu.Lock()
 	ev := PetEvent{
-		Source:     firstNonEmpty(clientID, "claude-code"),
-		Event:      "PermissionRequest",
-		Status:     "ATTENTION",
-		AlertLevel: firstNonEmpty(alertLevel, "amber"),
-		Badge:      "待确认",
-		Text:       firstNonEmpty(summary, "模拟待授权：请求执行终端命令，等待你在编辑器确认"),
+		Source: firstNonEmpty(clientID, "claude-code"), Event: "PermissionRequest",
+		Status: "ATTENTION", AlertLevel: firstNonEmpty(alertLevel, "amber"), Badge: "待确认",
+		Text: firstNonEmpty(summary, "模拟待授权：请求执行终端命令，等待你在编辑器确认"),
 	}
-	snap, nextAt, changed := c.companion.IngestEvent(ev, true, c.settings.SoundOn)
-	c.watchdogGen++
-	gen := c.watchdogGen
-	c.mu.Unlock()
-	c.finishCompanionAdvance(gen, nextAt, changed)
-	return snap
+	return c.runCompanionStep(func(st PetSettings) (CompanionSnapshot, time.Time, bool) {
+		return c.companion.IngestEvent(ev, true, st.SoundOn)
+	})
 }
 
 func (c *AppController) ResetCornerPosition() {
@@ -459,13 +442,8 @@ func (c *AppController) NotifyPackMoved(m MoveResult) {
 		c.settings.Sanitize()
 	}
 	st := c.settings.Clone()
-	pinned := pinnedKeysForSettings(st)
 	c.mu.Unlock()
-	c.atlases.SetPinned(pinned)
-	if changed {
-		_ = c.store.SaveSettings(st)
-	}
-	c.syncOverlay()
+	c.commitSettingsUnlocked(st, changed)
 }
 
 func (c *AppController) NotifyPackMutated(targetPackID, targetVariantID string) {

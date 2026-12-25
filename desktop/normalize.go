@@ -130,15 +130,7 @@ func measurePoseCore(im *image.NRGBA) poseCoreMetric {
 			sumX, sumY = sumX+float64(i%w)+0.5, sumY+float64(i/w)+0.5
 		}
 	}
-	qRow := func(p float64) int {
-		for y, acc, tgt := 0, 0, max(1, int(math.Ceil(float64(coreCnt)*p))); y < h; y++ {
-			if acc += rowHist[y]; acc >= tgt {
-				return y
-			}
-		}
-		return h - 1
-	}
-	y05, y95, y98 := qRow(0.05), qRow(0.95), qRow(0.98)
+	y05, y95, y98 := quantileIdx(rowHist, coreCnt, 0.05), quantileIdx(rowHist, coreCnt, 0.95), quantileIdx(rowHist, coreCnt, 0.98)
 	return poseCoreMetric{
 		valid:      true,
 		bbox:       bb,
@@ -185,7 +177,7 @@ func renderNormalizedPoseCell(src *image.NRGBA, m poseCoreMetric, sc float64, ck
 		targetY = float64(StandardCellH)*0.5 - (m.coreCY-float64(m.bbox.Min.Y))*sc
 	}
 	dy := clampInt(int(math.Round(targetY)), 0, StandardCellH-dh)
-	dst := image.NewNRGBA(image.Rect(0, 0, StandardCellW, StandardCellH))
+	dst := newStdCell()
 	xdraw.CatmullRom.Scale(dst, image.Rect(dx, dy, dx+dw, dy+dh), src, m.bbox, xdraw.Over, nil)
 	return dst
 }

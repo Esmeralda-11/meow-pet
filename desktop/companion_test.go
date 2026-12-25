@@ -144,6 +144,170 @@ func TestCursorRiskyPreHookEscalationAndCancel(t *testing.T) {
 	}
 }
 
+func TestAntigravityQuestionApprovalAndNotifyPersistence(t *testing.T) {
+	// 1. 验证 Antigravity 嵌套 toolCall / conversationId / questions(header 不抢占 question) / RequestFeedback / blockedOnUser 解析
+	askJSON := `{"conversationId":"conv-42","hookEventName":"PreToolUse","path":"/workspace/top","toolCall":{"id":"t1","name":"ask_question","args":{"questions":[{"header":"配色","question":"要保留哪套配色？","options":["A","B"]}]}}}`
+	fAsk := scanHookJSONHead([]byte(askJSON))
+	if fAsk["conversationId"] != "conv-42" || fAsk["_tool"] != "ask_question" || fAsk["_tid"] != "t1" || fAsk["_q"] != "要保留哪套配色？" {
+		t.Fatalf("failed to parse Antigravity ask_question hook payload: %+v", fAsk)
+	}
+	planJSON := `{"conversationId":"conv-42","hookEventName":"PreToolUse","toolCall":{"id":"t2","name":"write_file","args":{"Path":"/tmp/plan.md","ArtifactMetadata":{"RequestFeedback":true,"Summary":"上线方案审批"}}}}`
+	fPlan := scanHookJSONHead([]byte(planJSON))
+	if fPlan["_tool"] != "write_file" || fPlan["_rf"] != "true" || fPlan["_path"] != "/tmp/plan.md" || fPlan["_fb"] != "上线方案审批" {
+		t.Fatalf("failed to parse Antigravity RequestFeedback hook payload: %+v", fPlan)
+	}
+	cmdJSON := `{"conversationId":"conv-42","hookEventName":"PreToolUse","toolCall":{"id":"t3","name":"run_command","args":{"CommandLine":"rm -rf dist/tmp"}}}`
+	fCmd := scanHookJSONHead([]byte(cmdJSON))
+	if fCmd["_tool"] != "run_command" || fCmd["_cmd"] != "rm -rf dist/tmp" || fCmd["command"] != "rm -rf dist/tmp" {
+		t.Fatalf("failed to parse Antigravity run_command hook payload: %+v", fCmd)
+	}
+	if fInv := scanHookJSONHead([]byte(`{"conversationId":"conv-42","hookEventName":"PreInvocation","invocationNum":0}`)); fInv["_inv"] != "0" {
+		t.Fatalf("failed to parse invocationNum: %+v", fInv)
+	}
+	if fFrac := scanHookJSONHead([]byte(`{"invocationNum":0.5}`)); fFrac["_inv"] != "" {
+		t.Fatalf("non-integer invocationNum must not truncate to 0: %+v", fFrac)
+	}
+
+	// 2. 验证 ask_question 立即触发 amber ATTENTION（消费 toolArgs.prompt），并发只读工具不冲掉卡片，匹配 PostToolUse 自动收起
+	hub := NewCompanionHub()
+	now := time.Date(2026, 12, 25, 11, 50, 0, 0, time.UTC)
+	hub.SetClock(func() time.Time { return now }, 3*time.Second)
+
+	qSnap, _, _ := hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PreToolUse",
+		ToolName: "ask_question", ToolArgs: json.RawMessage(`{"toolId":"t1","prompt":"要保留哪套配色？"}`),
+	}, true, true)
+	if qSnap.Status != "ATTENTION" || !qSnap.Attention.Visible || qSnap.Attention.AlertLevel != "amber" || qSnap.Attention.Summary != "要保留哪套配色？" || !qSnap.ShouldChime {
+		t.Fatalf("ask_question PreToolUse must trigger immediate amber ATTENTION with question summary, got %+v", qSnap)
+	}
+	// 并发无关工具 PreToolUse/PostToolUse 绝不冲掉正在等待的 ask_question
+	parRead, _, _ := hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PostToolUse",
+		ToolName: "read_file", ToolArgs: json.RawMessage(`{"toolId":"t-read"}`),
+	}, true, true)
+	if !parRead.Attention.Visible {
+		t.Fatalf("unrelated concurrent PostToolUse must not clear ask_question ATTENTION, got %+v", parRead)
+	}
+	qDone, _, _ := hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PostToolUse",
+		ToolName: "ask_question", ToolArgs: json.RawMessage(`{"toolId":"t1"}`),
+	}, true, true)
+	if qDone.Attention.Visible || qDone.Status == "ATTENTION" {
+		t.Fatalf("matching ask_question PostToolUse must clear ATTENTION, got %+v", qDone)
+	}
+
+	// 3. 验证普通工具带 Prompt/Summary 不污染气泡文本；notify_user 非阻塞不误弹，阻塞才弹
+	subSnap, _, _ := hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PreToolUse",
+		ToolName: "invoke_subagent", ToolArgs: json.RawMessage(`{"toolId":"t-sub","prompt":"这是一段很长的内部子代理提示词绝不能弹上气泡"}`),
+	}, true, false)
+	if subSnap.SpeechText != "在跑命令…" || subSnap.Attention.Visible {
+		t.Fatalf("subagent prompt must never leak into bubble text: %+v", subSnap)
+	}
+	nonBlk, _, _ := hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PreToolUse", ToolName: "notify_user",
+	}, true, true)
+	if nonBlk.Attention.Visible {
+		t.Fatalf("non-blocking notify_user must not trigger ATTENTION, got %+v", nonBlk)
+	}
+	blkSnap, _, _ := hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PreToolUse", ToolName: "notify_user",
+		ToolArgs: json.RawMessage(`{"toolId":"t-nu","blockedOnUser":"true","prompt":"请审阅上线清单"}`),
+	}, true, true)
+	if !blkSnap.Attention.Visible || blkSnap.Attention.Summary != "请审阅上线清单" {
+		t.Fatalf("blockedOnUser=true notify_user must trigger ATTENTION with prompt, got %+v", blkSnap)
+	}
+	hub.IngestEvent(PetEvent{Source: "antigravity", SessionID: "conv-42", Event: "PostToolUse", ToolName: "notify_user", ToolArgs: json.RawMessage(`{"toolId":"t-nu"}`)}, true, false)
+
+	// 4. 验证 Claude Code elicitation_dialog 与 Antigravity RequestFeedback 立即触发 ATTENTION
+	now = now.Add(11 * time.Second)
+	elSnap, _, _ := hub.IngestEvent(PetEvent{
+		Source: "claude-code", SessionID: "cc-1", Event: "Notification", NotificationType: "elicitation_dialog",
+	}, true, true)
+	if !elSnap.Attention.Visible || !strings.Contains(elSnap.Attention.Summary, "回答问题") {
+		t.Fatalf("elicitation_dialog must trigger ATTENTION with question prompt, got %+v", elSnap)
+	}
+	hub.DismissAttention(elSnap.Attention.Revision, true)
+
+	pfSnap, _, _ := hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PreToolUse", ToolName: "write_file",
+		ToolArgs: json.RawMessage(`{"toolId":"t-pf","requestFeedback":"true","path":"/tmp/plan.md"}`),
+	}, true, true)
+	if !pfSnap.Attention.Visible || !strings.Contains(pfSnap.Attention.Summary, "审批方案") {
+		t.Fatalf("write_file with RequestFeedback=true must trigger immediate approval ATTENTION, got %+v", pfSnap)
+	}
+	hub.IngestEvent(PetEvent{Source: "antigravity", SessionID: "conv-42", Event: "PostToolUse", ToolName: "write_file", ToolArgs: json.RawMessage(`{"toolId":"t-pf"}`)}, true, true)
+
+	// 5. 验证并发工具下 pendingRisky 按 toolId 隔离不被 read_file 误删，且新轮打断会清理防诈尸
+	hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PreToolUse", ToolName: "write_file",
+		ToolArgs: json.RawMessage(`{"toolId":"t-w1","path":"/etc/hosts"}`),
+	}, true, false)
+	hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PostToolUse", ToolName: "read_file",
+		ToolArgs: json.RawMessage(`{"toolId":"t-r1"}`),
+	}, true, false)
+	now = now.Add(3100 * time.Millisecond)
+	wEsc, _, promoted := hub.Advance(now, true, false)
+	if !promoted || !wEsc.Attention.Visible || wEsc.Attention.AlertLevel != "amber" || !strings.Contains(wEsc.Attention.Summary, "hosts") {
+		t.Fatalf("concurrent read_file PostToolUse must not cancel stalled write_file escalation, got %+v", wEsc)
+	}
+	hub.IngestEvent(PetEvent{Source: "antigravity", SessionID: "conv-42", Event: "PostToolUse", ToolName: "write_file", ToolArgs: json.RawMessage(`{"toolId":"t-w1"}`)}, true, false)
+
+	// 新轮打断必须清理残留 pendingRisky，3s 后绝不诈尸弹窗
+	hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PreToolUse", ToolName: "write_file",
+		ToolArgs: json.RawMessage(`{"toolId":"t-w2","path":"/tmp/aborted.txt"}`),
+	}, true, false)
+	hub.IngestEvent(PetEvent{
+		Source: "antigravity", SessionID: "conv-42", Event: "PreInvocation",
+		ToolArgs: json.RawMessage(`{"invocationNum":"0"}`),
+	}, true, false)
+	now = now.Add(3200 * time.Millisecond)
+	if ghost, _, gProm := hub.Advance(now, true, false); gProm || ghost.Attention.Visible {
+		t.Fatalf("new turn PreInvocation(0) must clear stale pendingRisky without ghost escalation, got %+v", ghost)
+	}
+
+	// 6. 验证词边界匹配不误伤 TestMCP / TestOpen / --no-open / terraform / skill，且精准命中真实 rm/cp/git push
+	for _, safeCmd := range []string{"go test -run TestMCP ./...", "go test -run TestOpen ./...", "node render.mjs --no-open", "terraform plan", "rg \"skill \" desktop/"} {
+		if hasCommandToken(safeCmd, approvalLikelyCmdTokens) {
+			t.Fatalf("safe command %q must not match approvalLikelyCmdTokens", safeCmd)
+		}
+	}
+	for _, riskyCmd := range []string{"rm temp.txt", "git status && cp a b", "/bin/mv a b", "git push origin main"} {
+		if !hasCommandToken(riskyCmd, approvalLikelyCmdTokens) {
+			t.Fatalf("approval-likely command %q should match", riskyCmd)
+		}
+	}
+
+	// 7. 验证 meow_pet_notify 的 PreToolUse/PostToolUse 均短路，不压制 DONE 也不秒删 ATTENTION，同槽 PreInvocation(1) 不误清，新轮 PreInvocation(0) 自动清卡
+	hub.IngestEvent(PetEvent{Source: "antigravity", SessionID: "conv-42", Event: "Stop"}, true, false)
+	hub.IngestEvent(PetEvent{Source: "antigravity", SessionID: "conv-42", Event: "PreToolUse", ToolName: "mcp_meow-pet_meow_pet_notify"}, true, false)
+	doneSnap, _, _ := hub.IngestEvent(PetEvent{Source: "antigravity", Event: "Notify", Status: "DONE", Text: "任务完成"}, true, false)
+	if doneSnap.Status != "DONE" || doneSnap.SpeechText != "任务完成" {
+		t.Fatalf("meow_pet_notify PreToolUse must not suppress DONE bubble, got %+v", doneSnap)
+	}
+
+	mAttn, _, _ := hub.IngestEvent(PetEvent{
+		Source: "antigravity", Event: "Notify", Status: "ATTENTION", AlertLevel: "amber", Text: "请确认是否替换安装",
+	}, true, false)
+	if !mAttn.Attention.Visible {
+		t.Fatalf("manual ATTENTION notify must be visible")
+	}
+	if s1, _, _ := hub.IngestEvent(PetEvent{Source: "antigravity", Event: "PostToolUse", ToolName: "mcp_meow-pet_meow_pet_notify"}, true, false); !s1.Attention.Visible {
+		t.Fatalf("self PostToolUse of meow_pet_notify must not wipe ATTENTION, got %+v", s1)
+	}
+	if s2, _, _ := hub.IngestEvent(PetEvent{Source: "antigravity", Event: "PreInvocation", ToolArgs: json.RawMessage(`{"invocationNum":"1"}`)}, true, false); !s2.Attention.Visible {
+		t.Fatalf("same-turn PreInvocation(1) without sessionId must not wipe manual ATTENTION, got %+v", s2)
+	}
+	if s3, _, _ := hub.IngestEvent(PetEvent{Source: "antigravity", SessionID: "conv-42", Event: "Stop"}, true, false); !s3.Attention.Visible {
+		t.Fatalf("same-turn session Stop must not wipe client-level manual ATTENTION, got %+v", s3)
+	}
+	if s4, _, _ := hub.IngestEvent(PetEvent{Source: "antigravity", SessionID: "conv-42", Event: "PreInvocation", ToolArgs: json.RawMessage(`{"invocationNum":"0"}`)}, true, false); s4.Attention.Visible || s4.Status != "THINKING" {
+		t.Fatalf("next user turn PreInvocation(invocationNum=0) must auto-clear stale client ATTENTION, got %+v", s4)
+	}
+}
+
 func TestPhysicsMorandiColorsAttentionWaveAndDefaults(t *testing.T) {
 	def := DefaultPetSettings()
 	if !def.GeekCompanionEnabled || def.ShowStatusPill || def.SettingsVersion != 4 {
